@@ -17,6 +17,7 @@ export interface ProviderContinuationRequest {
   readonly providerThreadId: ProviderThreadId;
   readonly driver: ProviderDriverKind;
   readonly detail: string | null;
+  readonly nativeUserInput?: boolean;
   readonly notification?: OrchestrationV2Notification;
   readonly delegatedCompletion?: {
     readonly parentRunId: RunId;

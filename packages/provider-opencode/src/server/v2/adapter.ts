@@ -36,7 +36,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   type OrchestrationV2UserInputQuestion,
-  type MessageId,
+  MessageId,
   type ModelSelection,
   type PlanId,
   type ProviderApprovalDecision,
@@ -240,6 +240,7 @@ interface TurnOwner {
 
 interface ActiveTurn {
   readonly input: TurnOwner;
+  nativeUserMessageId?: MessageId;
   providerTurn: OrchestrationV2ProviderTurn;
   readonly texts: Map<string, OpenBlock>;
   /** The last assistant text this turn completed. */
@@ -317,6 +318,8 @@ interface Wake {
   running: boolean;
   readonly reports: Array<BackgroundWorkReport>;
   readonly detail: string | null;
+  readonly nativeUserInput?: boolean;
+  readonly restored?: boolean;
   dropped: boolean;
   readonly after: string | undefined;
   readonly first: string | undefined;
@@ -618,7 +621,7 @@ const subagentOutput = (text: string) =>
   /^<subagent\b[^>]*>\n?([\s\S]*?)\n?<\/subagent>$/.exec(text.trim())?.[1] ?? text;
 
 const isContinuation = (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) =>
-  turnInput.message.createdBy === "agent" && turnInput.message.creationSource === "provider";
+  turnInput.message.creationSource === "provider";
 
 const wakeTurnId = (sessionId: string, attemptId: string) => `${sessionId}:wake:${attemptId}`;
 const isWakeTurn = (turn: OrchestrationV2ProviderTurn) =>
@@ -2258,7 +2261,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       yield* emitProviderThread(child);
       yield* emitSubagent(call);
       // Reused child sessions may retain old mode rules; refresh policy as soon as the call identifies them.
-      if (info === undefined) {
+      if (info === undefined && !connection.shared) {
         yield* writeRules(child, rootOf(call.state).policy).pipe(
           Effect.timeout(REQUEST_REPLY_TIMEOUT),
           Effect.ignore({ log: true }),
@@ -2393,6 +2396,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         driver,
         detail: wake.detail,
         messageId: wake.messageId,
+        ...(wake.nativeUserInput ? { nativeUserInput: true } : {}),
         ...(notification === null ? {} : { notification }),
         dispatchIfCurrent: (dispatch) =>
           wake.dropped ? Effect.succeedNone : Effect.asSome(dispatch),
@@ -3109,26 +3113,43 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       return { delivered, stopped };
     });
 
-    const onWake = Effect.fnUntraced(function* (state: ThreadState) {
+    const sharedInputId = (sessionId: string, nativeId: string) => {
+      const prefix = `msg_t3_shared_${sessionId}:`;
+      return nativeId.startsWith(prefix)
+        ? MessageId.make(nativeId.slice(prefix.length))
+        : idAllocator.derive.messageFromProviderItem({ driver, nativeItemId: nativeId });
+    };
+    let sharedHistoryEpoch = 0;
+
+    const onWake = Effect.fnUntraced(function* (state: ThreadState, restored = false) {
       const { delivered, stopped } = yield* takeReports(state);
       if (stopped) return;
       const route = state.providerThread.appThreadId;
       // History begins at whichever OpenCode queued first: a report or another client's prompt.
       // A prompt leads only this wake, so one dropped undelivered cannot move a later boundary.
-      const leading = [...state.externalPrompts].find(([, prompt]) => prompt.leads)?.[0];
+      const leading = [...state.externalPrompts].find(([, prompt]) => prompt.leads);
+      const nativeUserInput = connection.shared && delivered.length === 0 && leading !== undefined;
       for (const prompt of state.externalPrompts.values()) prompt.leads = false;
       const wake: Wake = {
         messageId:
           route === null
             ? undefined
-            : yield* idAllocator.allocate.message({ threadId: route, ordinal: 0 }),
+            : nativeUserInput
+              ? sharedInputId(state.sessionId, leading[0])
+              : yield* idAllocator.allocate.message({ threadId: route, ordinal: 0 }),
         events: [],
         running: true,
         reports: delivered.map((entry) => entry.report),
-        detail: delivered.length === 0 ? null : delivered.map((entry) => entry.text).join("\n\n"),
+        detail: nativeUserInput
+          ? leading[1].text
+          : delivered.length === 0
+            ? null
+            : delivered.map((entry) => entry.text).join("\n\n"),
+        ...(nativeUserInput ? { nativeUserInput: true } : {}),
+        ...(restored ? { restored: true } : {}),
         dropped: false,
         after: delivered.at(-1)?.inboxId,
-        first: leading ?? delivered[0]?.inboxId,
+        first: leading?.[0] ?? delivered[0]?.inboxId,
         children: new Set(),
         awaited: new Set(),
         ended: new Map(),
@@ -3549,6 +3570,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (sessionId === undefined) return;
       const state = threads.get(sessionId);
       if (state === undefined) return;
+      if (connection.shared && state.active === undefined && executionEnd(event.type)) {
+        sharedHistoryEpoch += 1;
+      }
       if (event.type === "rpc.opencode.goal.changed") {
         if (!supportsNativeGoals()) return;
         const goal = yield* decodeGoal(event.data["goal"]).pipe(Effect.result);
@@ -3594,7 +3618,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           external !== undefined &&
           turn !== undefined
         ) {
-          yield* emitExternalPrompt(state, turn, event.data.inboxID, external.text);
+          if (
+            state.active?.nativeUserMessageId !==
+            idAllocator.derive.messageFromProviderItem({
+              driver,
+              nativeItemId: event.data.inboxID,
+            })
+          )
+            yield* emitExternalPrompt(state, turn, event.data.inboxID, external.text);
         } else if (
           event.type === "session.inbox.delivered" &&
           report !== undefined &&
@@ -3930,7 +3961,32 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
     });
 
+    const restoreSharedWake = Effect.fnUntraced(function* (state: ThreadState) {
+      const sessionID = Session.ID.make(state.sessionId);
+      const active = yield* client.session.active();
+      if (!(sessionID in active)) return;
+      const recent = yield* OpenCode2Client.paginate(
+        { sessionID, order: "desc" as const, limit: 50 },
+        client.message.list,
+      ).pipe(
+        Stream.takeWhile((message) => message.type !== "idle"),
+        Stream.filter((message) => message.type === "user"),
+        Stream.runHead,
+      );
+      yield* lock.withPermit(
+        Effect.gen(function* () {
+          if (state.active !== undefined || state.wakes.length > 0) return;
+          busy.add(sessionID);
+          if (Option.isSome(recent)) {
+            state.externalPrompts.set(recent.value.id, { text: recent.value.text, leads: true });
+          }
+          yield* onWake(state, true);
+        }),
+      );
+    });
+
     const reconnect = Effect.gen(function* () {
+      if (connection.shared) yield* server.forget;
       // Release the borrow on every failure, including reconnect interruption, so spawned servers can idle-stop.
       const scope = yield* Scope.make();
       const { next, stream } = yield* Effect.gen(function* () {
@@ -3975,6 +4031,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       yield* next.processExit === undefined
         ? reconcile().pipe(Effect.timeout(RECONCILE_TIMEOUT))
         : whileAlive(next.processExit, reconcile());
+      if (next.shared) {
+        for (const state of threads.values()) {
+          yield* restoreSharedWake(state).pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT), Effect.ignore);
+        }
+        sharedHistoryEpoch += 1;
+      }
       return stream;
     }).pipe(
       // Borrows and process exits stay bounded; only a live owned process is waited on above.
@@ -4088,7 +4150,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     }).pipe(Effect.repeat(Schedule.spaced("2 seconds")), Effect.forkScoped);
 
     // External servers outlive T3; stop their turns before losing observation.
-    if (connection.external) {
+    if (connection.external && !connection.shared) {
       yield* Effect.addFinalizer(() =>
         Effect.forEach(
           [...threads].filter(([, state]) => state.active !== undefined),
@@ -4356,37 +4418,49 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         client.message.list,
       ).pipe(Stream.runCollect);
       const snapshotAt = yield* DateTime.now;
-      const messages = history.flatMap((message): Array<OrchestrationV2ConversationMessage> => {
-        const text =
-          message.type === "user"
-            ? message.text
-            : message.type === "assistant"
-              ? textOf(message.content)
-              : "";
-        if (text.length === 0 || (message.type !== "user" && message.type !== "assistant")) {
-          return [];
-        }
-        const createdAt = message.time.created;
-        return [
-          {
-            createdBy: message.type === "user" ? "user" : "agent",
-            creationSource: "provider",
-            id: idAllocator.derive.messageFromProviderItem({
-              driver,
-              nativeItemId: message.id,
-            }),
-            threadId: providerThread.appThreadId ?? input.threadId,
-            runId: null,
-            nodeId: null,
-            role: message.type,
-            text,
-            attachments: [],
-            streaming: false,
-            createdAt,
-            updatedAt: createdAt,
-          },
-        ];
-      });
+      const active = connection.shared
+        ? yield* client.session.active().pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT), Effect.option)
+        : Option.none();
+      const completedHistory =
+        Option.isSome(active) && sessionId in active.value
+          ? history.slice(0, history.findLastIndex((message) => message.type === "idle") + 1)
+          : history;
+      const messages = completedHistory.flatMap(
+        (message): Array<OrchestrationV2ConversationMessage> => {
+          if (message.type !== "user" && message.type !== "assistant") return [];
+          const blocks =
+            message.type === "user"
+              ? [{ id: message.id, text: message.text }]
+              : connection.shared
+                ? message.content
+                    .filter((part) => part.type === "text")
+                    .map((part, index) => ({ id: `${message.id}:text:${index}`, text: part.text }))
+                : [{ id: message.id, text: textOf(message.content) }];
+          const createdAt = message.time.created;
+          return blocks
+            .filter((block) => block.text.length > 0)
+            .map((block) => ({
+              createdBy: message.type === "user" ? "user" : "agent",
+              creationSource: "provider",
+              id:
+                connection.shared && message.type === "user"
+                  ? sharedInputId(sessionId, block.id)
+                  : idAllocator.derive.messageFromProviderItem({
+                      driver,
+                      nativeItemId: block.id,
+                    }),
+              threadId: providerThread.appThreadId ?? input.threadId,
+              runId: null,
+              nodeId: null,
+              role: message.type,
+              text: block.text,
+              attachments: [],
+              streaming: false,
+              createdAt,
+              updatedAt: createdAt,
+            }));
+        },
+      );
       const lastUser = history.findLast((message) => message.type === "user")?.id;
       return {
         providerThread: {
@@ -4523,6 +4597,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (turn !== undefined) turn.before = before;
       });
 
+    const promptIdFor = (state: ThreadState, input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+      connection.shared
+        ? SessionMessage.ID.make(`msg_t3_shared_${state.sessionId}:${input.message.messageId}`)
+        : turnPromptId(state.sessionId, input.attemptId);
+
     const beginTurn = Effect.fn("OpenCode2Adapter.beginTurn")(function* (
       state: ThreadState,
       turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
@@ -4538,7 +4617,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         nativeTurnRef: ref(
           isContinuation(turnInput)
             ? wakeTurnId(state.sessionId, turnInput.attemptId)
-            : turnPromptId(state.sessionId, turnInput.attemptId),
+            : promptIdFor(state, turnInput),
           "weak",
         ),
         ordinal: turnInput.providerTurnOrdinal,
@@ -4640,7 +4719,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (index < 0) return yield* finishTurn(state, { status: "completed" });
           // Continuations cannot reorder; earlier wakes stranded by cancel or failed dispatch would pin the session.
           discardWakes(state, state.wakes.splice(0, index));
-          yield* Effect.forkIn(stopStrays(state), sessionScope);
+          if (!connection.shared) yield* Effect.forkIn(stopStrays(state), sessionScope);
           const wake = state.wakes.shift()!;
           const turn = state.active;
           if (turn !== undefined && wake.after !== undefined) turn.before = wake.after;
@@ -4648,8 +4727,17 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (turn !== undefined && wake.first !== undefined) {
             turn.providerTurn = { ...turn.providerTurn, nativeTurnRef: ref(wake.first, "weak") };
           }
+          if (turn !== undefined && wake.nativeUserInput && wake.messageId !== undefined) {
+            turn.nativeUserMessageId = wake.messageId;
+          }
           if (wake.running) state.unsettled = false;
           yield* replay(wake);
+          if (wake.restored) {
+            yield* Effect.forkIn(
+              reconcile().pipe(Effect.timeout(RECONCILE_TIMEOUT), Effect.ignore),
+              sessionScope,
+            );
+          }
           for (const session of sessionsOf(state).toReversed()) yield* syncRoster(session);
           yield* syncRosterAncestors(state);
         }),
@@ -4772,7 +4860,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
       const text = turnInput.message.text.trim();
       const bare = turnInput.message.attachments.length === 0;
-      const id = turnPromptId(sessionId, turnInput.attemptId);
+      const id = promptIdFor(state, turnInput);
       const goalCommand = supportsNativeGoals() ? parseGoalCommand(turnInput.message) : null;
       if (goalCommand?.type === "show") {
         if (!sending()) return;
@@ -4866,6 +4954,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     });
 
     const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+      ...(connection.shared
+        ? {
+            observesSharedThreads: true,
+            sharedHistoryEpoch: Effect.sync(() => sharedHistoryEpoch),
+          }
+        : {}),
       instanceId,
       driver,
       providerSessionId: input.providerSessionId,
@@ -4935,6 +5029,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             providerSessionId: input.providerSessionId,
             nativeThreadRef: ref(created.id),
             nativeConversationHeadRef: null,
+            ...(connection.shared ? { nativeMetadata: { sharedRuntime: true } } : {}),
             status: "idle",
             updatedAt: createdAt,
           };
@@ -4980,6 +5075,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           };
           const cwd = threadInput.runtimePolicy?.cwd;
           const loaded = threads.has(sessionId);
+          if (connection.shared) {
+            const state = register(providerThread, native, native.location.directory);
+            if (!loaded) {
+              yield* restoreSharedWake(state).pipe(
+                Effect.timeout(ACTIVE_CHECK_TIMEOUT),
+                Effect.ignore,
+              );
+            }
+            return state.providerThread;
+          }
           const state = register(providerThread, native, cwd ?? native.location.directory);
           if (!loaded) yield* stopLeftoverRequests(state);
           if (!loaded && supportsNativeGoals()) {
@@ -5074,47 +5179,52 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                   }),
                 });
               }
-              const model = listedModelRef(turnInput.modelSelection, turnInput.runtimePolicy.cwd);
-              if (model === undefined) {
-                yield* begin;
-                return yield* finishTurn(state, {
-                  status: "failed",
-                  failure: makeProviderFailure({
-                    message: malformedModel(turnInput.modelSelection.model),
-                    class: "validation_error",
-                  }),
-                });
-              }
-              // Switch to the plan agent before writing rules to retain its own path allows.
-              const agent = agentFor(turnInput);
-              if (agent !== state.agent) {
-                yield* client.session.switchAgent({
-                  sessionID: Session.ID.make(sessionId),
-                  agent: Agent.ID.make(agent),
-                });
-                state.agent = agent;
-              }
-              // Refresh stale mode rules; running subagent updates are best effort because they outlive this turn.
-              yield* writeRules(state, turnInput.runtimePolicy);
-              yield* writeTitle(state, turnInput.appThread.title).pipe(
-                Effect.timeout(REQUEST_REPLY_TIMEOUT),
-                Effect.ignore({ log: true }),
-              );
-              for (const call of runningCalls(state)) {
-                if (call.child === undefined) continue;
-                yield* writeRules(call.child, turnInput.runtimePolicy).pipe(
+              if (!connection.shared) {
+                const model = listedModelRef(turnInput.modelSelection, turnInput.runtimePolicy.cwd);
+                if (model === undefined) {
+                  yield* begin;
+                  return yield* finishTurn(state, {
+                    status: "failed",
+                    failure: makeProviderFailure({
+                      message: malformedModel(turnInput.modelSelection.model),
+                      class: "validation_error",
+                    }),
+                  });
+                }
+                // Switch to the plan agent before writing rules to retain its own path allows.
+                const agent = agentFor(turnInput);
+                if (agent !== state.agent) {
+                  yield* client.session.switchAgent({
+                    sessionID: Session.ID.make(sessionId),
+                    agent: Agent.ID.make(agent),
+                  });
+                  state.agent = agent;
+                }
+                // Refresh stale mode rules; running subagent updates are best effort because they outlive this turn.
+                yield* writeRules(state, turnInput.runtimePolicy);
+                yield* writeTitle(state, turnInput.appThread.title).pipe(
                   Effect.timeout(REQUEST_REPLY_TIMEOUT),
                   Effect.ignore({ log: true }),
                 );
-              }
-              if (!sameModel(model, state.model)) {
-                yield* client.session.switchModel({ sessionID: Session.ID.make(sessionId), model });
-                state.model = model;
+                for (const call of runningCalls(state)) {
+                  if (call.child === undefined) continue;
+                  yield* writeRules(call.child, turnInput.runtimePolicy).pipe(
+                    Effect.timeout(REQUEST_REPLY_TIMEOUT),
+                    Effect.ignore({ log: true }),
+                  );
+                }
+                if (!sameModel(model, state.model)) {
+                  yield* client.session.switchModel({
+                    sessionID: Session.ID.make(sessionId),
+                    model,
+                  });
+                  state.model = model;
+                }
               }
               // Old undelivered steers would run first; failed rollback stages would commit on this prompt.
               yield* cancelStrandedSteers(state);
               if (stagedReverts.has(sessionId)) yield* clearRevert(sessionId);
-              yield* prepareTurn(sessionId, state, turnInput);
+              if (!connection.shared) yield* prepareTurn(sessionId, state, turnInput);
               const turn = yield* begin;
               turn.unsent = true;
               yield* lock.withPermit(takeRunningWake(state));

@@ -97,7 +97,8 @@ function formatOpenCodeProbeError(input: {
       /(?:^|\s)(?:status(?:\s+code)?(?:\s*[:=]\s*|\s+)|http(?:\/\d(?:\.\d)?)?\s+)(?:401|403)\b/.test(
         lower,
       ) ||
-      /\b(?:unauthorized|forbidden)\b/.test(lower)
+      /\b(?:unauthorized|forbidden)\b/.test(lower) ||
+      lower.includes("rejected the server password")
     ) {
       return {
         installed: true,
@@ -421,7 +422,7 @@ function flattenOpenCodeModels(
 }
 
 /** Undefined when OpenCode lists no models, so callers can keep the catalog they have. */
-export function openCodeProviderModels(
+function openCodeProviderModels(
   settings: Pick<OpenCodeSettings, "customModels">,
   catalog: Pick<OpenCodeRuntime.OpenCodeInventory, "providerList" | "agents">,
 ): ReadonlyArray<ServerProviderModel> | undefined {
@@ -440,7 +441,7 @@ function trimOptional(value: string | null | undefined): string | undefined {
   return trimmed && trimmed.length > 0 ? trimmed : undefined;
 }
 
-export function openCodeSkillsToServerProviderSkills(
+function openCodeSkillsToServerProviderSkills(
   input: OpenCodeRuntime.OpenCodeInventory["skills"] | undefined,
 ): ReadonlyArray<ServerProviderSkill> {
   const skills: ServerProviderSkill[] = [];
@@ -463,7 +464,7 @@ export function openCodeSkillsToServerProviderSkills(
   return skills.toSorted((left, right) => left.name.localeCompare(right.name));
 }
 
-export function openCodeCommandsToServerProviderSlashCommands(
+function openCodeCommandsToServerProviderSlashCommands(
   input: OpenCodeRuntime.OpenCodeInventory["commands"],
 ): ReadonlyArray<ServerProviderSlashCommand> {
   const commands: ServerProviderSlashCommand[] = [COMPACT_SLASH_COMMAND];
@@ -1003,13 +1004,8 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
   >,
   environment?: NodeJS.ProcessEnv,
   compatibility: ProviderCompatibilityLookup = noCompatibilityPolicy,
-): Effect.fn.Return<
-  ServerProviderDraft,
-  never,
-  OpenCodeRuntime.OpenCodeRuntime | OpenCodeServerOwner.OpenCodeServerOwner
-> {
+): Effect.fn.Return<ServerProviderDraft, never, OpenCodeRuntime.OpenCodeRuntime> {
   const openCodeRuntime = yield* OpenCodeRuntime.OpenCodeRuntime;
-  const serverOwner = yield* OpenCodeServerOwner.OpenCodeServerOwner;
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const customModels = openCodeSettings.customModels;
   const isExternalServer = openCodeSettings.serverUrl.trim().length > 0;
@@ -1131,7 +1127,20 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
           ...(environment !== undefined ? { environment } : {}),
         })
         .pipe(Effect.flatMap(loadInventory), Effect.scoped)
-    : serverOwner.withServer(loadInventory);
+    : Effect.serviceOption(OpenCodeServerOwner.OpenCodeServerOwner).pipe(
+        Effect.flatMap(
+          Option.match({
+            onSome: (serverOwner) => serverOwner.withServer(loadInventory),
+            onNone: () =>
+              Effect.fail(
+                new OpenCodeRuntime.OpenCodeRuntimeError({
+                  operation: "server.info",
+                  detail: "OpenCode 2 is required for shared sessions.",
+                }),
+              ),
+          }),
+        ),
+      );
   const inventoryExit = yield* Effect.exit(
     inventoryEffect.pipe(
       Effect.mapError(

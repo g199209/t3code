@@ -8,19 +8,27 @@ import {
   type ProjectId,
   type ProviderDriverKind,
   type ProviderInstanceId,
+  type AcpRegistryListSessionsInput,
+  type AcpRegistryListSessionsResult,
 } from "@t3tools/contracts";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+import * as Schedule from "effect/Schedule";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
@@ -42,6 +50,10 @@ export class AcpRegistrySessions extends Context.Service<
   AcpRegistrySessions,
   {
     readonly project: (projectId: ProjectId) => Effect.Effect<Project, AcpRegistryOperationError>;
+    readonly listSessions: (
+      input: AcpRegistryListSessionsInput,
+    ) => Effect.Effect<AcpRegistryListSessionsResult, AcpRegistryOperationError>;
+    readonly watchSharedSessions: Effect.Effect<void>;
     readonly sessionManager: (instanceId: ProviderInstanceId) => Effect.Effect<
       {
         readonly instance: ProviderInstance;
@@ -75,6 +87,118 @@ const make = Effect.gen(function* () {
   const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
   const random = yield* SecureRandom.SecureRandom;
   const sql = yield* SqlClient.SqlClient;
+  const ids = yield* IdAllocator.IdAllocatorV2;
+  const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const events = yield* EventSink.EventSinkV2;
+  const bound = new Map<ThreadId, { readonly runtime: object; readonly epoch: number }>();
+  const observeLock = yield* KeyedLock.make<ThreadId>();
+
+  const observeShared = Effect.fn("AcpRegistrySessions.observeShared")(
+    function* (threadId: ThreadId, instanceId: ProviderInstanceId, nativeId: string) {
+      const instance = yield* providerInstances.getInstance(instanceId);
+      if (instance?.sharedNativeSessions === undefined || !instance.enabled) return;
+      const records = yield* threadManagement.getThreadRecords(threadId, ["providerThreads"]);
+      const thread = records.thread;
+      if (thread.deletedAt !== null || thread.modelSelection.instanceId !== instanceId) return;
+      const providerThread = records.providerThreads.find(
+        (candidate) =>
+          candidate.appThreadId === threadId &&
+          candidate.providerInstanceId === instanceId &&
+          candidate.nativeThreadRef?.nativeId === nativeId,
+      );
+      if (providerThread === undefined) return;
+      const project = yield* projectService.getById(thread.projectId);
+      if (Option.isNone(project)) return;
+      const runtimePolicy = {
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+        cwd: thread.worktreePath ?? project.value.workspaceRoot,
+      };
+      const providerSessionId =
+        providerThread.providerSessionId ??
+        ids.derive.providerSession({ providerInstanceId: instanceId });
+      const existing = yield* sessions.get(providerSessionId);
+      const previous = bound.get(threadId);
+      if (Option.isSome(existing) && previous?.runtime === existing.value) {
+        const epoch = yield* existing.value.sharedHistoryEpoch ?? Effect.succeed(0);
+        if (epoch !== previous.epoch) {
+          const snapshot = yield* existing.value.readThreadSnapshot({ providerThread });
+          yield* agentSessionImporter.syncSharedHistory({ threadId, messages: snapshot.messages });
+          bound.set(threadId, { runtime: existing.value, epoch });
+        }
+        return;
+      }
+      const runtime = yield* sessions.open({
+        threadId,
+        providerSessionId,
+        modelSelection: thread.modelSelection,
+        runtimePolicy,
+        initialNativeThreadId: nativeId,
+      });
+      const loaded = yield* runtime.resumeThread({ threadId, providerThread, runtimePolicy });
+      const epoch = yield* runtime.sharedHistoryEpoch ?? Effect.succeed(0);
+      const snapshot = yield* runtime.readThreadSnapshot({ providerThread: loaded });
+      yield* agentSessionImporter.syncSharedHistory({ threadId, messages: snapshot.messages });
+      yield* events.writeIfProviderThreadUnchanged({
+        expected: providerThread,
+        events: [
+          {
+            id: yield* ids.allocate.event({ threadId }),
+            type: "provider-thread.updated",
+            threadId,
+            driver: instance.driverKind,
+            providerInstanceId: instanceId,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...loaded,
+              nativeMetadata: { ...loaded.nativeMetadata, sharedRuntime: true },
+            },
+          },
+        ],
+      });
+      bound.set(threadId, { runtime, epoch });
+    },
+    (effect, threadId) => observeLock.withLock(threadId, effect),
+  );
+
+  const watchSharedSessions = startup.awaitCommandReady.pipe(
+    Effect.andThen(
+      Effect.gen(function* () {
+        const instances = yield* providerInstances.listInstances;
+        if (!instances.some((instance) => instance.enabled && instance.sharedNativeSessions)) {
+          bound.clear();
+          return;
+        }
+        const rows = yield* sql<{
+          readonly thread_id: string;
+          readonly provider_instance_id: ProviderInstanceId;
+          readonly native_id: string;
+        }>`
+        SELECT provider.thread_id, provider.provider_instance_id,
+          json_extract(provider.payload_json, '$.nativeThreadRef.nativeId') AS native_id
+        FROM orchestration_v2_projection_provider_threads AS provider
+        JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = provider.thread_id
+        WHERE thread.deleted_at IS NULL
+          AND thread.provider_instance_id = provider.provider_instance_id
+          AND json_extract(provider.payload_json, '$.nativeMetadata.sharedRuntime') = 1
+          AND json_extract(provider.payload_json, '$.nativeThreadRef.nativeId') IS NOT NULL
+      `;
+        const present = new Set(rows.map((row) => ThreadId.make(row.thread_id)));
+        for (const threadId of bound.keys()) if (!present.has(threadId)) bound.delete(threadId);
+        yield* Effect.forEach(
+          rows,
+          (row) =>
+            observeShared(
+              ThreadId.make(row.thread_id),
+              row.provider_instance_id,
+              row.native_id,
+            ).pipe(Effect.timeout("10 seconds"), Effect.ignoreCause),
+          { concurrency: 4, discard: true },
+        );
+      }).pipe(Effect.ignoreCause, Effect.repeat(Schedule.spaced("5 seconds"))),
+    ),
+    Effect.ignore,
+  );
 
   const findOwner = Effect.fn("AcpRegistrySessions.findOwner")(function* (input: {
     readonly driver: ProviderDriverKind;
@@ -144,13 +268,83 @@ const make = Effect.gen(function* () {
     return { instance, manager: instance.acpSessionManagement };
   });
 
+  const listSessions = Effect.fn("AcpRegistrySessions.listSessions")(function* (
+    input: AcpRegistryListSessionsInput,
+  ) {
+    const workspace = yield* project(input.projectId);
+    const instance = yield* providerInstances.getInstance(input.instanceId);
+    const manager = instance?.sharedNativeSessions ?? instance?.acpSessionManagement;
+    if (instance === undefined || manager === undefined || instance.enabled === false) {
+      return yield* new AcpRegistryOperationError({
+        reason: "session_list_unsupported",
+        message: "The provider instance does not expose native session listing.",
+      });
+    }
+    const snapshot = yield* instance.snapshot.getSnapshot;
+    if (instance.sharedNativeSessions === undefined && snapshot.nativeSessions?.canList !== true) {
+      return yield* new AcpRegistryOperationError({
+        reason: "session_list_unsupported",
+        message: "The ACP agent does not advertise session listing.",
+      });
+    }
+    const listed = yield* manager.listSessions({
+      cwd: workspace.workspaceRoot,
+      ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+    });
+    const sessions = yield* Effect.forEach(
+      listed.sessions,
+      (session) =>
+        findOwner({
+          driver: instance.driverKind,
+          instanceId: input.instanceId,
+          sessionId: session.sessionId,
+        }).pipe(
+          Effect.flatMap((threadId) => {
+            const bindingId =
+              threadId ??
+              importedThreadId({
+                driver: instance.driverKind,
+                instanceId: input.instanceId,
+                sessionId: session.sessionId,
+              });
+            return threadManagement.getThreadShell(bindingId).pipe(
+              Effect.map((thread) => ({
+                ...session,
+                importedThreadId: thread === null ? null : bindingId,
+                ...(thread !== null &&
+                AgentSessionImporter.isNativeHistoryPending({
+                  historyOrigin: thread.historyOrigin,
+                  hasRun: thread.latestRunId !== null,
+                })
+                  ? { nativeHistoryPending: true }
+                  : {}),
+              })),
+              Effect.mapError(
+                (cause) =>
+                  new AcpRegistryOperationError({
+                    reason: "session_import_failed",
+                    message: "Could not inspect existing native session bindings.",
+                    cause,
+                  }),
+              ),
+            );
+          }),
+        ),
+      { concurrency: 16 },
+    );
+    return { ...listed, sessions };
+  });
+
   const importSession = Effect.fn("AcpRegistrySessions.importSession")(function* (
     input: AcpRegistryImportSessionInput,
   ) {
     const { workspaceRoot } = yield* project(input.projectId);
-    const { instance } = yield* sessionManager(input.instanceId);
+    const configured = yield* providerInstances.getInstance(input.instanceId);
+    const shared = configured?.enabled === true && configured.sharedNativeSessions !== undefined;
+    const instance = shared ? configured : (yield* sessionManager(input.instanceId)).instance;
     const providerSnapshot = yield* instance.snapshot.getSnapshot;
     if (
+      !shared &&
       providerSnapshot.nativeSessions?.canLoad !== true &&
       providerSnapshot.nativeSessions?.canResume !== true
     ) {
@@ -169,7 +363,24 @@ const make = Effect.gen(function* () {
       instanceId: input.instanceId,
       sessionId: input.sessionId,
     });
-    if (owner !== null && owner !== threadId) return { threadId: owner, imported: false } as const;
+    const observe = (threadId: ThreadId) =>
+      shared
+        ? observeShared(threadId, input.instanceId, input.sessionId).pipe(
+            Effect.timeout("10 seconds"),
+            Effect.mapError(
+              (cause) =>
+                new AcpRegistryOperationError({
+                  reason: "session_import_failed",
+                  message: "Could not attach to the shared native session.",
+                  cause,
+                }),
+            ),
+          )
+        : Effect.void;
+    if (owner !== null && owner !== threadId) {
+      yield* observe(owner);
+      return { threadId: owner, imported: false } as const;
+    }
     const existing = yield* threadManagement.getThreadShell(threadId).pipe(
       Effect.mapError(
         (cause) =>
@@ -185,16 +396,18 @@ const make = Effect.gen(function* () {
         historyOrigin: existing.historyOrigin,
         hasRun: existing.latestRunId !== null,
       });
-      yield* agentSessionImporter.importNativeHistory({ threadId, workspaceRoot }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new AcpRegistryOperationError({
-              reason: "session_import_failed",
-              message: "Could not import the ACP session history.",
-              cause,
-            }),
-        ),
-      );
+      if (!shared)
+        yield* agentSessionImporter.importNativeHistory({ threadId, workspaceRoot }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new AcpRegistryOperationError({
+                reason: "session_import_failed",
+                message: "Could not import the ACP session history.",
+                cause,
+              }),
+          ),
+        );
+      yield* observe(threadId);
       return { threadId, imported: repairing } as const;
     }
 
@@ -212,7 +425,7 @@ const make = Effect.gen(function* () {
           commandId,
           threadId,
           projectId: input.projectId,
-          title: input.title ?? "Imported ACP session",
+          title: input.title ?? "Imported native session",
           modelSelection: { instanceId: input.instanceId, model },
           runtimeMode: "approval-required",
           interactionMode: "default",
@@ -225,6 +438,7 @@ const make = Effect.gen(function* () {
             },
             metadata: {
               itemIdentityVersion: 2,
+              ...(shared ? { sharedRuntime: true as const } : {}),
               ...(input.title === undefined ? {} : { title: input.title }),
               ...(input.updatedAt === undefined ? {} : { updatedAt: input.updatedAt }),
             },
@@ -245,7 +459,10 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-      if (racedImport !== null) return { threadId, imported: false } as const;
+      if (racedImport !== null) {
+        yield* observe(threadId);
+        return { threadId, imported: false } as const;
+      }
       return yield* new AcpRegistryOperationError({
         reason: "session_import_failed",
         message: "Could not create a T3 thread for the ACP session.",
@@ -253,19 +470,28 @@ const make = Effect.gen(function* () {
       });
     }
     // The thread is usable without its history, so a failed read only logs.
-    yield* agentSessionImporter.importNativeHistory({ threadId, workspaceRoot }).pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning("Could not import ACP session history", {
-          instanceId: input.instanceId,
-          sessionId: input.sessionId,
-          cause,
-        }),
-      ),
-    );
+    if (!shared)
+      yield* agentSessionImporter.importNativeHistory({ threadId, workspaceRoot }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not import ACP session history", {
+            instanceId: input.instanceId,
+            sessionId: input.sessionId,
+            cause,
+          }),
+        ),
+      );
+    yield* observe(threadId);
     return { threadId, imported: true } as const;
   }, coordinator.withSessionMutation);
 
-  return AcpRegistrySessions.of({ project, sessionManager, findOwner, importSession });
+  return AcpRegistrySessions.of({
+    project,
+    sessionManager,
+    listSessions,
+    findOwner,
+    importSession,
+    watchSharedSessions,
+  });
 });
 
 export const layer = Layer.effect(AcpRegistrySessions, make);

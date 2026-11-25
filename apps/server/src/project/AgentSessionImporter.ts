@@ -113,10 +113,11 @@ function messageEvents(input: {
   readonly threadId: ThreadId;
   readonly index: number;
   readonly message: HistoryMessage;
+  readonly nativeMessageId?: MessageId;
 }): ReadonlyArray<OrchestrationV2DomainEvent> {
   const ordinal = input.index + 1;
-  const suffix = String(input.index).padStart(6, "0");
-  const messageId = MessageId.make(`${input.threadId}:${suffix}`);
+  const suffix = input.nativeMessageId ?? String(input.index).padStart(6, "0");
+  const messageId = input.nativeMessageId ?? MessageId.make(`${input.threadId}:${suffix}`);
   const turnItemId = TurnItemId.make(
     `${IMPORT_EVENT_PREFIX}:turn-item:${input.threadId}:${suffix}`,
   );
@@ -596,7 +597,70 @@ const make = Effect.gen(function* () {
     return yield* commit(messages);
   });
 
-  return { importRecentAgentThreads, importNativeHistory };
+  const syncSharedHistory = Effect.fn("AgentSessionImporter.syncSharedHistory")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
+  }) {
+    yield* threadCommands.withLock(
+      input.threadId,
+      Effect.gen(function* () {
+        const current = yield* orchestrator.getThreadRecords(input.threadId, [
+          "messages",
+          "turnItems",
+          "providerTurns",
+          "runs",
+        ]);
+        if (current.thread.deletedAt !== null) return;
+        const seen = new Set(current.messages.map((message) => message.id));
+        const delivered = new Set(
+          current.providerTurns.flatMap((turn) => {
+            const ref = turn.nativeTurnRef;
+            return ref?.nativeId == null
+              ? []
+              : [
+                  idAllocator.derive.messageFromProviderItem({
+                    driver: ref.driver,
+                    nativeItemId: ref.nativeId,
+                  }),
+                ];
+          }),
+        );
+        const ordinal = current.turnItems.reduce((max, item) => Math.max(max, item.ordinal), 0);
+        const events = input.messages.flatMap((message, index) => {
+          if (
+            (message.role !== "user" && message.role !== "assistant") ||
+            seen.has(message.id) ||
+            (message.role === "user" && delivered.has(message.id))
+          )
+            return [];
+          seen.add(message.id);
+          return messageEvents({
+            threadId: input.threadId,
+            index: ordinal + index,
+            nativeMessageId: message.id,
+            message: {
+              role: message.role,
+              text: message.text,
+              createdAt: DateTime.formatIso(message.createdAt),
+            },
+          });
+        });
+        if (current.thread.historyOrigin !== "v1_import" && current.runs.length === 0) {
+          events.push({
+            id: EventId.make(`${IMPORT_EVENT_PREFIX}:thread:${input.threadId}:native-history`),
+            type: "thread.metadata-updated",
+            threadId: input.threadId,
+            providerInstanceId: current.thread.providerInstanceId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...current.thread, historyOrigin: "v1_import" },
+          });
+        }
+        if (events.length > 0) yield* eventSink.write({ events });
+      }),
+    );
+  });
+
+  return { importRecentAgentThreads, importNativeHistory, syncSharedHistory };
 });
 
 type AgentSessionImporterShape = Effect.Success<typeof make>;

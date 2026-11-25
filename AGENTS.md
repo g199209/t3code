@@ -6,7 +6,9 @@
 
 本机、LAN、VPN 和 SSH 连接 fork 时直接使用地址，HTTP 和 HTTPS 均可用。网络访问权限由用户的网络配置和监听地址管理，常规客户端连接无需配对码。客户端与 Server 均不按来源或目标 IP 网段拒绝连接。保留用户配置的连接方式。底层 harness 及其网络请求属于用户信任的范围。保留面向 provider、Git remote、registry、主题服务和媒体源的 upstream 功能与设置，包括后台请求。Provider 的 catalog 可以读取本地、bundled 和 harness 提供的数据，T3 官方仓库的 manifest 通过人工审核的 upstream 同步更新。SSH 和 background service 所需的 CLI 来自预先安装的 fork runtime，或用户用 `T3CODE_RELEASE_BASE_URL` 明确配置的 fork release mirror。
 
-每次同步 upstream 或更新构建时，复核 runtime 默认值、build-time config、旧设置和凭据、安装及更新入口。确认它们无法重新启用这些 T3 官方集成。Web、Desktop 和 Mobile 隐藏对应 Settings、菜单和操作入口，包括旧环境仍宣告这些 capability 的情况。验证本地连接和 provider、Git 的常规流程。上面这段是 HomeLab fork 的约定，以下为 upstream 的项目说明。
+每次同步 upstream 或更新构建时，复核 runtime 默认值、build-time config、旧设置和凭据、安装及更新入口。确认它们无法重新启用这些 T3 官方集成。Web、Desktop 和 Mobile 隐藏对应 Settings、菜单和操作入口，包括旧环境仍宣告这些 capability 的情况。验证本地连接和 provider、Git 的常规流程。
+
+Codex 和 OpenCode 2.x 的普通 New Session 直接创建于原生 harness 使用的共享 runtime。T3 自动发现现有 runtime，缺失时通过原生 CLI 启动同一种共享 runtime。所有 T3 session 在原生 harness 里可见，原生创建的 session 可按需导入。禁止为 T3 session 启动独占 engine 或切换到独占 fallback。
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 

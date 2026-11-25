@@ -8299,6 +8299,72 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect(
+    "observes an OpenCode App turn without resetting or interrupting the shared session",
+    () =>
+      Effect.gen(function* () {
+        const offered =
+          yield* Deferred.make<ProviderContinuationRequests.ProviderContinuationRequest>();
+        const gate = makeProviderReplayGate(["native-prompt"]);
+        const runtime = yield* openCode2ReplayRuntime(
+          [
+            ...opening,
+            out("session.get", { sessionID: SESSION }),
+            replyData("session.get", sessionInfo()),
+            out("session.active"),
+            replyData("session.active", {}),
+            event(
+              "session.inbox.enqueued",
+              {
+                inboxID: "msg_external_001",
+                sessionID: SESSION,
+                item: {
+                  type: "user",
+                  payload: { text: "From OpenCode App", files: [] },
+                  delivery: "queue",
+                },
+              },
+              "native-prompt",
+            ),
+            event("session.execution.started", { sessionID: SESSION }),
+            event("session.inbox.delivered", { sessionID: SESSION, inboxID: "msg_external_001" }),
+            event("session.text.ended", {
+              sessionID: SESSION,
+              assistantMessageID: "msg_external_reply",
+              ordinal: 0,
+              text: "Same native turn",
+            }),
+          ],
+          { external: true, shared: true, replayGate: gate },
+        ).pipe(
+          Effect.provideService(ProviderContinuationRequests.ProviderContinuationRequests, {
+            offer: (request) => Deferred.succeed(offered, request).pipe(Effect.asVoid),
+            take: Effect.never,
+          }),
+        );
+        const thread = yield* runtime.resumeThread({
+          providerThread: providerThread(yield* DateTime.now),
+        });
+        assert.isTrue(runtime.observesSharedThreads);
+        gate.release("native-prompt");
+        const offer = yield* Deferred.await(offered);
+        assert.strictEqual(offer.detail, "From OpenCode App");
+        assert.isTrue(offer.nativeUserInput);
+        const input = continuationTurn(thread, offer);
+        const reply = yield* runtime.events.pipe(
+          Stream.filter(
+            (event) => event.type === "message.updated" && event.message.role === "assistant",
+          ),
+          Stream.runHead,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn({ ...input, message: { ...input.message, createdBy: "user" } });
+        const result = yield* Fiber.join(reply);
+        assert.isTrue(Option.isSome(result));
+        // The replay protocol would fail on an unsolicited prompt, rules write or interrupt.
+      }),
+  );
+
   it.effect("shows a second prompt another client sent while its continuation was pending", () =>
     Effect.gen(function* () {
       const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];

@@ -202,6 +202,7 @@ export function restartContinuationRun(
   );
   if (
     !providerThread ||
+    providerThread.nativeMetadata?.sharedRuntime === true ||
     providerThread.appThreadId !== projection.thread.id ||
     providerThread.ownerNodeId !== null ||
     providerThread.providerInstanceId !== run.providerInstanceId ||
@@ -252,7 +253,15 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const messageId = MessageId.make(`message:restart-continuation:${input.sourceRunId}`);
     const projection = yield* threads.getThreadRecords(
       input.threadId,
-      ["messages", "runs", "providerTurns", "attempts", "runtimeRequests", "turnItems"],
+      [
+        "messages",
+        "runs",
+        "providerThreads",
+        "providerTurns",
+        "attempts",
+        "runtimeRequests",
+        "turnItems",
+      ],
       { messageIds: [messageId], turnItemTypes: ["secret_request"] },
     );
     if (
@@ -262,6 +271,13 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       return;
     if (projection.messages.some((message) => message.id === messageId)) return;
     const source = projection.runs.find((run) => run.id === input.sourceRunId);
+    if (
+      projection.providerThreads.some(
+        (thread) =>
+          thread.id === source?.providerThreadId && thread.nativeMetadata?.sharedRuntime === true,
+      )
+    )
+      return;
     if (
       !source ||
       !(

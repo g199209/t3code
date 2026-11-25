@@ -1761,7 +1761,11 @@ export const layerWithOptions = (
         const key = sessionKey(providerSessionId);
         const current = yield* Ref.get(sessions);
         const entry = current.get(key);
-        if (entry === undefined || entry.busyTurns.size > 0) {
+        if (
+          entry === undefined ||
+          entry.runtime.observesSharedThreads ||
+          entry.busyTurns.size > 0
+        ) {
           return;
         }
 
@@ -2133,7 +2137,12 @@ export const layerWithOptions = (
       const scheduleThreadUnload = Effect.fn("ProviderSessionManager.scheduleThreadUnload")(
         function* (providerSessionId: ProviderSessionId, providerThreadId: ProviderThreadId) {
           const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
-          if (entry === undefined || hasBusyTurn(entry, providerThreadId)) return;
+          if (
+            entry === undefined ||
+            entry.runtime.observesSharedThreads ||
+            hasBusyTurn(entry, providerThreadId)
+          )
+            return;
           const pending = entry.idleThreadUnloads.get(providerThreadId);
           if (pending === undefined) return;
           const generation = pending.generation + 1;

@@ -1022,8 +1022,10 @@ export const layer: Layer.Layer<
         checkpointScope,
       });
       const brokenNativeThread = providerThread.status === "error";
+      const sharedNative = providerThread.nativeMetadata?.sharedRuntime === true;
       // Opened without the broken native id, a session that was not live starts fresh.
       const opensFreshSession =
+        !sharedNative &&
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
@@ -1036,7 +1038,8 @@ export const layer: Layer.Layer<
           ...(existingSessionProjection === undefined
             ? {}
             : { resumeFromSession: existingSessionProjection }),
-          ...(providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread
+          ...(providerThread.nativeThreadRef?.nativeId == null ||
+          (brokenNativeThread && !sharedNative)
             ? {}
             : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
           ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
@@ -1431,6 +1434,28 @@ export const layer: Layer.Layer<
       let portableForkFallback: OrchestrationV2ContextHandoff | undefined;
       let recoveryTurnItem: OrchestrationV2TurnItem | undefined;
       const loadedProviderThread = yield* Effect.gen(function* () {
+        if (
+          sharedNative &&
+          (!session.observesSharedThreads || providerThread.nativeThreadRef === null)
+        ) {
+          return yield* new ProviderTurnStartError({
+            runId,
+            cause: "Reconnect the shared provider runtime to continue this native session.",
+          });
+        }
+        if (
+          session.observesSharedThreads &&
+          providerThread.nativeThreadRef !== null &&
+          nativeForkTransfer === undefined
+        ) {
+          return yield* loadFromProvider(
+            session.resumeThread({
+              providerThread,
+              threadId: projection.thread.id,
+              runtimePolicy: resolvedRuntimePolicy,
+            }),
+          );
+        }
         if (nativeForkTransfer !== undefined) {
           let sourceProjection = yield* projectionStore.getThreadRecords(
             nativeForkTransfer.sourceThreadId,

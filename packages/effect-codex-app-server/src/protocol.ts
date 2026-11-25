@@ -8,7 +8,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
-import * as Stdio from "effect/Stdio";
+import type * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 
 import * as CodexRpc from "./_generated/meta.gen.ts";
@@ -40,7 +40,10 @@ export interface CodexAppServerIncomingRequest {
 }
 
 export interface CodexAppServerPatchedProtocolOptions {
-  readonly stdio: Stdio.Stdio;
+  readonly stdio: {
+    readonly stdin: Stream.Stream<Uint8Array, unknown>;
+    readonly stdout: () => Sink.Sink<void, string | Uint8Array, never, unknown>;
+  };
   readonly terminationError?: Effect.Effect<CodexError.CodexAppServerError>;
   readonly logIncoming?: boolean;
   readonly logOutgoing?: boolean;
@@ -53,6 +56,7 @@ export interface CodexAppServerPatchedProtocolOptions {
   readonly onRequest?: (
     request: CodexAppServerIncomingRequest,
   ) => Effect.Effect<unknown, CodexError.CodexAppServerError>;
+  readonly acceptRequest?: (request: CodexAppServerIncomingRequest) => Effect.Effect<boolean>;
   readonly onTermination?: (error: CodexError.CodexAppServerError) => Effect.Effect<void, never>;
 }
 
@@ -408,7 +412,10 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
 
     const routeMessage = Effect.fnUntraced(function* (message: unknown) {
       if (Option.isSome(yield* Ref.get(terminationFailure))) return;
-      if (isIncomingRequest(message)) return yield* handleRequest(message);
+      if (isIncomingRequest(message)) {
+        if (options.acceptRequest !== undefined && !(yield* options.acceptRequest(message))) return;
+        return yield* handleRequest(message);
+      }
       if (isIncomingNotification(message)) return yield* handleNotification(message);
       if (isIncomingResponse(message)) return yield* handleResponse(message);
       return yield* CodexError.CodexAppServerProtocolParseError.fromUnroutableMessage(message);

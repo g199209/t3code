@@ -7,14 +7,62 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { probeOpenCodeBinary } from "../versionProbe.ts";
+import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 
 const decodeServiceConfig = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({ env: Schema.optional(Schema.Record(Schema.String, Schema.String)) }),
   ),
 );
+
+/** The native CLI serializes service startup and publishes the credentials in its registration. */
+export const startNativeService = Effect.fn("OpenCode2Service.startNativeService")(function* (
+  binaryPath: string,
+  environment: NodeJS.ProcessEnv,
+) {
+  const { ELECTRON_RUN_AS_NODE: _electron, ...env } = environment;
+  const launch = yield* (yield* AgentScope).wrap({
+    command: binaryPath || "opencode",
+    args: ["service", "start"],
+    env,
+    name: "opencode-service",
+    shared: true,
+    survivesRestart: true,
+  });
+  const command = yield* resolveSpawnCommand(launch.command, launch.args, { env });
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  yield* spawner
+    .exitCode(
+      ChildProcess.make(command.command, command.args, {
+        env: { ...env, ELECTRON_RUN_AS_NODE: undefined },
+        shell: command.shell,
+        stdout: "ignore",
+        stderr: "ignore",
+      }),
+    )
+    .pipe(
+      Effect.timeout("30 seconds"),
+      Effect.filterOrFail(
+        (code) => Number(code) === 0,
+        () =>
+          new OpenCodeRuntime.OpenCodeRuntimeError({
+            operation: "server.info",
+            detail: "The native OpenCode 2 service could not be started.",
+          }),
+      ),
+      Effect.mapError(
+        (cause) =>
+          new OpenCodeRuntime.OpenCodeRuntimeError({
+            operation: "server.info",
+            detail: "The native OpenCode 2 service could not be started.",
+            cause,
+          }),
+      ),
+    );
+});
 
 function isRegisteredService(registeredUrl: string, serverUrl: string): boolean {
   const registered = URL.parse(registeredUrl);

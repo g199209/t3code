@@ -98,6 +98,22 @@ function makeProjection() {
   } as unknown as OrchestrationV2ThreadProjection;
 }
 
+it("leaves shared native turns to their existing runtime after a restart", () => {
+  const projection = makeProjection();
+  assert.isUndefined(
+    restartContinuationRun(
+      {
+        ...projection,
+        providerThreads: projection.providerThreads.map((thread) => ({
+          ...thread,
+          nativeMetadata: { sharedRuntime: true },
+        })),
+      },
+      now,
+    ),
+  );
+});
+
 it("requires matching saved native state for an unfinished root run", () => {
   const projection = makeProjection();
   assert.equal(restartContinuationRun(projection, now)?.id, runId);

@@ -243,7 +243,19 @@ export const layer = Layer.effectDiscard(
             threadId: request.threadId,
             ordinal: projection.messages.length + 1,
           }));
-        const commandId = CommandId.make(`provider-continuation:${messageId}`);
+        const previousRun = request.nativeUserInput
+          ? projection.runs.findLast((run) => run.userMessageId === messageId)
+          : undefined;
+        const interrupted =
+          previousRun?.status === "interrupted" ||
+          previousRun?.status === "failed" ||
+          previousRun?.status === "cancelled";
+        // Recovery retires the old app run even when an external provider still owns its turn.
+        const commandId = CommandId.make(
+          interrupted
+            ? `provider-continuation:${messageId}:reattach:${previousRun.id}`
+            : `provider-continuation:${messageId}`,
+        );
         const dispatch = threads
           .dispatch({
             type: "message.dispatch",
@@ -251,14 +263,18 @@ export const layer = Layer.effectDiscard(
             threadId: request.threadId,
             messageId,
             text: request.detail ?? CONTINUATION_MESSAGE_TEXT,
-            notification: request.notification ?? {
-              source: { kind: "background_task" },
-              outcome: "updated",
-              summary: "Background activity updated",
-            },
+            ...(request.nativeUserInput
+              ? {}
+              : {
+                  notification: request.notification ?? {
+                    source: { kind: "background_task" },
+                    outcome: "updated",
+                    summary: "Background activity updated",
+                  },
+                }),
             attachments: [],
             dispatchMode: { type: "queue_after_active" },
-            createdBy: "agent",
+            createdBy: request.nativeUserInput ? "user" : "agent",
             // Only buffered wakes use creationSource "provider"; Claude would drain an empty buffer instead of prompting message_text.
             creationSource: request.delivery === "message_text" ? "server" : "provider",
           })

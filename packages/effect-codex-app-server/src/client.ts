@@ -4,7 +4,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import * as Stdio from "effect/Stdio";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as CodexRpc from "./_generated/meta.gen.ts";
@@ -49,6 +48,17 @@ export class CodexAppServerClient extends Context.Service<
       method: M,
       payload: CodexRpc.ClientNotificationParamsByMethod[M],
     ) => Effect.Effect<void, CodexError.CodexAppServerError>;
+    readonly bufferNotifications?: (
+      buffer: (
+        notification: CodexProtocol.CodexAppServerIncomingNotification,
+      ) => Effect.Effect<boolean>,
+    ) => Effect.Effect<void>;
+    readonly replayNotification?: (
+      notification: CodexProtocol.CodexAppServerIncomingNotification,
+    ) => Effect.Effect<void>;
+    readonly filterServerRequests?: (
+      accepts: (request: CodexProtocol.CodexAppServerIncomingRequest) => Effect.Effect<boolean>,
+    ) => Effect.Effect<void>;
     readonly handleServerRequest: <M extends CodexRpc.ServerRequestMethod>(
       method: M,
       handler: (
@@ -98,13 +108,19 @@ export const V2TurnStartParams = CodexSchema.V2TurnStartParams.pipe(
 );
 
 export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make")(function* (
-  stdio: Stdio.Stdio,
+  stdio: CodexProtocol.CodexAppServerPatchedProtocolOptions["stdio"],
   options: CodexAppServerClientOptions = {},
   terminationError?: Effect.Effect<CodexError.CodexAppServerError>,
 ): Effect.fn.Return<CodexAppServerClient["Service"], never, Scope.Scope> {
   const requestHandlers = new Map<string, ServerRequestHandler>();
   const termination = yield* Deferred.make<never, CodexError.CodexAppServerError>();
   const notificationHandlers = new Map<string, Array<ServerNotificationHandler>>();
+  let bufferNotification:
+    | ((notification: CodexProtocol.CodexAppServerIncomingNotification) => Effect.Effect<boolean>)
+    | undefined;
+  let acceptRequest:
+    | ((request: CodexProtocol.CodexAppServerIncomingRequest) => Effect.Effect<boolean>)
+    | undefined;
   let unknownRequestHandler:
     | ((method: string, params: unknown) => Effect.Effect<unknown, CodexError.CodexAppServerError>)
     | undefined;
@@ -229,8 +245,16 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
     ...(options.logIncoming !== undefined ? { logIncoming: options.logIncoming } : {}),
     ...(options.logOutgoing !== undefined ? { logOutgoing: options.logOutgoing } : {}),
     ...(options.logger ? { logger: options.logger } : {}),
-    onNotification: dispatchNotification,
+    onNotification: (notification) =>
+      bufferNotification === undefined
+        ? dispatchNotification(notification)
+        : bufferNotification(notification).pipe(
+            Effect.flatMap((buffered) =>
+              buffered ? Effect.void : dispatchNotification(notification),
+            ),
+          ),
     onRequest: dispatchRequest,
+    acceptRequest: (request) => acceptRequest?.(request) ?? Effect.succeed(true),
     onTermination: (error) => Deferred.fail(termination, error).pipe(Effect.asVoid),
   });
 
@@ -270,6 +294,17 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
     },
     request,
     notify,
+    bufferNotifications: Effect.fn("CodexAppServerClient.bufferNotifications")((buffer) =>
+      Effect.sync(() => {
+        bufferNotification = buffer;
+      }),
+    ),
+    replayNotification: dispatchNotification,
+    filterServerRequests: Effect.fn("CodexAppServerClient.filterServerRequests")((accepts) =>
+      Effect.sync(() => {
+        acceptRequest = accepts;
+      }),
+    ),
     handleServerRequest: Effect.fn("CodexAppServerClient.handleServerRequest")(
       function (method, handler) {
         return Effect.sync(() => {

@@ -20,7 +20,6 @@ import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.t
 import { classifyCodexManagedError } from "../../provider/CodexManagedErrors.ts";
 import {
   buildCodexInitializeParams,
-  codexAppServerEnvironment,
   codexDefaultReasoningEffortOverride,
 } from "../../provider/CodexProvider.ts";
 import {
@@ -34,6 +33,7 @@ import {
 import {
   type AgentFeedbackMode,
   CodexSettings,
+  MessageId,
   defaultInstanceIdForDriver,
   isOrchestrationV2WorkActive,
   type OrchestrationV2GoalCommand,
@@ -88,6 +88,7 @@ import type {
   RuntimeMode,
 } from "@t3tools/contracts";
 import * as CodexClient from "effect-codex-app-server/client";
+import type { CodexAppServerIncomingNotification } from "effect-codex-app-server/protocol";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Cause from "effect/Cause";
@@ -109,6 +110,8 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as Schedule from "effect/Schedule";
+import * as CodexSharedTransport from "../../provider/CodexSharedTransport.ts";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -132,7 +135,6 @@ import {
   shouldPersistProviderEvent,
 } from "../../provider/EventNdjsonLogger.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { codexAppServerArgs, resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -1648,6 +1650,7 @@ type CodexSubAgentActivityItem = Extract<
 >;
 
 export interface CodexAppServerClientFactoryShape {
+  readonly usesNativeRuntime?: true;
   readonly open: (input: {
     readonly instanceId: ProviderInstanceId;
     readonly threadId: ThreadId;
@@ -1958,37 +1961,23 @@ function isSensitiveCodexProtocolKey(key: string): boolean {
   );
 }
 
-export const layerAppServerClientFactory: Layer.Layer<
-  CodexAppServerClientFactory,
-  never,
-  | ChildProcessSpawner.ChildProcessSpawner
-  | PortScanner.PortDiscovery
-  | ProviderEventLoggers.ProviderEventLoggers
-> = Layer.effect(
+export const layerAppServerClientFactory = Layer.effect(
   CodexAppServerClientFactory,
   Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const { native: nativeEventLogger } = yield* ProviderEventLoggers.ProviderEventLoggers;
+    const context = yield* Effect.context<
+      FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+    >();
     const agentScope = yield* AgentScope;
-    const portDiscovery = yield* PortScanner.PortDiscovery;
-
     return CodexAppServerClientFactory.of({
+      usesNativeRuntime: true,
       open: Effect.fn("CodexAdapterV2.open")(function* (input) {
-        const scope = yield* Scope.Scope;
-        const environment = {
-          ...codexAppServerEnvironment(input.environment),
-          ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
-        };
-        const command = yield* makeCodexAppServerSpawnCommand({
-          command: input.settings.binaryPath || "codex",
-          args: codexAppServerArgs(
-            resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
-          ),
-          env: environment,
-          threadId: input.threadId,
-        }).pipe(Effect.provideService(AgentScope, agentScope));
-        const handle = yield* spawner.spawn(command).pipe(
-          Effect.provideService(Scope.Scope, scope),
+        return yield* CodexSharedTransport.openNative({
+          binaryPath: input.settings.binaryPath,
+          homePath: input.settings.homePath,
+          environment: input.environment,
+        }).pipe(
+          Effect.provide(context),
+          Effect.provideService(AgentScope, agentScope),
           Effect.mapError(
             (cause) =>
               new ProviderAdapter.ProviderAdapterOpenSessionError({
@@ -1997,26 +1986,6 @@ export const layerAppServerClientFactory: Layer.Layer<
                 cause,
               }),
           ),
-        );
-        // Its shells carry each thread's T3CODE_THREAD_ID, so port discovery reads listeners' threads.
-        yield* Effect.acquireRelease(Effect.sync(portDiscovery.trackAgent), (release) =>
-          Effect.sync(release),
-        );
-        const protocolLogger = makeCodexAppServerProtocolLogger({
-          nativeEventLogger,
-          providerSessionId: input.providerSessionId,
-        });
-        const clientOptions: CodexClient.CodexAppServerClientOptions =
-          protocolLogger === undefined
-            ? {}
-            : {
-                logIncoming: true,
-                logOutgoing: true,
-                logger: protocolLogger,
-              };
-        const context = yield* Layer.build(CodexClient.layerChildProcess(handle, clientOptions));
-        return yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
-          Effect.provide(context),
         );
       }),
     });
@@ -2088,6 +2057,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
 export interface CodexAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
   readonly settings: CodexSettings;
+  readonly sharedRuntime?: boolean;
   readonly environment: NodeJS.ProcessEnv;
   readonly clientFactory: CodexAppServerClientFactoryShape;
   readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
@@ -2146,12 +2116,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 ),
               );
+        const settings = resolvedRuntime?.config ?? adapterOptions.settings;
+        const shared =
+          clientFactory.usesNativeRuntime === true || adapterOptions.sharedRuntime === true;
         const client = yield* clientFactory.open({
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,
           providerSessionId: input.providerSessionId,
           runtimePolicy: input.runtimePolicy,
-          settings: resolvedRuntime?.config ?? adapterOptions.settings,
+          settings,
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
@@ -2496,6 +2469,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const turnTerminalizationPermit = yield* Semaphore.make(1);
         const goalsByNativeThread = new Map<string, OrchestrationV2ProviderGoal | null>();
         const rootProviderThreads = new Map<string, OrchestrationV2ProviderThread>();
+        if (shared && client.filterServerRequests !== undefined) {
+          yield* client.filterServerRequests(
+            Effect.fnUntraced(function* ({ params }) {
+              if (
+                typeof params !== "object" ||
+                params === null ||
+                !("threadId" in params) ||
+                typeof params.threadId !== "string"
+              )
+                return false;
+              return (
+                rootProviderThreads.has(params.threadId) ||
+                (yield* Ref.get(subagentThreads)).has(params.threadId)
+              );
+            }),
+          );
+        }
         const goalHolds = new Map<string, CodexGoalHold>();
         const continuedRuns = new Map<ProviderTurnId, Array<ActiveCodexTurnContext>>();
         const capacityContinuations = new Map<
@@ -2876,6 +2866,28 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           awaitRegisteredTurn(
             Ref.get(activeTurns).pipe(Effect.map((turns) => turns.get(nativeTurnId))),
           );
+        const awaitRequestTurn = (nativeTurnId: string) =>
+          shared
+            ? Ref.get(activeTurns).pipe(
+                Effect.map((turns) => turns.get(nativeTurnId)),
+                Effect.repeat({
+                  until: (turn) => turn !== undefined,
+                  schedule: Schedule.spaced("25 millis"),
+                }),
+              )
+            : awaitActiveTurn(nativeTurnId);
+        const syncSharedRequestResolution = (
+          threadId: ThreadId,
+          request: OrchestrationV2RuntimeRequest,
+        ) =>
+          shared
+            ? emitProviderEvent({
+                type: "runtime_request.updated",
+                driver: CODEX_PROVIDER,
+                threadId,
+                runtimeRequest: { ...request, status: "resolved" },
+              })
+            : Effect.void;
 
         const resolveItemEventContext =
           /* Provider events include streaming deltas; avoid a span for each update. */
@@ -5494,6 +5506,156 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }),
         );
 
+        type SharedTurn = {
+          readonly thread: OrchestrationV2ProviderThread;
+          readonly startedAt: DateTime.Utc;
+          readonly notifications: Array<CodexAppServerIncomingNotification>;
+          messageId?: MessageId;
+          prompt?: { readonly text: string; readonly messageId: MessageId };
+          completed?: boolean;
+        };
+        const unclaimedSharedTurns = new Map<string, SharedTurn>();
+        const sharedTurnByMessage = new Map<MessageId, string>();
+        const readSharedTurns = Effect.fn("CodexAdapterV2.readSharedTurns")(
+          function* (threadId: string, latestOnly = false) {
+            const { thread } = yield* client.request("thread/read", {
+              threadId,
+              includeTurns: true,
+            });
+            if (thread.historyMode !== "paginated") return thread.turns;
+            const turns: Array<CodexSchema.V2ThreadReadResponse__Turn> = [];
+            const cursors = new Set<string>();
+            let cursor: string | undefined;
+            do {
+              const page = yield* client.request("thread/turns/list", {
+                threadId,
+                itemsView: "full",
+                limit: latestOnly ? 1 : 50,
+                sortDirection: latestOnly ? "desc" : "asc",
+                ...(cursor === undefined ? {} : { cursor }),
+              });
+              turns.push(...page.data);
+              cursor = page.nextCursor ?? undefined;
+              if (cursor === undefined || latestOnly || cursors.has(cursor)) break;
+              cursors.add(cursor);
+            } while (true);
+            return turns;
+          },
+          (effect) => effect.pipe(withAppServerDeadline("read shared thread history")),
+        );
+        const sharedInputId = (item: { readonly id: string; readonly clientId?: string | null }) =>
+          item.clientId?.startsWith("t3-code:")
+            ? MessageId.make(item.clientId.slice("t3-code:".length))
+            : idAllocator.derive.messageFromProviderItem({
+                driver: CODEX_PROVIDER,
+                nativeItemId: item.id,
+              });
+        let sharedHistoryEpoch = 0;
+        const offerSharedTurn = Effect.fnUntraced(function* (
+          nativeTurnId: string,
+          turn: SharedTurn,
+          text: string,
+          inputMessageId?: MessageId,
+        ) {
+          const threadId = turn.thread.appThreadId;
+          if (
+            threadId === null ||
+            turn.messageId !== undefined ||
+            continuationRequests === undefined ||
+            unclaimedSharedTurns.get(nativeTurnId) !== turn
+          )
+            return;
+          const messageId =
+            inputMessageId ?? MessageId.make(`codex-shared:${threadId}:${nativeTurnId}`);
+          turn.messageId = messageId;
+          sharedTurnByMessage.set(messageId, nativeTurnId);
+          const clear = () =>
+            Effect.sync(() => {
+              sharedTurnByMessage.delete(messageId);
+              unclaimedSharedTurns.delete(nativeTurnId);
+            });
+          yield* continuationRequests.offer({
+            threadId,
+            providerThreadId: turn.thread.id,
+            driver: CODEX_PROVIDER,
+            messageId,
+            detail: text || "Codex App started a turn.",
+            nativeUserInput: true,
+            clearIfCurrent: clear,
+            onRunEndedWithoutStarting: clear,
+          });
+        });
+
+        const claimSharedTurn = Effect.fnUntraced(function* (
+          nativeTurnId: string,
+          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          startedAt: DateTime.Utc,
+          waitForNativeStart = false,
+        ) {
+          const observed = unclaimedSharedTurns.get(nativeTurnId);
+          yield* registerRootTurn({ turnInput, nativeTurnId, startedAt, waitForNativeStart });
+          if (observed === undefined) return;
+          try {
+            while (observed.notifications.length > 0) {
+              const frames = observed.notifications.splice(0);
+              for (const frame of frames) {
+                if (client.replayNotification !== undefined)
+                  yield* client.replayNotification(frame);
+              }
+            }
+          } finally {
+            if (observed.messageId !== undefined) sharedTurnByMessage.delete(observed.messageId);
+            unclaimedSharedTurns.delete(nativeTurnId);
+          }
+        });
+
+        if (shared && client.bufferNotifications !== undefined) {
+          const isStartedItem = Schema.is(CodexSchema.V2ItemStartedNotification);
+          const isCompletedTurn = Schema.is(CodexSchema.V2TurnCompletedNotification);
+          yield* client.bufferNotifications(
+            Effect.fnUntraced(function* (notification) {
+              const params = notification.params;
+              const turnId =
+                notification.method === "turn/completed" && isCompletedTurn(params)
+                  ? params.turn.id
+                  : typeof params === "object" &&
+                      params !== null &&
+                      "turnId" in params &&
+                      typeof params.turnId === "string"
+                    ? params.turnId
+                    : undefined;
+              const turn = turnId === undefined ? undefined : unclaimedSharedTurns.get(turnId);
+              if (turn === undefined || turnId === undefined) return false;
+              // Preserve lifecycle frames when a queued continuation waits for an app run.
+              if (
+                !notification.method.endsWith("Delta") &&
+                (turn.notifications.length < 256 || notification.method === "turn/completed")
+              )
+                turn.notifications.push(notification);
+              const pending = (yield* Ref.get(pendingRootTurns)).has(
+                turn.thread.nativeThreadRef?.nativeId ?? "",
+              );
+              if (
+                notification.method === "item/started" &&
+                isStartedItem(params) &&
+                params.item.type === "userMessage"
+              ) {
+                turn.prompt ??= {
+                  text: codexUserMessageText(params.item.content),
+                  messageId: sharedInputId(params.item),
+                };
+                if (!pending)
+                  yield* offerSharedTurn(turnId, turn, turn.prompt.text, turn.prompt.messageId);
+              } else if (notification.method === "turn/completed") {
+                turn.completed = true;
+                if (!(yield* Ref.get(activeTurns)).has(turnId)) sharedHistoryEpoch += 1;
+                if (!pending) yield* offerSharedTurn(turnId, turn, "");
+              }
+              return true;
+            }),
+          );
+        }
+
         yield* client.handleServerNotification("turn/started", (payload) =>
           Effect.gen(function* () {
             const context = (yield* Ref.get(activeTurns)).get(payload.turn.id);
@@ -5504,7 +5666,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
             const pendingRootTurn = (yield* Ref.get(pendingRootTurns)).get(payload.threadId);
-            if (pendingRootTurn !== undefined) {
+            if (pendingRootTurn !== undefined && !shared) {
               yield* registerRootTurn({
                 turnInput: pendingRootTurn,
                 nativeTurnId: payload.turn.id,
@@ -5541,6 +5703,31 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               continuedRuns.set(goalHold.context.providerTurnId, goalRun);
               continuedRuns.set(next.providerTurnId, goalRun);
               yield* Deferred.succeed(goalHold.next, next);
+              return;
+            }
+            const sharedThread = shared ? rootProviderThreads.get(payload.threadId) : undefined;
+            if (sharedThread !== undefined) {
+              const observed: SharedTurn = {
+                thread: sharedThread,
+                startedAt: codexTimestamp(payload.turn.startedAt),
+                notifications: [],
+              };
+              unclaimedSharedTurns.set(payload.turn.id, observed);
+              const user = payload.turn.items.find((item) => item.type === "userMessage");
+              if (user !== undefined) {
+                observed.prompt = {
+                  text: codexUserMessageText(user.content),
+                  messageId: sharedInputId(user),
+                };
+                if (pendingRootTurn === undefined) {
+                  yield* offerSharedTurn(
+                    payload.turn.id,
+                    observed,
+                    observed.prompt.text,
+                    observed.prompt.messageId,
+                  );
+                }
+              }
               return;
             }
             // Pause orphan goal turns so they cannot work without an owning run.
@@ -6299,7 +6486,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerRequest("item/commandExecution/requestApproval", (payload) =>
           Effect.gen(function* () {
-            const context = yield* awaitActiveTurn(payload.turnId);
+            const context = yield* awaitRequestTurn(payload.turnId);
             if (context === undefined) {
               return yield* toProtocolError(
                 `No active Codex turn context for approval turn ${payload.turnId}.`,
@@ -6363,6 +6550,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             });
 
             const resolved = yield* Deferred.await(decision).pipe(
+              Effect.onInterrupt(() =>
+                syncSharedRequestResolution(artifacts.node.threadId, artifacts.request),
+              ),
               Effect.ensuring(
                 Ref.update(pendingRuntimeRequests, (current) => {
                   const updated = new Map(current);
@@ -6382,7 +6572,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerRequest("item/fileChange/requestApproval", (payload) =>
           Effect.gen(function* () {
-            const context = yield* awaitActiveTurn(payload.turnId);
+            const context = yield* awaitRequestTurn(payload.turnId);
             if (context === undefined) {
               return yield* toProtocolError(
                 `No active Codex turn context for file change approval turn ${payload.turnId}.`,
@@ -6436,6 +6626,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             });
 
             const resolved = yield* Deferred.await(decision).pipe(
+              Effect.onInterrupt(() =>
+                syncSharedRequestResolution(artifacts.node.threadId, artifacts.request),
+              ),
               Effect.ensuring(
                 Ref.update(pendingRuntimeRequests, (current) => {
                   const updated = new Map(current);
@@ -6455,7 +6648,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerRequest("item/permissions/requestApproval", (payload) =>
           Effect.gen(function* () {
-            const context = yield* awaitActiveTurn(payload.turnId);
+            const context = yield* awaitRequestTurn(payload.turnId);
             if (context === undefined) {
               return yield* toProtocolError(
                 `No active Codex turn context for permissions approval turn ${payload.turnId}.`,
@@ -6500,6 +6693,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             });
 
             const resolved = yield* Deferred.await(decision).pipe(
+              Effect.onInterrupt(() =>
+                syncSharedRequestResolution(artifacts.node.threadId, artifacts.request),
+              ),
               Effect.ensuring(
                 Ref.update(pendingRuntimeRequests, (current) => {
                   const updated = new Map(current);
@@ -6530,7 +6726,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const context =
               payload.turnId === undefined || payload.turnId === null
                 ? yield* awaitRegisteredTurn(findActiveTurnByNativeThreadId(payload.threadId))
-                : yield* awaitActiveTurn(payload.turnId);
+                : yield* awaitRequestTurn(payload.turnId);
             if (context === undefined) {
               yield* Effect.logWarning(
                 "Cancelled an MCP elicitation without an active Codex turn context.",
@@ -6587,6 +6783,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             });
 
             const resolved = yield* Deferred.await(decision).pipe(
+              Effect.onInterrupt(() =>
+                syncSharedRequestResolution(artifacts.node.threadId, artifacts.request),
+              ),
               Effect.ensuring(
                 Ref.update(pendingRuntimeRequests, (current) => {
                   const updated = new Map(current);
@@ -6656,6 +6855,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             });
 
             const resolved = yield* Deferred.await(decision).pipe(
+              Effect.onInterrupt(() =>
+                syncSharedRequestResolution(artifacts.node.threadId, artifacts.request),
+              ),
               Effect.ensuring(
                 Ref.update(pendingRuntimeRequests, (current) => {
                   const updated = new Map(current);
@@ -6725,6 +6927,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             });
 
             const resolved = yield* Deferred.await(decision).pipe(
+              Effect.onInterrupt(() =>
+                syncSharedRequestResolution(artifacts.node.threadId, artifacts.request),
+              ),
               Effect.ensuring(
                 Ref.update(pendingRuntimeRequests, (current) => {
                   const updated = new Map(current);
@@ -6744,7 +6949,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerRequest("item/tool/requestUserInput", (payload) =>
           Effect.gen(function* () {
-            const context = yield* awaitActiveTurn(payload.turnId);
+            const context = yield* awaitRequestTurn(payload.turnId);
             if (context === undefined) {
               return yield* toProtocolError(
                 `No active Codex turn context for user input request turn ${payload.turnId}.`,
@@ -6785,6 +6990,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             });
 
             const resolved = yield* Deferred.await(answers).pipe(
+              Effect.onInterrupt(() =>
+                syncSharedRequestResolution(artifacts.node.threadId, artifacts.request),
+              ),
               Effect.ensuring(
                 Ref.update(pendingRuntimeRequests, (current) => {
                   const updated = new Map(current);
@@ -7810,7 +8018,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       : { failureErrorInfo: payload.turn.error.codexErrorInfo }),
                   }),
             };
-            if (!(yield* retryCapacityFailure(terminal))) yield* finalizeCodexTurn(terminal);
+            const observed = shared && context.input.message.creationSource === "provider";
+            if (observed || !(yield* retryCapacityFailure(terminal)))
+              yield* finalizeCodexTurn(terminal);
           }),
         );
 
@@ -7993,7 +8203,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           return yield* resume.pipe(
             Effect.catchTags({
               CodexAppServerRequestError: (cause) => {
-                if (/\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(cause.errorMessage)) {
+                if (
+                  !shared &&
+                  /\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(cause.errorMessage)
+                ) {
                   return client.raw
                     .request("thread/unarchive", { threadId })
                     .pipe(Effect.andThen(resume));
@@ -8023,31 +8236,49 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               appThreadByNativeThread.set(threadId, turnInput.threadId);
               yield* reportStartupPhase();
             }
-            const mcpSession = yield* mcpSessions.read(turnInput.threadId);
-            const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
-            const configuredReasoningSummary = yield* client
-              .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
-              .pipe(
-                Effect.map((response) => response.config.model_reasoning_summary ?? undefined),
-                Effect.catch(() =>
-                  Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
-                ),
-                withAppServerDeadline("config/read"),
-              );
-            const turnStartParams = yield* buildCodexTurnStartParams({
-              cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
-              nativeThreadId: threadId,
-              codexInput,
-              runtimePolicy: turnInput.runtimePolicy,
-              modelSelection: turnInput.modelSelection,
-              hasT3Mcp: mcpSession !== undefined,
-              agentFeedback: turnInput.agentFeedback ?? "off",
-              browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
-              deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
-              omitServiceTier: adapterOptions.resolveRuntime !== undefined,
-              ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
-              ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
-            });
+            const turnStartParams: CodexTurnStartParams = shared
+              ? {
+                  threadId,
+                  input: codexInput,
+                  clientUserMessageId: `t3-code:${turnInput.message.messageId}`,
+                }
+              : yield* Effect.gen(function* () {
+                  const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+                  const models =
+                    adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
+                  const configuredReasoningSummary = yield* client
+                    .request("config/read", {
+                      cwd: turnInput.runtimePolicy.cwd,
+                      includeLayers: false,
+                    })
+                    .pipe(
+                      Effect.map(
+                        (response) => response.config.model_reasoning_summary ?? undefined,
+                      ),
+                      Effect.catch(() =>
+                        Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
+                      ),
+                      withAppServerDeadline("config/read"),
+                    );
+                  return yield* buildCodexTurnStartParams({
+                    cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
+                    nativeThreadId: threadId,
+                    codexInput,
+                    runtimePolicy: turnInput.runtimePolicy,
+                    modelSelection: turnInput.modelSelection,
+                    hasT3Mcp: mcpSession !== undefined,
+                    agentFeedback: turnInput.agentFeedback ?? "off",
+                    browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
+                    deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
+                    omitServiceTier: adapterOptions.resolveRuntime !== undefined,
+                    ...(turnInput.appContext === undefined
+                      ? {}
+                      : { appContext: turnInput.appContext }),
+                    ...(configuredReasoningSummary === undefined
+                      ? {}
+                      : { configuredReasoningSummary }),
+                  });
+                });
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);
               updated.set(threadId, turnInput);
@@ -8083,6 +8314,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             // A turn/started notification may have registered and completed this turn already.
             if ((yield* Ref.get(pendingRootTurns)).get(threadId) !== turnInput) return;
+            if (shared) {
+              yield* claimSharedTurn(
+                started.turn.id,
+                turnInput,
+                codexTimestamp(started.turn.startedAt),
+                started.turn.startedAt === null,
+              );
+              return;
+            }
             yield* registerRootTurn({
               turnInput,
               nativeTurnId: started.turn.id,
@@ -8099,7 +8339,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     const updated = new Map(current);
                     updated.delete(threadId);
                     return updated;
-                  }),
+                  }).pipe(
+                    Effect.andThen(
+                      Effect.gen(function* () {
+                        if (!shared) return;
+                        for (const [nativeTurnId, observed] of unclaimedSharedTurns) {
+                          if (observed.thread.nativeThreadRef?.nativeId !== threadId) continue;
+                          if (observed.prompt !== undefined || observed.completed) {
+                            yield* offerSharedTurn(
+                              nativeTurnId,
+                              observed,
+                              observed.prompt?.text ?? "",
+                              observed.prompt?.messageId,
+                            );
+                          }
+                        }
+                      }),
+                    ),
+                  ),
                 ).pipe(Effect.ignore),
               ),
             ),
@@ -8379,6 +8636,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         });
 
         const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+          ...(shared
+            ? {
+                observesSharedThreads: true,
+                sharedHistoryEpoch: Effect.sync(() => sharedHistoryEpoch),
+              }
+            : {}),
           instanceId: adapterOptions.instanceId,
           driver: CODEX_PROVIDER,
           providerSessionId: input.providerSessionId,
@@ -8465,16 +8728,26 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
                 return reportStartupPhase();
               }),
-              Effect.map((response): OrchestrationV2ProviderThread =>
-                providerThreadFromCodexThread({
+              Effect.map((response): OrchestrationV2ProviderThread => {
+                const providerThread = providerThreadFromCodexThread({
                   appThreadId: threadInput.threadId,
                   idAllocator,
                   ownerNodeId: null,
                   providerSessionId: input.providerSessionId,
                   providerInstanceId: adapterOptions.instanceId,
                   thread: response.thread,
-                }),
-              ),
+                });
+                if (!shared) return providerThread;
+                const bound = {
+                  ...providerThread,
+                  nativeMetadata: {
+                    ...providerThread.nativeMetadata,
+                    sharedRuntime: true as const,
+                  },
+                };
+                rootProviderThreads.set(response.thread.id, bound);
+                return bound;
+              }),
               withAppServerDeadline("thread/start"),
               Effect.mapError(
                 (cause) =>
@@ -8492,18 +8765,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
               const resume = resumeNativeThread(nativeThreadId, {
-                excludeTurns: true,
-                ...codexThreadRuntimeParams({
-                  threadId: appThreadId,
-                  mcpSession: yield* readMcpSession(appThreadId),
-                  stdioMcpServers: yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd),
-                  ...(threadInput.modelSelection === undefined
-                    ? {}
-                    : { modelSelection: threadInput.modelSelection }),
-                  ...(threadInput.runtimePolicy === undefined
-                    ? {}
-                    : { runtimePolicy: threadInput.runtimePolicy }),
-                }),
+                excludeTurns: !shared,
+                ...(shared
+                  ? {}
+                  : codexThreadRuntimeParams({
+                      threadId: appThreadId,
+                      mcpSession: yield* readMcpSession(appThreadId),
+                      stdioMcpServers: yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd),
+                      ...(threadInput.modelSelection === undefined
+                        ? {}
+                        : { modelSelection: threadInput.modelSelection }),
+                      ...(threadInput.runtimePolicy === undefined
+                        ? {}
+                        : { runtimePolicy: threadInput.runtimePolicy }),
+                    })),
               });
               // Codex resumes an active goal's turns right after the response; own them before it.
               const previousRoot = rootProviderThreads.get(nativeThreadId);
@@ -8537,6 +8812,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 updatedAt: codexTimestamp(response.thread.updatedAt),
               } satisfies OrchestrationV2ProviderThread;
               rootProviderThreads.set(nativeThreadId, resumed);
+              if (shared) {
+                const turns = yield* readSharedTurns(nativeThreadId, true);
+                const active = turns.findLast((candidate) => candidate.status === "inProgress");
+                if (
+                  active !== undefined &&
+                  !unclaimedSharedTurns.has(active.id) &&
+                  !(yield* Ref.get(activeTurns)).has(active.id)
+                ) {
+                  const observed: SharedTurn = {
+                    thread: resumed,
+                    startedAt: codexTimestamp(active.startedAt),
+                    notifications: [],
+                  };
+                  unclaimedSharedTurns.set(active.id, observed);
+                  const user = active.items.find((item) => item.type === "userMessage");
+                  yield* offerSharedTurn(
+                    active.id,
+                    observed,
+                    user === undefined ? "" : codexUserMessageText(user.content),
+                    user === undefined ? undefined : sharedInputId(user),
+                  );
+                }
+              }
               yield* releaseGoalUpdates(nativeThreadId);
               return rootProviderThreads.get(nativeThreadId) ?? resumed;
             },
@@ -8617,43 +8915,64 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
           ),
           resumeTurn: (input) => runtime.startTurn(ProviderAdapter.resumeTurnInput(input)),
-          startTurn: (turnInput) => {
-            const continuation =
-              turnInput.restartContinuationOfRunId !== undefined || turnInput.resume === true;
-            const goalCommand = !continuation ? parseGoalCommand(turnInput.message) : null;
-            if (goalCommand !== null) return runGoalCommand(turnInput, goalCommand);
-            const nativeThreadId = turnInput.providerThread.nativeThreadRef?.nativeId;
-            return Effect.gen(function* () {
-              yield* rejectIfRetired;
-              if (
-                !continuation &&
-                nativeThreadId != null &&
-                goalsPausedForWake.has(nativeThreadId) &&
-                goalsByNativeThread.get(nativeThreadId)?.status === "paused"
-              ) {
-                return yield* activateGoal(turnInput, nativeThreadId, toCodexInput(turnInput));
+          startTurn: Effect.fn("CodexAdapterV2.startTurn")(
+            (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) => {
+              if (shared && turnInput.message.creationSource === "provider") {
+                const nativeTurnId = sharedTurnByMessage.get(turnInput.message.messageId);
+                const observed =
+                  nativeTurnId === undefined ? undefined : unclaimedSharedTurns.get(nativeTurnId);
+                if (nativeTurnId !== undefined && observed !== undefined) {
+                  return claimSharedTurn(nativeTurnId, turnInput, observed.startedAt);
+                }
+                if (turnInput.message.createdBy === "user") {
+                  return Effect.fail(
+                    new ProviderAdapter.ProviderAdapterTurnStartError({
+                      driver: CODEX_PROVIDER,
+                      threadId: turnInput.threadId,
+                      providerThreadId: turnInput.providerThread.id,
+                      runId: turnInput.runId,
+                      cause: "The observed Codex turn is no longer available.",
+                    }),
+                  );
+                }
               }
-              // Not in startNativeTurn: a capacity retry would replay its captured, possibly stale title.
-              if (nativeThreadId != null) {
-                yield* applyThreadName(nativeThreadId, turnInput.appThread.title);
-              }
-              yield* startNativeTurn(
-                turnInput,
-                !continuation ? yield* toCodexInput(turnInput) : [],
+              const continuation =
+                turnInput.restartContinuationOfRunId !== undefined || turnInput.resume === true;
+              const goalCommand = !continuation ? parseGoalCommand(turnInput.message) : null;
+              if (goalCommand !== null) return runGoalCommand(turnInput, goalCommand);
+              const nativeThreadId = turnInput.providerThread.nativeThreadRef?.nativeId;
+              return Effect.gen(function* () {
+                yield* rejectIfRetired;
+                if (
+                  !continuation &&
+                  nativeThreadId != null &&
+                  goalsPausedForWake.has(nativeThreadId) &&
+                  goalsByNativeThread.get(nativeThreadId)?.status === "paused"
+                ) {
+                  return yield* activateGoal(turnInput, nativeThreadId, toCodexInput(turnInput));
+                }
+                // Not in startNativeTurn: a capacity retry would replay its captured, possibly stale title.
+                if (nativeThreadId != null) {
+                  yield* applyThreadName(nativeThreadId, turnInput.appThread.title);
+                }
+                yield* startNativeTurn(
+                  turnInput,
+                  !continuation ? yield* toCodexInput(turnInput) : [],
+                );
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterTurnStartError({
+                      driver: CODEX_PROVIDER,
+                      threadId: turnInput.threadId,
+                      providerThreadId: turnInput.providerThread.id,
+                      runId: turnInput.runId,
+                      cause,
+                    }),
+                ),
               );
-            }).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterTurnStartError({
-                    driver: CODEX_PROVIDER,
-                    threadId: turnInput.threadId,
-                    providerThreadId: turnInput.providerThread.id,
-                    runId: turnInput.runId,
-                    cause,
-                  }),
-              ),
-            );
-          },
+            },
+          ),
           steerTurn: Effect.fn("CodexAdapterV2.steerTurn")(
             function* (turnInput) {
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
@@ -8679,7 +8998,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 );
               }
 
-              yield* applyServiceTier(threadId, turnInput.modelSelection);
+              if (!shared) yield* applyServiceTier(threadId, turnInput.modelSelection);
               const codexInput = yield* toCodexInput(turnInput);
               // turn/steer takes no additionalContext, so notes the thread has not been sent go
               // as quoted user input, the way restoreAdditionalContext resends them.
@@ -8747,6 +9066,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             function* (unloadInput) {
               const nativeThreadId = yield* getNativeThreadId(unloadInput.providerThread);
               sessionApprovals.delete(nativeThreadId);
+              if (shared) {
+                yield* client.request("thread/unsubscribe", { threadId: nativeThreadId });
+                rootProviderThreads.delete(nativeThreadId);
+                appThreadByNativeThread.delete(nativeThreadId);
+                return;
+              }
               // Archive also unloads, inline and without thread/closed; resumeNativeThread
               // unarchives it on the next turn.
               if (unloadInput.archive === true) {
@@ -9454,7 +9779,53 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   nativeConversationHeadRef: threadInput.providerThread.nativeConversationHeadRef,
                   updatedAt: codexTimestamp(response.thread.updatedAt),
                 },
-                messages: [],
+                messages: shared
+                  ? (yield* readSharedTurns(threadId)).flatMap((turn) => {
+                      if (turn.status === "inProgress") return [];
+                      const at = codexTimestamp(
+                        turn.completedAt ?? turn.startedAt ?? response.thread.updatedAt,
+                      );
+                      return turn.items.flatMap(
+                        (item): ReadonlyArray<OrchestrationV2ConversationMessage> => {
+                          const role =
+                            item.type === "userMessage"
+                              ? "user"
+                              : item.type === "agentMessage"
+                                ? "assistant"
+                                : null;
+                          const text =
+                            item.type === "userMessage"
+                              ? codexUserMessageText(item.content)
+                              : item.type === "agentMessage"
+                                ? item.text
+                                : "";
+                          if (role === null || text.trim() === "") return [];
+                          return [
+                            {
+                              id:
+                                item.type === "userMessage"
+                                  ? sharedInputId(item)
+                                  : idAllocator.derive.messageFromProviderItem({
+                                      driver: CODEX_PROVIDER,
+                                      nativeItemId: item.id,
+                                    }),
+                              role,
+                              text,
+                              createdBy: role === "user" ? "user" : "agent",
+                              creationSource: "provider",
+                              threadId: threadInput.providerThread.appThreadId ?? input.threadId,
+                              runId: null,
+                              nodeId: null,
+                              attachments: [],
+                              streaming: false,
+                              createdAt: at,
+                              updatedAt: at,
+                            },
+                          ];
+                        },
+                      );
+                    })
+                  : [],
                 runtimeRequests: [],
                 providerPayload: response.thread,
               };

@@ -1,4 +1,5 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
+import { parseSemver } from "@t3tools/shared/semver";
 // One OpenCode 2 process serves all directories; share it across instance threads.
 import type { OpenCodeClient } from "@opencode/client/effect";
 import * as Context from "effect/Context";
@@ -6,7 +7,9 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as P from "effect/Predicate";
+import type * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as HttpClientError from "effect/http/HttpClientError";
@@ -17,10 +20,44 @@ import * as OpenCode2Client from "./OpenCode2Client.ts";
 
 const INFO_TIMEOUT_MS = 5_000;
 
+const decodeRegistration = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ url: Schema.String, password: Schema.NonEmptyString })),
+);
+
+export const readRegistration = Effect.fn("OpenCode2Server.readRegistration")(function* (
+  readFile: Effect.Effect<string, PlatformError.PlatformError>,
+) {
+  const registration = yield* readFile.pipe(
+    Effect.flatMap(decodeRegistration),
+    Effect.mapError(
+      () =>
+        new OpenCodeRuntime.OpenCodeRuntimeError({
+          operation: "server.info",
+          detail: "Could not read the native OpenCode service registration.",
+        }),
+    ),
+  );
+  const url = URL.parse(registration.url);
+  if (
+    url === null ||
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+    url.username ||
+    url.password
+  ) {
+    return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
+      operation: "server.info",
+      detail: "The native OpenCode service registration must point to a local HTTP service.",
+    });
+  }
+  return { url: url.origin, password: registration.password };
+});
+
 export interface OpenCode2Connection extends OpenCode2Client.OpenCode2Api {
   readonly url: string;
   readonly version: string;
   readonly external: boolean;
+  readonly shared?: boolean;
   /** Only owned processes have an authoritative lifetime signal. */
   readonly processExit?: Effect.Effect<void>;
 }
@@ -68,6 +105,17 @@ export const httpFailureOf = (cause: unknown): HttpClientError.HttpClientError |
   }
   return undefined;
 };
+
+function nativeListenerIsAbsent(cause: unknown): boolean {
+  const reason = httpFailureOf(cause)?.reason;
+  if (reason?._tag !== "TransportError") return false;
+  let current: unknown = reason.cause;
+  for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth += 1) {
+    if ("code" in current && current.code === "ECONNREFUSED") return true;
+    current = "cause" in current ? current.cause : undefined;
+  }
+  return false;
+}
 
 // Empty 401s still reject passwords; undecodable 2xx may be 1.x HTML, not OpenCode 2.
 const describeInfoFailure = (cause: unknown) => {
@@ -124,6 +172,12 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   readonly serverPassword: string;
   readonly directory: string;
   readonly environment: NodeJS.ProcessEnv;
+  readonly shared?: boolean;
+  readonly registration?: Effect.Effect<
+    { readonly url: string; readonly password: string },
+    OpenCodeRuntime.OpenCodeRuntimeError
+  >;
+  readonly recoverNativeService?: Effect.Effect<void, OpenCodeRuntime.OpenCodeRuntimeError>;
 }) {
   const opencode = yield* OpenCode2Client.OpenCode2Client;
   const connectTo = Effect.fn("OpenCode2Server.connectTo")(function* (
@@ -133,7 +187,19 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   ) {
     const api = yield* opencode.connect({ baseUrl: url, password });
     const version = yield* verifyServer(api.client, input.environment);
-    return { ...api, url, version, external } satisfies OpenCode2Connection;
+    if (input.shared && parseSemver(version)?.major !== 2) {
+      return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
+        operation: "server.info",
+        detail: "Shared sessions require OpenCode 2.",
+      });
+    }
+    return {
+      ...api,
+      url,
+      version,
+      external,
+      ...(input.shared ? { shared: true } : {}),
+    } satisfies OpenCode2Connection;
   });
   let latest: OpenCode2Connection | undefined;
   const verified = yield* Effect.acquireRelease(
@@ -148,10 +214,23 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
     }).pipe(Effect.as(connection.version));
 
   const serverUrl = input.serverUrl.trim();
-  if (serverUrl.length > 0) {
-    const connect = connectTo(serverUrl, Redacted.make(input.serverPassword), true).pipe(
-      Effect.tap(remember),
+  if (serverUrl.length > 0 || input.registration !== undefined) {
+    const endpoint =
+      input.registration ?? Effect.succeed({ url: serverUrl, password: input.serverPassword });
+    const open = endpoint.pipe(
+      Effect.flatMap(({ url, password }) => connectTo(url, Redacted.make(password), true)),
     );
+    const recover = input.recoverNativeService;
+    const connect = (
+      recover === undefined
+        ? open
+        : open.pipe(
+            Effect.catchIf(
+              (error) => nativeListenerIsAbsent(error.cause),
+              () => recover.pipe(Effect.andThen(open)),
+            ),
+          )
+    ).pipe(Effect.tap(remember));
     return OpenCode2Server.of({
       withConnection: Effect.fn("OpenCode2Server.withConnection")(function (use) {
         return Effect.suspend(() => (latest === undefined ? connect : Effect.succeed(latest))).pipe(

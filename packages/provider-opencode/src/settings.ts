@@ -29,25 +29,14 @@ export const OpenCodeSettings = makeProviderSettingsSchema(
     serverUrl: TrimmedString.pipe(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
-        title: "Server URL",
-        description: "Leave blank to let T3 Code spawn the server when needed.",
-        providerSettingsForm: {
-          placeholder: "http://127.0.0.1:4096",
-          clearWhenEmpty: "omit",
-        },
+        providerSettingsForm: { hidden: true },
       }),
     ),
     serverPassword: SettingsSecretValue.pipe(
       secretSetting,
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
-        title: "Server password",
-        description: "Stored separately on the host.",
-        providerSettingsForm: {
-          control: "password",
-          placeholder: "Optional",
-          clearWhenEmpty: "omit",
-        },
+        providerSettingsForm: { hidden: true },
       }),
     ),
     customModels: Schema.Array(CustomModelSetting).pipe(
@@ -56,7 +45,7 @@ export const OpenCodeSettings = makeProviderSettingsSchema(
     ),
   },
   {
-    order: ["binaryPath", "serverUrl", "serverPassword"],
+    order: ["binaryPath"],
   },
 );
 export type OpenCodeSettings = typeof OpenCodeSettings.Type;

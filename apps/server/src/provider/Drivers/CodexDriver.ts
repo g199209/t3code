@@ -25,6 +25,7 @@ import {
   type CodexAdapterV2DriverEnv,
 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { ProviderDriverError } from "../Errors.ts";
+import * as CodexSharedTransport from "../CodexSharedTransport.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
   checkCodexProviderStatus,
@@ -57,12 +58,12 @@ import {
   materializeCodexShadowHome,
   resolveCodexHomeLayout,
 } from "./CodexHomeLayout.ts";
-import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
 import { codexUsageReader } from "./codexUsage.ts";
 import * as CodexInstallation from "../CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 
@@ -168,16 +169,8 @@ export const CodexDriver: ProviderDriver<
     enabled,
     config,
   }) {
-    if (config.setupMode === "managed")
-      return yield* makeManagedCodexProvider({
-        instanceId,
-        displayName,
-        accentColor,
-        environment,
-        enabled,
-        config,
-      });
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const agentScope = yield* AgentScope;
     const resetCreditCoordinator = yield* ResetCreditCoordinator.ResetCreditCoordinator;
     const fileSystem = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
@@ -191,12 +184,24 @@ export const CodexDriver: ProviderDriver<
       environment,
       yield* HostProcess.Environment,
     );
-    const environmentHome = processEnv.CODEX_HOME;
-    const homeConfig =
-      !config.homePath.trim() && environmentHome?.trim()
-        ? { ...config, homePath: environmentHome }
-        : config;
+    const homeConfig: CodexSettings = {
+      ...config,
+      setupMode: "existing",
+      shadowHomePath: "",
+      homePath: config.homePath.trim() || processEnv.CODEX_HOME || "",
+    };
     const homeLayout = yield* resolveCodexHomeLayout(homeConfig);
+    const windowsNode =
+      config.binaryPath.trim() === "codex"
+        ? yield* CodexSharedTransport.readWindowsNode(processEnv, homeLayout.sharedHomePath).pipe(
+            Effect.provideService(Path.Path, pathService),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+          )
+        : undefined;
+    const nativeConfig =
+      windowsNode?.codexPath === undefined
+        ? homeConfig
+        : { ...homeConfig, binaryPath: windowsNode.codexPath };
     const continuationIdentity = codexContinuationIdentity(homeLayout);
     const stampIdentity = withInstanceIdentity({
       instanceId,
@@ -217,9 +222,9 @@ export const CodexDriver: ProviderDriver<
       ),
     );
     const effectiveConfig = {
-      ...config,
+      ...nativeConfig,
       enabled,
-      binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
+      binaryPath: expandHomePath(nativeConfig.binaryPath, yield* HostProcess.HomeDirectory),
       homePath: homeLayout.effectiveHomePath ?? "",
       launchArgs: codexHomeLaunchArgs(pathService, homeLayout, config.launchArgs),
     } satisfies CodexSettings;
@@ -249,7 +254,7 @@ export const CodexDriver: ProviderDriver<
         accentColor,
         environment,
         enabled,
-        config: homeConfig,
+        config: nativeConfig,
       },
       {
         onUsageLimits: (update) => snapshot.applyUsageLimits(update),
@@ -277,7 +282,11 @@ export const CodexDriver: ProviderDriver<
         Effect.zipWith(
           checkCodexProviderStatus(effectiveConfig, undefined, processEnv),
           currentCatalog,
-          (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
+          (draft, catalog) =>
+            stampIdentity({
+              ...applyCodexModelCatalog(draft, catalog),
+              nativeSessions: { canList: true, canLoad: true, canResume: true, canDelete: false },
+            }),
           { concurrent: true },
         ),
       ),
@@ -424,6 +433,22 @@ export const CodexDriver: ProviderDriver<
       accentColor,
       enabled,
       snapshot,
+      sharedNativeSessions: {
+        listSessions: (input) =>
+          CodexSharedTransport.listSessions(
+            {
+              binaryPath: effectiveConfig.binaryPath,
+              homePath: effectiveConfig.homePath,
+              environment: processEnv,
+            },
+            input,
+          ).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, pathService),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.provideService(AgentScope, agentScope),
+          ),
+      },
       snapshotForCwd,
       consumeResetCredit,
       orchestrationAdapter,

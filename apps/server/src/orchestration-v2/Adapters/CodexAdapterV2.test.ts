@@ -955,6 +955,132 @@ function withReplayRequestId(
     : entry;
 }
 
+it.effect("attaches an external Codex turn to its T3 run without sending a new native turn", () =>
+  Effect.gen(function* () {
+    const scenario = "shared-native-turn";
+    const nativeThreadId = "codex-native-thread";
+    const nativeTurnId = "codex-native-turn";
+    const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+    const emit = (frame: unknown) =>
+      Queue.offer(input, new TextEncoder().encode(JSON.stringify(frame) + "\n"));
+    const requests: Array<string> = [];
+    const offered =
+      yield* Deferred.make<ProviderContinuationRequests.ProviderContinuationRequest>();
+    const preamble = withConfigReadBeforeTurnStart(
+      codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "native" }),
+    );
+    const client = yield* CodexClient.make({
+      stdin: Stream.fromQueue(input),
+      stdout: () =>
+        Sink.forEach((chunk: string | Uint8Array) =>
+          Effect.gen(function* () {
+            const frame = JSON.parse(
+              typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
+            ) as {
+              readonly method: string;
+              readonly id?: number;
+            };
+            requests.push(frame.method);
+            const response = preamble.find(
+              (entry) =>
+                entry.type === "emit_inbound" &&
+                entry.label === frame.method &&
+                Predicate.isObject(entry.frame) &&
+                "id" in entry.frame,
+            );
+            if (response?.type === "emit_inbound" && Predicate.isObject(response.frame)) {
+              yield* emit({ ...response.frame, id: frame.id });
+            }
+          }),
+        ),
+    });
+    const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+      instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      settings: DEFAULT_CODEX_SETTINGS,
+      sharedRuntime: true,
+      environment: {},
+      clientFactory: { open: () => Effect.succeed(client) },
+      digest: yield* Digest.Digest,
+      fileSystem: yield* FileSystem.FileSystem,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+      serverConfig: yield* ProviderReplayHarness.makeReplayServerConfig(scenario).pipe(
+        Effect.orDie,
+      ),
+      continuationRequests: {
+        offer: (request) => Deferred.succeed(offered, request).pipe(Effect.asVoid),
+      },
+    });
+    const threadId = ThreadId.make(scenario);
+    const runtime = yield* adapter.openSession({
+      threadId,
+      providerSessionId: ProviderSessionId.make(scenario),
+      modelSelection: CODEX_TEST_MODEL_SELECTION,
+      runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+    });
+    const providerThread = yield* runtime.ensureThread({
+      threadId,
+      modelSelection: CODEX_TEST_MODEL_SELECTION,
+      runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+    });
+    yield* emit({
+      method: "turn/started",
+      params: {
+        threadId: nativeThreadId,
+        turn: makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+      },
+    });
+    yield* emit({
+      method: "item/started",
+      params: {
+        threadId: nativeThreadId,
+        turnId: nativeTurnId,
+        startedAtMs: 1782622440000,
+        item: {
+          id: "native-user",
+          type: "userMessage",
+          content: [{ type: "text", text: "From Codex App", text_elements: [] }],
+        },
+      },
+    });
+    yield* emit({
+      method: "turn/completed",
+      params: {
+        threadId: nativeThreadId,
+        turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+      },
+    });
+    const request = yield* Deferred.await(offered);
+    assert.strictEqual(request.detail, "From Codex App");
+    assert.isTrue(request.nativeUserInput);
+    const turn = makeCodexTestTurnInput({
+      threadId,
+      providerThread,
+      now: yield* DateTime.now,
+      attemptId: RunAttemptId.make(scenario),
+      text: request.detail ?? "",
+    });
+    yield* runtime.startTurn({
+      ...turn,
+      message: { ...turn.message, creationSource: "provider", messageId: request.messageId! },
+    });
+    const terminal = yield* runtime.events.pipe(
+      Stream.filter((event) => event.type === "turn.terminal"),
+      Stream.runHead,
+    );
+    assert.isTrue(Option.isSome(terminal));
+    assert.notInclude(requests, "turn/start");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+      ),
+    ),
+  ),
+);
+
 describe("CodexAdapterV2 process exit", () => {
   it.effect.each([
     { exit: "numeric", active: false },
@@ -1111,63 +1237,28 @@ describe("CodexAdapterV2 process exit", () => {
     ),
   );
 
-  it.effect("counts the app-server as a running agent until its session closes", () => {
-    let runningAgents = 0;
+  it.effect("keeps a configured native app-server authoritative when connection fails", () => {
     const factoryLayer = CodexAdapterV2.layerAppServerClientFactory.pipe(
-      Layer.provide(
-        Layer.mock(PortScanner.PortDiscovery)({
-          trackAgent: () => {
-            runningAgents += 1;
-            return () => {
-              runningAgents -= 1;
-            };
-          },
-        }),
-      ),
-      Layer.provide(
-        Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {
-          native: undefined,
-          canonical: undefined,
-        }),
-      ),
-      Layer.provide(
-        Layer.succeed(
-          ChildProcessSpawner.ChildProcessSpawner,
-          ChildProcessSpawner.make(() =>
-            Effect.succeed(
-              ChildProcessSpawner.makeHandle({
-                pid: ChildProcessSpawner.ProcessId(999_999_999),
-                exitCode: Effect.never,
-                isRunning: Effect.succeed(true),
-                kill: () => Effect.void,
-                unref: Effect.succeed(Effect.void),
-                stdin: Sink.drain,
-                stdout: Stream.never,
-                stderr: Stream.empty,
-                all: Stream.empty,
-                getInputFd: () => Sink.drain,
-                getOutputFd: () => Stream.empty,
-              }),
-            ),
-          ),
-        ),
-      ),
+      Layer.provide(NodeServices.layer),
+      Layer.provide(Layer.mock(ChildProcessSpawner.ChildProcessSpawner)({})),
     );
     return Effect.gen(function* () {
       const factory = yield* CodexAdapterV2.CodexAppServerClientFactory;
-      yield* Effect.scoped(
-        factory
-          .open({
-            instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
-            threadId: ThreadId.make("thread-codex-agent"),
-            providerSessionId: ProviderSessionId.make("session-codex-agent"),
-            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
-            settings: DEFAULT_CODEX_SETTINGS,
-            environment: {},
-          })
-          .pipe(Effect.tap(() => Effect.sync(() => assert.equal(runningAgents, 1)))),
+      assert.isTrue(factory.usesNativeRuntime);
+      const result = yield* Effect.scoped(
+        factory.open({
+          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          threadId: ThreadId.make("thread-codex-agent"),
+          providerSessionId: ProviderSessionId.make("session-codex-agent"),
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+          settings: DEFAULT_CODEX_SETTINGS,
+          environment: { CODEX_APP_SERVER_WS_URL: "invalid-native-endpoint" },
+        }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(
+        result.cause instanceof Error ? result.cause.name : undefined,
+        "InvalidCodexSharedEndpoint",
       );
-      assert.equal(runningAgents, 0);
     }).pipe(Effect.provide(factoryLayer));
   });
 });

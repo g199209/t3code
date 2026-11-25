@@ -831,6 +831,8 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
 
 // Build the production RPC layer; unrelated capabilities fail if this test calls them.
 const layerUnusedConfigRpcServices = Layer.mergeAll(
+  Layer.mock(EventSink.EventSinkV2)({}),
+  IdAllocator.layer,
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ServerSecretStore.ServerSecretStore)({}),
   Layer.mock(SecretCheck.SecretCheck)({}),
@@ -900,7 +902,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(SecretResolver.SecretResolver)({}),
   Layer.mock(GuestShareService.GuestShareService)({}),
   Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({}),
-  Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
+  Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({ awaitCommandReady: Effect.never }),
   Layer.mock(ServerSelfUpdate.ServerSelfUpdate)({}),
   Layer.mock(NpmRelease.NpmRelease)({}),
   Layer.mock(SessionStore.SessionStore)({ cookieName: "config-test", legacyCookieName: undefined }),
@@ -3011,6 +3013,19 @@ const makeAcpRegistryClient = Effect.fn("test.makeAcpRegistryClient")(function* 
   const instance = {
     driverKind: acpDriver,
     snapshot: { getSnapshot: Effect.succeed({ nativeSessions: options.nativeSessions }) },
+    acpSessionManagement: {
+      listSessions: () =>
+        Effect.sync(() => {
+          calls.push("listSessions");
+          return {
+            sessions: [],
+            nextCursor: null,
+            canLoad: false,
+            canResume: false,
+            canDelete: false,
+          };
+        }),
+    },
   } as unknown as ProviderInstance;
   const services = Layer.mergeAll(
     layerUnusedConfigRpcServices,
@@ -3030,18 +3045,11 @@ const makeAcpRegistryClient = Effect.fn("test.makeAcpRegistryClient")(function* 
           Effect.as({ agentId, version: "1.0.0", distribution: "npx", prepared: true } as const),
         ),
     }),
-    Layer.mock(AcpRegistrySessions.AcpRegistrySessions)({
-      project: () => Effect.succeed({ workspaceRoot: "/workspace/acp" } as never),
-      sessionManager: () =>
-        Effect.succeed({
-          instance,
-          manager: {
-            listSessions: () =>
-              Effect.sync(() => calls.push("listSessions")).pipe(
-                Effect.as({ sessions: [], nextCursor: null }),
-              ),
-          } as unknown as NonNullable<ProviderInstance["acpSessionManagement"]>,
-        }),
+    Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+      getInstance: () => Effect.succeed(instance),
+    }),
+    Layer.mock(ProjectService.ProjectService)({
+      getById: () => Effect.succeedSome({ workspaceRoot: "/workspace/acp" } as never),
     }),
   );
   return yield* RpcTest.makeClient(acpSessionRpcs).pipe(
@@ -3057,7 +3065,10 @@ const makeAcpRegistryClient = Effect.fn("test.makeAcpRegistryClient")(function* 
         yield* ServerBrowser.ServerBrowser,
         () => Effect.void,
         { secretReferences: true },
-      ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+      ).pipe(
+        Layer.provide(AcpRegistrySessions.layer.pipe(Layer.provideMerge(services))),
+        Layer.merge(RpcAuthorization.layer(scopes)),
+      ),
     ),
   );
 });

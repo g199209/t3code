@@ -1,0 +1,206 @@
+import * as NodeWS from "@effect/platform-node/NodeWS";
+import { AcpRegistryOperationError } from "@t3tools/contracts";
+import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import * as CodexClient from "effect-codex-app-server/client";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as Socket from "effect/socket/Socket";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { buildCodexInitializeParams } from "./CodexProvider.ts";
+
+class InvalidCodexSharedEndpoint extends Schema.TaggedError<InvalidCodexSharedEndpoint>()(
+  "InvalidCodexSharedEndpoint",
+  {},
+) {
+  override get message() {
+    return "Expected a Codex app-server WebSocket URL or an absolute Unix socket path.";
+  }
+}
+
+const connect = Effect.fn("CodexSharedTransport.connect")(function* (endpoint: string) {
+  const url = URL.parse(endpoint);
+  if (
+    url === null ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.search !== "" ||
+    url.hash !== "" ||
+    (url.protocol !== "ws:" &&
+      url.protocol !== "wss:" &&
+      (url.protocol !== "unix:" || url.host !== "" || !url.pathname.startsWith("/")))
+  ) {
+    return yield* new InvalidCodexSharedEndpoint();
+  }
+  const socket = yield* Socket.makeWebSocket(
+    url.protocol === "unix:" ? `ws+unix://${url.pathname}:/` : url.href,
+    { openTimeout: "5 seconds" },
+  ).pipe(Effect.provide(NodeWS.layerWebSocketConstructor));
+  const reader = yield* socket.reader;
+  const writer = yield* socket.writer;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  return yield* CodexClient.make({
+    stdin: Stream.fromPull(Effect.succeed(reader.pull)).pipe(
+      Stream.map((frame) =>
+        encoder.encode(`${typeof frame === "string" ? frame : decoder.decode(frame)}\n`),
+      ),
+    ),
+    stdout: () =>
+      Sink.forEach((chunk: string | Uint8Array) =>
+        writer.write((typeof chunk === "string" ? chunk : decoder.decode(chunk)).trimEnd()),
+      ),
+  });
+});
+
+const decodeDaemon = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ socketPath: Schema.NonEmptyString })),
+);
+const decodeWindowsNode = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      endpoint: Schema.NonEmptyString,
+      codexHome: Schema.String,
+      codexPath: Schema.optionalKey(Schema.NonEmptyString),
+    }),
+  ),
+);
+
+export const readWindowsNode = Effect.fn("CodexSharedTransport.readWindowsNode")(function* (
+  environment: NodeJS.ProcessEnv,
+  codexHome: string,
+) {
+  if ((yield* HostProcess.Platform) !== "win32" || !environment.LOCALAPPDATA) return undefined;
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const registration = yield* fs
+    .readFileString(path.join(environment.LOCALAPPDATA, "HAPI", "codex-node", "node.json"))
+    .pipe(
+      Effect.map((contents) => contents.replace(/^\uFEFF/, "")),
+      Effect.option,
+      Effect.map(Option.flatMap(decodeWindowsNode)),
+    );
+  if (
+    Option.isNone(registration) ||
+    path.resolve(registration.value.codexHome).toLowerCase() !==
+      path.resolve(codexHome).toLowerCase()
+  ) {
+    return undefined;
+  }
+  return registration.value;
+});
+
+function socketIsAbsent(cause: unknown, depth = 0): boolean {
+  if (depth >= 5 || cause === null || typeof cause !== "object") return false;
+  return (
+    ("code" in cause && (cause.code === "ENOENT" || cause.code === "ECONNREFUSED")) ||
+    ("cause" in cause && socketIsAbsent(cause.cause, depth + 1)) ||
+    ("error" in cause && socketIsAbsent(cause.error, depth + 1)) ||
+    ("reason" in cause && socketIsAbsent(cause.reason, depth + 1))
+  );
+}
+
+interface NativeRuntime {
+  readonly binaryPath: string;
+  readonly homePath: string;
+  readonly environment: NodeJS.ProcessEnv;
+}
+
+export const openNative = Effect.fn("CodexSharedTransport.openNative")(function* (
+  input: NativeRuntime,
+) {
+  const { environment } = input;
+  const path = yield* Path.Path;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const userHome = yield* HostProcess.HomeDirectory;
+  const home = path.resolve(
+    input.homePath || environment.CODEX_HOME || path.join(userHome, ".codex"),
+  );
+  const configured =
+    environment.CODEX_APP_SERVER_WS_URL?.trim() ||
+    environment.HAPI_CODEX_APP_SERVER_ENDPOINT?.trim();
+  if (configured) return yield* connect(configured);
+
+  const node = yield* readWindowsNode(environment, home);
+  if (node !== undefined) return yield* connect(node.endpoint);
+
+  const control = path.join(home, "app-server-control");
+  for (const name of ["app-server-control.sock", "desktop-ssh-websocket-v0.sock"]) {
+    const socket = path.join(control, name);
+    if (!(yield* fileSystem.exists(socket))) continue;
+    const endpoint = yield* path.toFileUrl(socket);
+    const existing = yield* connect(endpoint.href.replace(/^file:/, "unix:")).pipe(
+      Effect.asSome,
+      Effect.catchIf(socketIsAbsent, () => Effect.succeedNone),
+    );
+    if (Option.isSome(existing)) return existing.value;
+  }
+
+  const env = { ...environment, CODEX_HOME: home };
+  const launch = yield* (yield* AgentScope).wrap({
+    command: input.binaryPath || "codex",
+    args: ["app-server", "daemon", "start"],
+    env,
+    name: "codex-daemon",
+    shared: true,
+    survivesRestart: true,
+  });
+  const command = yield* resolveSpawnCommand(launch.command, launch.args, { env });
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const { socketPath } = yield* spawner
+    .string(ChildProcess.make(command.command, command.args, { env, shell: command.shell }))
+    .pipe(Effect.timeout("15 seconds"), Effect.flatMap(decodeDaemon));
+  const url = yield* path.toFileUrl(socketPath);
+  return yield* connect(url.href.replace(/^file:/, "unix:"));
+});
+
+export const listSessions = Effect.fn("CodexSharedTransport.listSessions")(function* (
+  runtime: NativeRuntime,
+  input: { readonly cwd: string; readonly cursor?: string },
+) {
+  const listed = yield* Effect.gen(function* () {
+    const client = yield* openNative(runtime);
+    yield* client.request("initialize", buildCodexInitializeParams());
+    yield* client.notify("initialized", undefined);
+    return yield* client.request("thread/list", {
+      cwd: input.cwd,
+      limit: 100,
+      sortKey: "updated_at",
+      ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+    });
+  }).pipe(
+    Effect.scoped,
+    Effect.timeout("20 seconds"),
+    Effect.mapError(
+      (cause) =>
+        new AcpRegistryOperationError({
+          reason: "session_list_failed",
+          message: "Could not list sessions from the shared Codex app-server.",
+          cause,
+        }),
+    ),
+  );
+  return {
+    sessions: listed.data
+      .filter((entry) => !entry.ephemeral && !entry.parentThreadId)
+      .map((entry) => ({
+        sessionId: entry.id,
+        cwd: entry.cwd,
+        additionalDirectories: [],
+        title: entry.name ?? entry.preview.slice(0, 1_024),
+        updatedAt: DateTime.formatIso(DateTime.makeUnsafe(entry.updatedAt * 1_000)),
+        importedThreadId: null,
+      })),
+    nextCursor: listed.nextCursor ?? null,
+    canLoad: true,
+    canResume: true,
+    canDelete: false,
+  };
+});

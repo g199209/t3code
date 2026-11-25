@@ -174,11 +174,14 @@ function InstanceSessionManagement(
   });
   const logout = useAtomCommand(serverEnvironment.logoutAcpRegistry, { reportFailure: false });
   const canList = props.provider.nativeSessions?.canList === true;
+  const sharedNative = props.provider.driver !== "acpRegistry";
   const canImport =
     props.provider.nativeSessions?.canLoad === true ||
     props.provider.nativeSessions?.canResume === true;
   const canLogout =
-    props.provider.auth.canLogout === true && !props.provider.setup?.canAuthenticate;
+    !sharedNative &&
+    props.provider.auth.canLogout === true &&
+    !props.provider.setup?.canAuthenticate;
   const canDelete = props.provider.nativeSessions?.canDelete === true;
   const canConfigureProviders = props.provider.configurableProviders === true;
   const projectOperationPending =
@@ -218,7 +221,10 @@ function InstanceSessionManagement(
       setNextCursor(result.value.nextCursor);
       return;
     }
-    reportFailure(gt("Could not list ACP sessions"), result);
+    reportFailure(
+      sharedNative ? gt("Could not list native sessions") : gt("Could not list ACP sessions"),
+      result,
+    );
   };
 
   const importNativeSession = async (session: AcpRegistrySession) => {
@@ -252,13 +258,18 @@ function InstanceSessionManagement(
       );
       toastManager.add({
         type: "success",
-        title: result.value.imported
-          ? gt("ACP session imported")
-          : gt("ACP session already imported"),
+        title: sharedNative
+          ? gt("Shared session attached")
+          : result.value.imported
+            ? gt("ACP session imported")
+            : gt("ACP session already imported"),
       });
       return;
     }
-    reportFailure(gt("Could not import ACP session"), result);
+    reportFailure(
+      sharedNative ? gt("Could not attach to native session") : gt("Could not import ACP session"),
+      result,
+    );
   };
 
   const deleteNativeSession = async (session: AcpRegistrySession) => {
@@ -445,7 +456,11 @@ function InstanceSessionManagement(
                   }}
                 >
                   <SelectTrigger
-                    aria-label={gt("Project for ACP sessions")}
+                    aria-label={
+                      sharedNative
+                        ? gt("Project for native sessions")
+                        : gt("Project for ACP sessions")
+                    }
                     className="w-40"
                     size="sm"
                   >
@@ -509,11 +524,17 @@ function InstanceSessionManagement(
                         }
                         onClick={() => void importNativeSession(session)}
                       >
-                        {!needsImport(session)
-                          ? gt("Imported")
-                          : importingSessionId === session.sessionId
-                            ? gt("Importing")
-                            : gt("Import", { $context: "verb" })}
+                        {sharedNative
+                          ? !needsImport(session)
+                            ? gt("Attached")
+                            : importingSessionId === session.sessionId
+                              ? gt("Attaching")
+                              : gt("Attach")
+                          : !needsImport(session)
+                            ? gt("Imported")
+                            : importingSessionId === session.sessionId
+                              ? gt("Importing")
+                              : gt("Import", { $context: "verb" })}
                       </Button>
                       {canDelete ? (
                         <Button
