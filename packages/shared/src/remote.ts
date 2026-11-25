@@ -79,6 +79,7 @@ const hasSupportedRemoteBackendProtocol = (url: URL): boolean =>
 const normalizeRemoteBaseUrl = (
   rawValue: string,
   source: RemoteBackendUrlInvalidError["source"],
+  defaultProtocol = "https",
 ): URL => {
   const trimmed = rawValue.trim();
   if (!trimmed) {
@@ -88,7 +89,7 @@ const normalizeRemoteBaseUrl = (
   const withoutLeadingSlashes = trimmed.replace(/^\/+/, "");
   const normalizedInput = /^[a-zA-Z][a-zA-Z\d+-]*:\/\//.test(withoutLeadingSlashes)
     ? withoutLeadingSlashes
-    : `https://${withoutLeadingSlashes}`;
+    : `${defaultProtocol}://${withoutLeadingSlashes}`;
   let url: URL;
   try {
     url = new URL(normalizedInput);
@@ -201,6 +202,11 @@ export const readPairingAppLink = (value: string): string | null => {
   if (url.pathname !== "" && url.pathname !== "/") return null;
   return url.searchParams.get(PAIRING_APP_LINK_PARAM)?.trim() || null;
 };
+
+export function resolveRemoteAddress(value: string) {
+  const url = normalizeRemoteBaseUrl(value, "direct-host", "http");
+  return { httpBaseUrl: toHttpBaseUrl(url), wsBaseUrl: toWsBaseUrl(url) };
+}
 
 export const resolveRemotePairingTarget = (input: {
   readonly pairingUrl?: string;

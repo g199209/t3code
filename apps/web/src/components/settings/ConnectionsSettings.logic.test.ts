@@ -232,6 +232,8 @@ describe("isServerNetworkAccessible", () => {
     { authPolicy: "loopback-browser", directEndpoints: undefined, expected: false },
     { authPolicy: "loopback-browser", directEndpoints: [], expected: false },
     { authPolicy: "loopback-browser", directEndpoints: served, expected: true },
+    { authPolicy: "unsafe-no-auth", directEndpoints: [], expected: false },
+    { authPolicy: "unsafe-no-auth", directEndpoints: served, expected: true },
     { authPolicy: null, directEndpoints: served, expected: false },
   ] as const)("$authPolicy with $directEndpoints.length endpoints", (row) => {
     expect(isServerNetworkAccessible(row)).toBe(row.expected);

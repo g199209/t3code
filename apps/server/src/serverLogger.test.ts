@@ -23,7 +23,7 @@ import * as ServerConfig from "./config.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ServerLogger from "./serverLogger.ts";
 import {
-  announceStartupPairingUrl,
+  announceStartupAddress,
   logBrowserAutoOpenUnavailable,
   maybeOpenBrowser,
 } from "./serverRuntimeStartup.ts";
@@ -241,14 +241,15 @@ describe("ServerLoggerLive", () => {
     }),
   );
 
-  describe("startup pairing URL", () => {
+  describe("startup address", () => {
     const pairingToken = "PAIRTOKEN7Q4K9";
     const pairingUrl = `http://localhost:3773/pair#token=${pairingToken}`;
-    const announce = announceStartupPairingUrl(pairingUrl).pipe(
+    const address = "http://192.168.1.20:3773/";
+    const announce = announceStartupAddress(address).pipe(
       Effect.andThen(logBrowserAutoOpenUnavailable),
     );
 
-    it.effect("prints the full URL but keeps its token out of exported log records", () =>
+    it.effect("prints the address without exporting it to the log collector", () =>
       Effect.gen(function* () {
         const { requests } = yield* logInSpanThrough(
           { otlpLogsUrl: "https://collector.example.com/v1/logs" },
@@ -256,24 +257,24 @@ describe("ServerLoggerLive", () => {
         );
 
         const body = requests.map((request) => request.body).join("\n");
-        assert.include(body, "Authentication required");
-        assert.notInclude(body, pairingToken);
+        assert.include(body, "T3 Code is ready");
+        assert.notInclude(body, address);
         const printed = (yield* TestConsole.logLines).map((line) =>
           Array.isArray(line) ? line.join(" ") : String(line),
         );
-        assert.isTrue(printed.some((line) => line.includes(`pairingUrl: ${pairingUrl}`)));
+        assert.isTrue(printed.some((line) => line.includes(`address: ${address}`)));
       }).pipe(Effect.provide(TestConsole.layer)),
     );
 
-    it.effect("keeps the token off the span events the trace file records", () =>
+    it.effect("keeps the address off the span events the trace file records", () =>
       Effect.gen(function* () {
         const { spans } = yield* logInSpanThrough({}, announce);
 
         const events = JSON.stringify(
           spans.flatMap((span) => span.events.map(([name, , attributes]) => [name, attributes])),
         );
-        assert.include(events, "Authentication required");
-        assert.notInclude(events, pairingToken);
+        assert.include(events, "T3 Code is ready");
+        assert.notInclude(events, address);
       }).pipe(Effect.provide(TestConsole.layer)),
     );
 

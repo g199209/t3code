@@ -427,6 +427,37 @@ describe("RemoteEnvironmentAuthorization", () => {
     }),
   );
 
+  it.effect("reconnects to an anonymous HTTP environment without sending saved credentials", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        responses: [],
+        descriptor: {
+          ...DESCRIPTOR,
+          capabilities: { ...DESCRIPTOR.capabilities, unauthenticatedAccess: true },
+        },
+      });
+      const base = {
+        httpBaseUrl: "http://lan.example.test:3773/",
+        wsBaseUrl: "ws://lan.example.test:3773/",
+      };
+      yield* Effect.gen(function* () {
+        const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+        const common = { ...base, expectedEnvironmentId: ENVIRONMENT_ID };
+        const bearer = yield* remote.authorizeBearer({
+          ...common,
+          bearerToken: "saved-token",
+          connectionMethod: "direct",
+        });
+        const dpop = yield* remote.authorizeDirectDpop({ ...common, connectionId: "saved-dpop" });
+        for (const connection of [bearer, dpop]) {
+          expect(connection.httpAuthorization).toBeNull();
+          expect(new URL(connection.socketUrl).protocol).toBe("ws:");
+          expect(new URL(connection.socketUrl).searchParams.has("wsTicket")).toBe(false);
+        }
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
   it.effect("reuses a matching descriptor a check just read, once, while fresh", () =>
     Effect.gen(function* () {
       const descriptor = {

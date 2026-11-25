@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import * as ServerConfig from "../config.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
@@ -38,8 +39,11 @@ const layerServerConfig = (overrides?: Partial<ServerConfig.ServerConfig["Servic
     }),
   ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-auth-server-test-" })));
 
-const layerEnvironmentAuth = (overrides?: Partial<ServerConfig.ServerConfig["Service"]>) =>
-  EnvironmentAuth.layer.pipe(
+const layerEnvironmentAuth = (
+  overrides?: Partial<ServerConfig.ServerConfig["Service"]>,
+  anonymous = false,
+) =>
+  (anonymous ? EnvironmentAuth.layer : EnvironmentAuth.layerLegacy).pipe(
     Layer.provide(ManagedPolicy.layerTest()),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(ServerSecretStore.layer),
@@ -82,6 +86,20 @@ const requestMetadata = {
 it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
   "EnvironmentAuth.layer",
   (it) => {
+    it.effect("allows HTTP and WebSocket sessions without any client credentials", () =>
+      Effect.gen(function* () {
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const request = HttpServerRequest.fromWeb(new Request("http://192.168.1.20:3773/"));
+        const http = yield* auth.authenticateHttpRequest(request);
+        const socket = yield* auth.authenticateWebSocketUpgrade(request, "rpc");
+        expect(http).toEqual(socket);
+        expect(http.method).toBe("anonymous");
+        expect(http.scopes).toEqual(AuthAdministrativeClientScopes);
+        const issued = yield* auth.createPairingLink().pipe(Effect.flip);
+        expect(issued._tag).toBe("ManagedPolicyRefusedError");
+      }).pipe(Effect.provide(layerEnvironmentAuth(undefined, true))),
+    );
+
     it.effect("uses the reusable dev cookie without overriding a normal scoped cookie", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;

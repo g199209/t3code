@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthStandardClientScopes, ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
+import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
 import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, expect, it } from "@effect/vitest";
@@ -46,7 +46,6 @@ import {
 } from "./pair.ts";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { buildPairingAppLink } from "@t3tools/shared/remote";
 
 const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
 
@@ -102,7 +101,7 @@ const testDescriptor = {
   platform: { os: "linux", arch: "x64" },
   serverVersion: "0.0.1",
   orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
-  capabilities: { repositoryIdentity: true },
+  capabilities: { repositoryIdentity: true, unauthenticatedAccess: true },
 };
 
 const withDescriptorServer = <A, E, R>(
@@ -196,7 +195,7 @@ describe("t3 pair", () => {
           );
 
           expect(serving).toBe(true);
-          assert.include(output, "Pairing URL: https://pair-test.tail.ts.net/pair#token=");
+          assert.include(output, "Address: https://pair-test.tail.ts.net");
         }),
       "::1",
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
@@ -283,7 +282,7 @@ describe("t3 pair", () => {
       ).pipe(Effect.provide(layerCliRuntime)),
   );
 
-  it.effect("mints a token and prints a QR pairing URL for a live server", () =>
+  it.effect("prints an address and QR code without issuing a token", () =>
     withDescriptorServer((origin) =>
       Effect.gen(function* () {
         const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-pair-test-"));
@@ -299,25 +298,16 @@ describe("t3 pair", () => {
 
         const output = yield* captureStdout(runCli(["pair", "--base-dir", baseDir]));
 
-        assert.include(output, `Pairing with pair-test (${origin})`);
-        assert.include(output, `Pairing URL: ${origin}/pair#token=`);
+        assert.include(output, `Address: ${origin}`);
+        assert.notInclude(output, "#token=");
+        assert.notInclude(output, "Pairing URL:");
         assert.isTrue(output.includes("█") || output.includes("▀") || output.includes("▄"));
         assert.include(output, "only reachable from this machine");
-
-        const token = /#token=([A-Z2-9]+)/.exec(output)?.[1];
-        assert.isString(token);
-        assert.include(output, `App link: ${buildPairingAppLink(`${origin}/pair#token=${token}`)}`);
 
         const listed = yield* captureStdout(
           runCli(["auth", "pairing", "list", "--base-dir", baseDir, "--json"]),
         );
-        const credentials = JSON.parse(listed) as ReadonlyArray<{
-          readonly label?: string;
-          readonly scopes: ReadonlyArray<string>;
-        }>;
-        assert.equal(credentials.length, 1);
-        assert.equal(credentials[0]?.label, "t3 pair");
-        assert.deepEqual(credentials[0]?.scopes, AuthStandardClientScopes);
+        assert.deepEqual(JSON.parse(listed), []);
       }),
     ).pipe(
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -353,7 +343,7 @@ describe("t3 pair", () => {
 
         const output = yield* captureStdout(runCli(["pair", "--base-dir", baseDir]));
 
-        assert.include(output, "Pairing URL: http://localhost:5733/pair#token=");
+        assert.include(output, "Address: http://localhost:5733");
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
@@ -837,10 +827,7 @@ describe("auth session revoke", () => {
 });
 
 describe("auth scope options", () => {
-  it.effect.each([
-    { group: "pairing", action: "create" },
-    { group: "session", action: "issue" },
-  ] as const)(
+  it.effect.each([{ group: "session", action: "issue" }] as const)(
     "issues and persists only the selected scopes for auth $group $action",
     ({ group, action }) =>
       Effect.gen(function* () {
@@ -940,28 +927,21 @@ describe("auth pairing create --base-url", () => {
   );
 
   it.effect.each(["http://192.168.1.5:3773", "https://example.com", "http:localhost:3773"])(
-    "prints a pair URL for %s",
+    "refuses to mint a client credential for %s",
     (baseUrl) =>
       Effect.gen(function* () {
         const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-cli-base-url-test-"));
-        const output = yield* captureStdout(
-          runCli([
-            "auth",
-            "pairing",
-            "create",
-            "--base-dir",
-            baseDir,
-            "--base-url",
-            baseUrl,
-            "--json",
-          ]),
-        );
-        const issued = JSON.parse(output) as {
-          readonly credential: string;
-          readonly pairUrl: string;
-        };
-
-        assert.equal(issued.pairUrl, `${new URL(baseUrl).origin}/pair#token=${issued.credential}`);
+        const error = yield* runCli([
+          "auth",
+          "pairing",
+          "create",
+          "--base-dir",
+          baseDir,
+          "--base-url",
+          baseUrl,
+          "--json",
+        ]).pipe(Effect.provide(layerCliRuntime), Effect.flip);
+        assert.include(String(error), "connect using the environment address");
       }),
   );
 });

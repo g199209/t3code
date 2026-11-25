@@ -86,7 +86,7 @@ const layerLinkProofRoutes = HttpApiBuilder.layer(LinkProofTestApi).pipe(
   Layer.provide(
     Layer.mock(ConnectReachability.ConnectReachability)({ latest: Effect.succeedNone }),
   ),
-  Layer.provide(EnvironmentAuth.layer),
+  Layer.provide(EnvironmentAuth.layerLegacy),
   Layer.provide([
     ManagedPolicy.layerTest(),
     SqlitePersistence.layerMemory,

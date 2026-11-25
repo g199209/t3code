@@ -282,6 +282,10 @@ function ConnectionsSettingsContent({
   });
   const primaryEnvironmentId = primaryEnvironment?.environmentId ?? null;
   const accessEnvironment = useEnvironment(accessEnvironmentId);
+  const usesPairing =
+    accessEnvironment?.serverConfig !== null &&
+    accessEnvironment?.serverConfig !== undefined &&
+    accessEnvironment.serverConfig.environment.capabilities.unauthenticatedAccess !== true;
   // Desktop network, Tailscale, and WSL controls change the backend this app spawned.
   const isPrimaryAccess =
     accessEnvironmentId !== null && accessEnvironmentId === primaryEnvironmentId;
@@ -439,7 +443,7 @@ function ConnectionsSettingsContent({
   const canManageLocalBackend = isPrimaryAccess && !isLocalEnvironmentDisabled() && canMaintain;
   const showsAccess = view === "access";
   const authAccessChanges = useEnvironmentQuery(
-    showsAccess && canReadAccess && accessEnvironmentId !== null
+    usesPairing && showsAccess && canReadAccess && accessEnvironmentId !== null
       ? authEnvironment.accessChanges({
           environmentId: accessEnvironmentId,
           input: null,
@@ -1219,7 +1223,7 @@ function ConnectionsSettingsContent({
               desktopServerExposureState?.endpointUrl
                 ? gt("Reachable at {url}", { url: desktopServerExposureState.endpointUrl })
                 : desktopServerExposureState?.advertisedHost
-                  ? gt("Exposed on all interfaces. Pairing links use {host}.", {
+                  ? gt("Listening on all interfaces. Connect at {host}.", {
                       host: desktopServerExposureState.advertisedHost,
                     })
                   : gt("Exposed on all interfaces.")
@@ -1250,15 +1254,14 @@ function ConnectionsSettingsContent({
             ? gt(
                 "Remote access is already configured. Change network exposure where the server starts.",
               )
-            : currentAuthPolicy === "loopback-browser"
+            : currentAuthPolicy === "loopback-browser" || currentAuthPolicy === "unsafe-no-auth"
               ? gt(
-                  "Only this machine can connect. Restart with a non-loopback host for remote pairing.",
+                  "Only this machine can connect. Restart with a non-loopback host for remote access.",
                 )
               : gt("Network exposure information is unavailable.")
       }
       control={
-        !desktopBridge &&
-        (currentAuthPolicy === "remote-reachable" || currentAuthPolicy === "loopback-browser") ? (
+        !desktopBridge && currentAuthPolicy !== null ? (
           <Tooltip>
             <TooltipTrigger
               render={
@@ -1451,7 +1454,7 @@ function ConnectionsSettingsContent({
             ) : null}
           </SettingsSection>
 
-          {canReadAccess || canWriteAccess ? (
+          {usesPairing && (canReadAccess || canWriteAccess) ? (
             <FoldedSettingsSection
               id="authorized-clients"
               title={gt("Authorized clients")}
@@ -1538,7 +1541,7 @@ function ConnectionsSettingsContent({
                 <AlertDialogDescription>
                   {pendingDesktopServerExposureMode === "network-accessible"
                     ? gt(
-                        "Let your other devices connect to T3 Code over the network. Pair devices to give them access. T3 Code will restart.",
+                        "Let your other devices connect to T3 Code over the network. T3 Code will restart.",
                       )
                     : gt(
                         "Devices connected over your local network will disconnect. Existing Tailscale HTTPS routes keep working. T3 Code will restart.",

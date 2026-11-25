@@ -277,30 +277,6 @@ export function parsePairingUrlFields(
   }
 }
 
-export function parseRemotePairingFields(
-  input: {
-    readonly host: string;
-    readonly pairingCode: string;
-  },
-  resolve: MessageResolver = m,
-): {
-  readonly host: string;
-  readonly pairingCode: string;
-} {
-  const parsedPairingUrl = parsePairingUrlFields(input.host);
-  if (parsedPairingUrl) return parsedPairingUrl;
-
-  const host = input.host.trim();
-  const pairingCode = input.pairingCode.trim();
-  if (!host) {
-    throw new Error(resolve(msg("Enter a backend host.")));
-  }
-  if (!pairingCode) {
-    throw new Error(resolve(msg("Enter a pairing code.")));
-  }
-  return { host, pairingCode };
-}
-
 export function formatDesktopSshConnectionError(
   error: unknown,
   resolve: MessageResolver = m,
@@ -407,7 +383,10 @@ export function isServerNetworkAccessible(input: {
   readonly directEndpoints: ReadonlyArray<ServerDirectEndpoint> | undefined;
 }): boolean {
   if (input.authPolicy === "remote-reachable") return true;
-  return input.authPolicy === "loopback-browser" && (input.directEndpoints?.length ?? 0) > 0;
+  return (
+    (input.authPolicy === "loopback-browser" || input.authPolicy === "unsafe-no-auth") &&
+    (input.directEndpoints?.length ?? 0) > 0
+  );
 }
 
 export function isTailscaleHttpsEndpoint(endpoint: AdvertisedEndpoint): boolean {

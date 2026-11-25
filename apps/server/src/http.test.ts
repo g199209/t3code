@@ -181,7 +181,7 @@ describe("browser API CORS", () => {
     }
   });
 
-  it("allows originless desktop requests in dev mode while still rejecting disallowed browser origins", async () => {
+  it("allows credential-free requests from other browser origins in dev mode", async () => {
     const layerRoute = Layer.effectDiscard(
       Effect.gen(function* () {
         const router = yield* HttpRouter.HttpRouter;
@@ -229,13 +229,14 @@ describe("browser API CORS", () => {
       expect(allowed.headers.get("access-control-allow-origin")).toBe("http://127.0.0.1:5733");
       expect(allowed.headers.get("access-control-allow-credentials")).toBe("true");
 
-      const disallowed = await handler(
+      const otherOrigin = await handler(
         new Request("https://dev.example/api/environment", {
           method: "GET",
-          headers: { origin: "https://evil.example" },
+          headers: { origin: "http://192.168.1.20:5733" },
         }),
       );
-      expect(disallowed.headers.get("access-control-allow-origin")).toBeNull();
+      expect(otherOrigin.headers.get("access-control-allow-origin")).toBe("*");
+      expect(otherOrigin.headers.get("access-control-allow-credentials")).toBeNull();
     } finally {
       await dispose();
     }

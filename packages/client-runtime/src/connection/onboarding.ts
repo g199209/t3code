@@ -1,7 +1,11 @@
 import { msg } from "gt-i18n";
 import { detailFromError, translatableDetail } from "../errors/translatable.ts";
 import type { DesktopSshEnvironmentTarget, EnvironmentId } from "@t3tools/contracts";
-import { resolveRemotePairingTarget } from "@t3tools/shared/remote";
+import {
+  RemotePairingTokenMissingError,
+  resolveRemoteAddress,
+  resolveRemotePairingTarget,
+} from "@t3tools/shared/remote";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -94,7 +98,19 @@ export class ConnectionOnboarding extends Context.Service<
 const resolvePairingTarget = Effect.fn("clientRuntime.connection.onboarding.resolvePairingTarget")(
   function* (input: PairingConnectionInput) {
     return yield* Effect.try({
-      try: () => resolveRemotePairingTarget(input),
+      try: () => {
+        const host = input.host?.trim();
+        const pairingUrl = input.pairingUrl?.trim();
+        if (host && !input.pairingCode?.trim() && !pairingUrl) {
+          return { ...resolveRemoteAddress(host), credential: "" };
+        }
+        try {
+          return resolveRemotePairingTarget(input);
+        } catch (error) {
+          if (!(error instanceof RemotePairingTokenMissingError) || !pairingUrl) throw error;
+          return { ...resolveRemoteAddress(pairingUrl), credential: "" };
+        }
+      },
       catch: (cause) =>
         new ConnectionBlockedError({
           reason: "configuration",
@@ -150,6 +166,9 @@ export const preparePairingRegistration = Effect.fn(
       label: descriptor.label,
       httpBaseUrl: target.httpBaseUrl,
       wsBaseUrl: target.wsBaseUrl,
+      ...(descriptor.capabilities.unauthenticatedAccess === true
+        ? { authorization: "anonymous" as const }
+        : {}),
     }),
   };
   // The registry checks again under its lease; this early check keeps a refused code unspent.
@@ -161,6 +180,20 @@ export const preparePairingRegistration = Effect.fn(
   // An outdated server is still saved so it can be updated from this client.
   if (compatibilityError !== null && compatibilityError.serverUpdateRequired !== true) {
     return yield* compatibilityError;
+  }
+  if (descriptor.capabilities.unauthenticatedAccess === true) {
+    return new BearerConnectionRegistration({
+      ...route,
+      credential: new BearerConnectionCredential({ token: "" }),
+    });
+  }
+  if (target.credential === "") {
+    return yield* new ConnectionBlockedError({
+      reason: "authentication",
+      ...translatableDetail(
+        msg("The environment does not support connections without credentials."),
+      ),
+    });
   }
   // A key-bound session renews itself, but only on a host that can renew it. The proof is made
   // before the one-time code is sent, so a device that cannot sign keeps the code for bearer.
@@ -326,6 +359,9 @@ export const prepareBearerConnectionUpdate = Effect.fn(
       label,
       httpBaseUrl,
       wsBaseUrl: deriveWsBaseUrl(httpBaseUrl),
+      ...(entry.profile.value.authorization === "anonymous"
+        ? { authorization: "anonymous" as const }
+        : {}),
     }),
     credential: credential.value,
   });

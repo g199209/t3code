@@ -304,6 +304,7 @@ export const make = Effect.gen(function* () {
       shellThreadFamilies: true,
       shellOlderSettled: true,
       agentFeedback: false,
+      unauthenticatedAccess: true,
       agentActivityPublishing: false,
     },
   };

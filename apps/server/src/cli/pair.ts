@@ -588,16 +588,24 @@ export const pairCommand = Command.make("pair", {
           );
         } else if (target.state.privateNetworkOnly) {
           notes.push(
-            "This URL works only from this machine's local network. From elsewhere, re-run with --tailscale or use T3 Connect.",
+            "This URL works from this machine's local network. From elsewhere, connect to that network first.",
           );
         }
         if (target.variant === "dev" && target.state.devUrl === undefined) {
           notes.push(
-            "This dev server did not record its web URL; restart it so pairing can go through the web origin.",
+            "This dev server did not record its web URL. Restart it to open the web client.",
           );
         }
       }
 
+      if (target.descriptor.capabilities.unauthenticatedAccess === true) {
+        yield* Console.log(
+          [`Address: ${pairingBaseUrl}`, ...notes, "", renderTerminalQrCode(pairingBaseUrl)].join(
+            "\n",
+          ),
+        );
+        return;
+      }
       const config = yield* makePairServerConfig({ target, logLevel });
       const issued = yield* mintPairingLink({
         config,

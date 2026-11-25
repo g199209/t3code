@@ -26,23 +26,24 @@ export function resolveServerAuthPolicy(
   return config.mode === "desktop" ? "desktop-managed-local" : "loopback-browser";
 }
 
-/** @public */
-export const make = Effect.gen(function* () {
+const make = Effect.fn("EnvironmentAuthPolicy.make")(function* (anonymous: boolean) {
   const config = yield* ServerConfig.ServerConfig;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
-  const policy = resolveServerAuthPolicy(config);
-
+  const policy = anonymous ? "unsafe-no-auth" : resolveServerAuthPolicy(config);
   const bootstrapMethods: ServerAuthDescriptor["bootstrapMethods"] =
-    policy === "desktop-managed-local"
-      ? ["desktop-bootstrap"]
-      : config.mode === "desktop" && policy === "remote-reachable"
-        ? ["desktop-bootstrap", "one-time-token"]
-        : ["one-time-token"];
-
+    policy === "unsafe-no-auth"
+      ? []
+      : policy === "desktop-managed-local"
+        ? ["desktop-bootstrap"]
+        : config.mode === "desktop"
+          ? ["desktop-bootstrap", "one-time-token"]
+          : ["one-time-token"];
   const descriptor: ServerAuthDescriptor = {
     policy,
     bootstrapMethods,
-    sessionMethods: ["browser-session-cookie", "bearer-access-token", "dpop-access-token"],
+    sessionMethods: anonymous
+      ? ["anonymous"]
+      : ["browser-session-cookie", "bearer-access-token", "dpop-access-token"],
     serverUpdateScope: AuthEnvironmentMaintainScope,
     sessionCookieName: resolveSessionCookieName({
       mode: config.mode,
@@ -61,4 +62,5 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(EnvironmentAuthPolicy, make);
+export const layer = Layer.effect(EnvironmentAuthPolicy, make(true));
+export const layerLegacy = Layer.effect(EnvironmentAuthPolicy, make(false));

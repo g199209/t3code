@@ -63,6 +63,7 @@ function layerPairingHttp(
     readonly grantScopes?: ReadonlyArray<AuthEnvironmentScope>;
     readonly exchangeGate?: { readonly reached: () => void; readonly release: Promise<void> };
     readonly accessTokenRenewal?: boolean;
+    readonly unauthenticatedAccess?: boolean;
   },
 ) {
   const grantScopes = options?.grantScopes ?? AuthStandardClientScopes;
@@ -89,6 +90,7 @@ function layerPairingHttp(
           orchestrationProtocolVersion: options?.protocolVersion ?? ORCHESTRATION_PROTOCOL_VERSION,
           capabilities: {
             repositoryIdentity: true,
+            ...(options?.unauthenticatedAccess ? { unauthenticatedAccess: true } : {}),
             ...(options?.selfUpdate === true ? { serverSelfUpdate: "boot-service" } : {}),
             ...(options?.accessTokenRenewal === true ? { accessTokenRenewal: true } : {}),
           },
@@ -240,6 +242,23 @@ const registerSwitchedOffEnvironment = Effect.gen(function* () {
 });
 
 describe("connection onboarding", () => {
+  it.effect("registers an HTTP address without a credential exchange", () =>
+    Effect.gen(function* () {
+      const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
+      const registration = yield* preparePairingRegistration({
+        host: "203.0.113.20:3773",
+      }).pipe(Effect.provide(layerPairingOnboarding({ unauthenticatedAccess: true }, calls)));
+      expect(registration.profile).toMatchObject({
+        httpBaseUrl: "http://203.0.113.20:3773/",
+        wsBaseUrl: "ws://203.0.113.20:3773/",
+        authorization: "anonymous",
+      });
+      expect(calls.map(({ url }) => url)).toEqual([
+        "http://203.0.113.20:3773/.well-known/t3/environment",
+      ]);
+    }),
+  );
+
   it.effect("prepares a persisted bearer registration from pairing details", () =>
     Effect.gen(function* () {
       const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];

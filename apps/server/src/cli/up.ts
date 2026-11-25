@@ -122,7 +122,7 @@ const needsRestart = (before: Routes, after: Routes) =>
 
 const CHOICES = {
   connect: { title: "T3 Connect", description: "Creates a tunnel to control your PC." },
-  lan: { title: "Local network", description: "LAN and tailnet. Pairing code required." },
+  lan: { title: "Local network", description: "LAN and tailnet. Connect by address." },
 } satisfies Record<Route, { readonly title: string; readonly description: string }>;
 
 /** The commands hints name, run with the caller's --base-dir and launcher. */
@@ -181,13 +181,13 @@ const formatSetup = (setup: Setup, hints: Hints) => {
         : setup.lanFromOldDefault
           ? "on · kept from an older install"
           : setup.lan
-            ? "on · pairing code only"
+            ? "on · address only"
             : "off",
     ],
   ];
   const notes = [
     ...(setup.host === undefined && setup.lan
-      ? ["Anyone on your LAN or tailnet can reach the port. A pairing code is the only lock."]
+      ? ["Devices on your LAN or tailnet can connect using the server address."]
       : []),
     ...(setup.lanFromOldDefault
       ? [`Older installs keep LAN access on. Turn it off: \`${hints.upNoLan}\`.`]
@@ -464,9 +464,7 @@ export const upCommand = Command.make("up", {
     Flag.optional,
   ),
   lan: Flag.Boolean("lan").pipe(
-    Flag.withDescription(
-      "Allow LAN and tailnet connections. Anyone there can reach the port; a pairing code is the only lock. Turn off with --no-lan.",
-    ),
+    Flag.withDescription("Accept connections over the LAN or tailnet. Turn off with --no-lan."),
     Flag.optional,
   ),
   yes: Flag.Boolean("yes").pipe(
@@ -484,7 +482,7 @@ export const upCommand = Command.make("up", {
   Command.withExamples([
     { command: "t3 up", description: "Choose remote access." },
     { command: "t3 up --connect", description: "Turn on T3 Connect. Keep other settings." },
-    { command: "t3 up --lan", description: "Allow LAN access with pairing codes." },
+    { command: "t3 up --lan", description: "Allow LAN access by address." },
     { command: "t3 up --no-lan", description: "Stop LAN access." },
     { command: "t3 up --yes", description: "Take the defaults with no questions." },
     { command: "t3 status --json", description: "Read the settings from a script." },

@@ -25,8 +25,6 @@ import {
   routeEntry,
   routeHttpBaseUrl,
   routeKeepsItsHost,
-  sendsTokenInClear,
-  usableRoutes,
 } from "./routes.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as RpcSession from "../rpc/session.ts";
@@ -87,7 +85,7 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
     route: ConnectionRoute,
   ) => Effect.Effect<RouteConnection, ConnectionAttemptError, R | Scope.Scope>,
 ) {
-  const routes = usableRoutes(entry);
+  const routes = connectionRoutes(entry);
   const checks =
     routes.length === 1
       ? []
@@ -271,12 +269,9 @@ export const make = Effect.gen(function* () {
   });
 
   const preflight = (entry: ConnectionCatalogEntry, route: ConnectionRoute) =>
-    preflightRoute(
-      sendsTokenInClear(connectionRoutes(entry), route)
-        ? Effect.succeed("silent" as const)
-        : checkRoute(entry, route),
-      resolver.prepare(routeEntry(entry, route)),
-    ).pipe(Effect.withSpan("ConnectionDriver.preflight"));
+    preflightRoute(checkRoute(entry, route), resolver.prepare(routeEntry(entry, route))).pipe(
+      Effect.withSpan("ConnectionDriver.preflight"),
+    );
 
   return ConnectionDriver.of({ connect, preflight, checkHost });
 });

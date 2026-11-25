@@ -63,6 +63,7 @@ function makeBridge(
   calls: string[],
   options?: {
     readonly failDescriptor?: boolean;
+    readonly unauthenticatedAccess?: boolean;
     readonly savedTokenRejected?: boolean;
     readonly savedTokenPermissions?: ReadonlyArray<string>;
   },
@@ -107,6 +108,7 @@ function makeBridge(
         serverVersion: "0.0.0-test",
         capabilities: {
           repositoryIdentity: true,
+          ...(options?.unauthenticatedAccess ? { unauthenticatedAccess: true } : {}),
         },
       };
     },
@@ -139,9 +141,9 @@ describe("desktop SSH pairing", () => {
     }),
   );
 
-  it.effect("exchanges one setup credential after repeated interrupted provisions", () =>
+  it.effect("reuses one code-free SSH setup after repeated interrupted provisions", () =>
     Effect.gen(function* () {
-      const bridge = makeBridge([]);
+      const bridge = makeBridge([], { unauthenticatedAccess: true });
       const setup = pendingSetup();
       const ensure = vi.spyOn(bridge, "ensureSshEnvironment").mockReturnValue(setup.promise);
       const exchange = vi.spyOn(bridge, "bootstrapSshBearerSession");
@@ -159,19 +161,16 @@ describe("desktop SSH pairing", () => {
       setup.resolve(SSH_BOOTSTRAP);
       const provisioned = yield* Fiber.join(retry);
 
-      expect(provisioned.bearerToken).toBe("bearer-token");
-      expect(ensure).toHaveBeenCalledExactlyOnceWith(TARGET, { issuePairingToken: true });
-      expect(exchange).toHaveBeenCalledExactlyOnceWith(
-        SSH_BOOTSTRAP.httpBaseUrl,
-        "abandoned-token",
-      );
+      expect(provisioned.bearerToken).toBe("");
+      expect(ensure).toHaveBeenCalledExactlyOnceWith(TARGET, { issuePairingToken: false });
+      expect(exchange).not.toHaveBeenCalled();
     }),
   );
 
   it.effect("starts fresh after an abandoned setup settles in success or failure", () =>
     Effect.gen(function* () {
       for (const outcome of ["success", "failure"]) {
-        const bridge = makeBridge([]);
+        const bridge = makeBridge([], { unauthenticatedAccess: true });
         const setup = pendingSetup();
         const ensure = vi.spyOn(bridge, "ensureSshEnvironment").mockReturnValueOnce(setup.promise);
         const exchange = vi.spyOn(bridge, "bootstrapSshBearerSession");
@@ -191,12 +190,9 @@ describe("desktop SSH pairing", () => {
 
         const provisioned = yield* provisionDesktopSshEnvironment(bridge, TARGET);
 
-        expect(provisioned.bearerToken).toBe("bearer-token");
+        expect(provisioned.bearerToken).toBe("");
         expect(ensure).toHaveBeenCalledTimes(2);
-        expect(exchange).toHaveBeenCalledExactlyOnceWith(
-          SSH_BOOTSTRAP.httpBaseUrl,
-          "pairing-token",
-        );
+        expect(exchange).not.toHaveBeenCalled();
       }
     }),
   );
@@ -204,7 +200,7 @@ describe("desktop SSH pairing", () => {
   it.effect("disconnect invalidates unfinished setup even before provision is interrupted", () =>
     Effect.gen(function* () {
       const calls: string[] = [];
-      const bridge = makeBridge(calls);
+      const bridge = makeBridge(calls, { unauthenticatedAccess: true });
       const setup = pendingSetup();
       const ensure = vi.spyOn(bridge, "ensureSshEnvironment").mockReturnValueOnce(setup.promise);
       const exchange = vi.spyOn(bridge, "bootstrapSshBearerSession");
@@ -220,10 +216,10 @@ describe("desktop SSH pairing", () => {
       setup.resolve(SSH_BOOTSTRAP);
       const provisioned = yield* Fiber.join(retry);
 
-      expect(provisioned.bearerToken).toBe("bearer-token");
+      expect(provisioned.bearerToken).toBe("");
       expect(ensure).toHaveBeenCalledTimes(2);
-      expect(calls).toEqual(["disconnect", "ensure", "descriptor", "token"]);
-      expect(exchange).toHaveBeenCalledExactlyOnceWith(SSH_BOOTSTRAP.httpBaseUrl, "pairing-token");
+      expect(calls).toEqual(["disconnect", "ensure", "descriptor"]);
+      expect(exchange).not.toHaveBeenCalled();
     }),
   );
 
@@ -294,7 +290,15 @@ describe("desktop SSH pairing", () => {
       );
 
       expect(prepared.bearerToken).toBe("bearer-token");
-      expect(calls).toEqual(["ensure", "descriptor", "session", "ensure", "descriptor", "token"]);
+      expect(calls).toEqual([
+        "ensure",
+        "descriptor",
+        "session",
+        "ensure",
+        "descriptor",
+        "ensure",
+        "token",
+      ]);
     }),
   );
 
@@ -314,7 +318,15 @@ describe("desktop SSH pairing", () => {
       );
 
       expect(prepared.bearerToken).toBe("bearer-token");
-      expect(calls).toEqual(["ensure", "descriptor", "session", "ensure", "descriptor", "token"]);
+      expect(calls).toEqual([
+        "ensure",
+        "descriptor",
+        "session",
+        "ensure",
+        "descriptor",
+        "ensure",
+        "token",
+      ]);
     }),
   );
 

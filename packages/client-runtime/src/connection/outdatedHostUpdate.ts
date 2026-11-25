@@ -32,13 +32,7 @@ import {
 import * as RelayEnvironmentDiscovery from "../relay/discovery.ts";
 import * as ConnectionResolver from "./resolver.ts";
 import * as EnvironmentRegistry from "./registry.ts";
-import {
-  connectionRoutes,
-  hasRelayRoute,
-  routeEntry,
-  routeHttpBaseUrl,
-  usableRoutes,
-} from "./routes.ts";
+import { connectionRoutes, hasRelayRoute, routeEntry, routeHttpBaseUrl } from "./routes.ts";
 
 // A v1 host restarting into v2 runs migrations before its descriptor answers again.
 const OUTDATED_HOST_RESTART_TIMEOUT = Duration.minutes(4);
@@ -65,7 +59,7 @@ const reachOutdatedHost = Effect.fn("clientRuntime.connection.reachOutdatedHost"
     return yield* new EnvironmentRegistry.EnvironmentNotRegisteredError({ environmentId });
   }
   const { prepared, descriptor } = yield* Effect.firstSuccessOf(
-    usableRoutes(entry).map((route) => resolver.prepareForUpdate(routeEntry(entry, route))),
+    connectionRoutes(entry).map((route) => resolver.prepareForUpdate(routeEntry(entry, route))),
   );
   return { entry, prepared, descriptor };
 });

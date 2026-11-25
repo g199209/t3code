@@ -276,6 +276,16 @@ function rpcSocketUrl(wsBaseUrl: string): URL {
   return url;
 }
 
+export function remoteAnonymousSocketUrl(
+  wsBaseUrl: string,
+  metadata: AuthClientPresentationMetadata,
+  method: ClientConnectionMethod,
+): string {
+  const url = rpcSocketUrl(wsBaseUrl);
+  appendClientConnectionParams(url, metadata, method);
+  return url.toString();
+}
+
 export const resolveRemoteWebSocketConnectionUrl = Effect.fn(
   "clientRuntime.authorization.resolveRemoteWebSocketConnectionUrl",
 )(function* (input: {

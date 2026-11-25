@@ -1,5 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The private-network gate guards the node:http server.
-import type * as NodeHttp from "node:http";
+// @effect-diagnostics nodeBuiltinImport:off -- Startup addresses come from the host network interfaces.
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 
@@ -11,20 +10,11 @@ import {
 } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { QrCode } from "@t3tools/shared/qrCode";
-import { buildPairingAppLink } from "@t3tools/shared/remote";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerConfig from "./config.ts";
-import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
-
-export interface HeadlessServeAccessInfo {
-  readonly connectionString: string;
-  readonly token: string;
-  readonly pairingUrl: string;
-}
 
 type NetworkInterfacesMap = ReturnType<typeof NodeOS.networkInterfaces>;
 
@@ -72,58 +62,6 @@ export const isPrivateNetworkAddress = (address: string): boolean => {
   const ipv4 = address.replace(/^::ffff:/i, "");
   return NodeNet.isIPv4(ipv4) && !ipv4.startsWith("169.254.") && isPrivateNetworkHost(ipv4);
 };
-
-/**
- * A private-network listener binds every interface but serves only
- * connections that stay on loopback, a LAN, or the tailnet. Both ends must be
- * private: a cloud VM or a router port forward hands public clients to a
- * private local address.
- */
-export const acceptsPrivateNetworkConnection = (socket: {
-  readonly localAddress?: string | undefined;
-  readonly remoteAddress?: string | undefined;
-}): boolean =>
-  [socket.localAddress, socket.remoteAddress].every(
-    (address) => address !== undefined && isPrivateNetworkAddress(address),
-  );
-
-const CLOSED_CONNECTION_LOG_INTERVAL_NANOS = 60_000_000_000n;
-
-/**
- * Closing is silent to the client, so closed connections are logged with both
- * addresses: the first at once, then at most one line a minute with a count, so
- * a connect flood from outside cannot grow the service log without bound.
- */
-// Untraced: the captured context would otherwise tie every later warning to a span that ended at startup.
-export const closeNonPrivateNetworkConnections = Effect.fnUntraced(function* (
-  server: NodeHttp.Server,
-) {
-  const runSync = Effect.runSyncWith(yield* Effect.context<never>());
-  let nextLogAt: bigint | undefined;
-  let closedSinceLastLog = 0;
-  server.on("connection", (socket) => {
-    if (acceptsPrivateNetworkConnection(socket)) return;
-    // Read before destroy: Node forgets localAddress once the handle closes.
-    const addresses = { localAddress: socket.localAddress, remoteAddress: socket.remoteAddress };
-    socket.destroy();
-    runSync(
-      Effect.gen(function* () {
-        // Monotonic: a wall clock set backwards must not silence the warnings.
-        const now = yield* Clock.monotonicTimeNanos;
-        if (nextLogAt !== undefined && now < nextLogAt) {
-          closedSinceLastLog += 1;
-          return;
-        }
-        nextLogAt = now + CLOSED_CONNECTION_LOG_INTERVAL_NANOS;
-        yield* Effect.logWarning("closed a connection outside the private network", {
-          ...addresses,
-          ...(closedSinceLastLog > 0 ? { closedSinceLastLog } : {}),
-        });
-        closedSinceLastLog = 0;
-      }),
-    );
-  });
-});
 
 export const loopbackUrlHostForAddress = (address: NetAddress.InetAddress): string =>
   NetAddress.isUnspecified(address.address)
@@ -249,40 +187,18 @@ export const renderTerminalQrCode = (value: string, margin = 2): string => {
   return rows.join("\n");
 };
 
-export const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): string =>
-  [
-    "T3 Code server is ready.",
-    `Connection string: ${accessInfo.connectionString}`,
-    `Token: ${accessInfo.token}`,
-    `Pairing URL: ${accessInfo.pairingUrl}`,
-    `App link: ${buildPairingAppLink(accessInfo.pairingUrl)}`,
-    ...(isLoopbackHost(new URL(accessInfo.connectionString).hostname)
-      ? []
-      : [
-          "",
-          "Warning: this address uses plain HTTP. Anyone on the same network can read the",
-          "token and control this machine. Use it over a VPN or tailnet you trust.",
-        ]),
-    "",
-    renderTerminalQrCode(accessInfo.pairingUrl),
-    "",
-  ].join("\n");
+export const formatHeadlessServeOutput = (address: string): string =>
+  ["T3 Code server is ready.", `Address: ${address}`, "", renderTerminalQrCode(address), ""].join(
+    "\n",
+  );
 
-export const issueHeadlessServeAccessInfo = Effect.fn("issueHeadlessServeAccessInfo")(function* () {
+export const resolveHeadlessServeAddress = Effect.fn("resolveHeadlessServeAddress")(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const httpServer = yield* HttpServer.HttpServer;
-  const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
   const platform = yield* HostProcess.Platform;
-  const connectionString = resolveHeadlessConnectionString(
+  return resolveHeadlessConnectionString(
     serverConfig.host,
     resolveListeningPort(httpServer.address, serverConfig.port),
     { privateNetworkOnly: serverConfig.privateNetworkOnly, platform },
   );
-  const issued = yield* serverAuth.issueStartupPairingCredential();
-
-  return {
-    connectionString,
-    token: issued.credential,
-    pairingUrl: buildPairingUrl(connectionString, issued.credential),
-  } satisfies HeadlessServeAccessInfo;
 });

@@ -22,6 +22,7 @@ export const ServerAuthBootstrapMethod = Schema.Literals(["desktop-bootstrap", "
 export type ServerAuthBootstrapMethod = typeof ServerAuthBootstrapMethod.Type;
 
 export const ServerAuthSessionMethod = Schema.Literals([
+  "anonymous",
   "browser-session-cookie",
   "bearer-access-token",
   "dpop-access-token",

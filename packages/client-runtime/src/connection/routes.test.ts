@@ -22,9 +22,7 @@ import {
   removedWithRelay,
   routeKeepsItsHost,
   routesAfterRemoving,
-  sendsTokenInClear,
   upsertRoute,
-  usableRoutes,
 } from "./routes.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
@@ -288,13 +286,13 @@ describe("learned routes", () => {
     expect(credentialConnectionId(connectionRouteId(learned.target))).toBe("lan");
   });
 
-  it("keeps a token paired over HTTPS off plain HTTP addresses outside the tailnet", () => {
+  it("learns HTTP addresses without filtering by the address range", () => {
     const entry = entryWithRoutes(relayOnly, [PUBLIC, RELAY]);
     const routes = mergeLearnedRoutes({
       entry,
       activeRoute: PUBLIC,
       reported: [
-        { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
+        { httpBaseUrl: "http://203.0.113.10:3773/" },
         { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
         { kind: "tailnet", httpBaseUrl: "https://desk.tail1234.ts.net/" },
       ],
@@ -304,25 +302,23 @@ describe("learned routes", () => {
       `learned:${ENVIRONMENT_ID}:http://100.101.102.103:3773@public`,
       `learned:${ENVIRONMENT_ID}:https://desk.tail1234.ts.net@public`,
       "public",
+      `learned:${ENVIRONMENT_ID}:http://203.0.113.10:3773@public`,
       "relay",
     ]);
   });
 
-  it("drops a stale plain HTTP route borrowing an HTTPS-paired token while another route is active", () => {
-    const lanOrigin = "http://10.0.0.42:3773";
-    const stale = learned(`learned:${ENVIRONMENT_ID}:${lanOrigin}@public`, `${lanOrigin}/`);
-    const entry = entryWithRoutes(relayOnly, [stale, PUBLIC, RELAY]);
-    expect(sendsTokenInClear([stale, PUBLIC, RELAY], stale)).toBe(true);
-    expect(ids(usableRoutes(entry))).toEqual(["public", "relay"]);
-    const routes = mergeLearnedRoutes({
-      entry,
-      activeRoute: RELAY,
-      reported: [{ kind: "lan", httpBaseUrl: `${lanOrigin}/` }],
-      allowInsecure: true,
-    });
-    // The stale route is gone; the address is learned again with T3 Connect's credential.
-    expect(ids(routes)).toEqual([`learned:${ENVIRONMENT_ID}:${lanOrigin}`, "public", "relay"]);
-    expect(profileOf(routes![0]!)).toMatchObject({ authorization: "t3-connect" });
+  it("keeps an HTTP route when another route is active", () => {
+    const origin = "http://203.0.113.42:3773";
+    const saved = learned(`learned:${ENVIRONMENT_ID}:${origin}@public`, `${origin}/`);
+    const entry = entryWithRoutes(relayOnly, [saved, PUBLIC, RELAY]);
+    expect(
+      mergeLearnedRoutes({
+        entry,
+        activeRoute: RELAY,
+        reported: [{ httpBaseUrl: `${origin}/` }],
+        allowInsecure: true,
+      }),
+    ).toBeNull();
   });
 
   it("keeps plain HTTP routes that don't borrow the active HTTPS-paired token", () => {
