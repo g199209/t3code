@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
@@ -1745,10 +1746,12 @@ function ThreadDetailBody(
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}
                     />
-                    <ThreadGuestShareBar
-                      threadRef={props.selectedThreadDetailRef}
-                      canOperateThread={props.canOperateThread}
-                    />
+                    {SHOW_UPSTREAM_SERVICES ? (
+                      <ThreadGuestShareBar
+                        threadRef={props.selectedThreadDetailRef}
+                        canOperateThread={props.canOperateThread}
+                      />
+                    ) : null}
                     {props.draftMode ? null : (
                       <ThreadSideChatsRow
                         environmentId={props.environmentId}

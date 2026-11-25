@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { useMessages } from "gt-react";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import { AuthEnvironmentMaintainScope } from "@t3tools/contracts";
@@ -17,6 +18,18 @@ import {
   filterAvailableSettingsSearchItems,
   getThreadAutoSettlementSearchAvailability,
 } from "./settingsSearch";
+
+const upstreamOnlySettings = new Set([
+  "guest-links",
+  "update-track",
+  "mobile-app",
+  "privacy-policy",
+  "agent-feedback",
+  "t3-connect",
+  "connect-device-approval",
+  "hold-webhooks-while-offline",
+  "publish-agent-activity",
+]);
 
 /** Any environment whose server enables secret providers; gates the Secrets page, nav and search. */
 export function useHasSecretProvidersEnvironment() {
@@ -78,7 +91,7 @@ export function useAvailableSettingsSearchItems() {
   const wslSettingsRowVisible =
     isWslSettingsRowVisible({ state: desktopWsl.data, error: desktopWsl.error }) === true;
 
-  return filterAvailableSettingsSearchItems({
+  const items = filterAvailableSettingsSearchItems({
     localEnvironmentDisabled,
     hasCloudPublicConfig: cloudPublicConfig,
     hasEnvironment,
@@ -94,4 +107,7 @@ export function useAvailableSettingsSearchItems() {
     hasPrimaryEnvironment: primaryEnvironmentId !== null,
     hasSecretProvidersEnvironment,
   });
+  return SHOW_UPSTREAM_SERVICES
+    ? items
+    : items.filter((item) => !upstreamOnlySettings.has(item.id));
 }

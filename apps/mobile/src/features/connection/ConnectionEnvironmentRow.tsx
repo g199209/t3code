@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
@@ -230,7 +231,7 @@ export function ConnectionEnvironmentRow(props: {
               diagnosis={diagnosis}
             />
           ) : null}
-          {props.environment.isRelayManaged ? (
+          {SHOW_UPSTREAM_SERVICES && props.environment.isRelayManaged ? (
             <Text className="text-sm text-foreground-muted">
               {gt("Managed by {product}. Tunnel details update automatically.", {
                 product: "T3 Connect",

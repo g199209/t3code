@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { T, msg, useGT, useMessages } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
@@ -164,7 +165,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     isServerUpdateFailureDismissed(serverUpdateState);
   return (() => {
     const items: ComposerBannerStackItem[] = [];
-    const updateRunning = serverUpdateState.status === "running";
+    const updateRunning = SHOW_UPSTREAM_SERVICES && serverUpdateState.status === "running";
     const unavailableConnection = activeEnvironmentUnavailableState?.connection ?? null;
     const disconnectAction =
       canDisconnectActiveEnvironment && activeEnvironmentUnavailableState ? (
@@ -240,6 +241,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     // An available update is offered by the sidebar's update pill; the composer only shows one
     // that is running or failed, since either explains what this thread's server is doing.
     if (
+      SHOW_UPSTREAM_SERVICES &&
       !automaticEnvironment &&
       serverUpdateEnvironmentId &&
       serverUpdateState.status !== "idle" &&
@@ -292,7 +294,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
           : {}),
       });
     }
-    if (autoBalanceUpdateBanner) items.push(autoBalanceUpdateBanner);
+    if (SHOW_UPSTREAM_SERVICES && autoBalanceUpdateBanner) items.push(autoBalanceUpdateBanner);
     return items;
   })() as ComposerBannerStackItem[];
 }

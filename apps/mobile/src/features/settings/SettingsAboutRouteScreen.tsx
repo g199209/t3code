@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { T, useGT } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -61,7 +62,7 @@ function AppSettingsSection() {
   const build = Application.nativeBuildVersion;
   const versionWithBuild = build ? `${version} (${build})` : version;
   const versionLabel = variantLabel ? `${versionWithBuild} · ${variantLabel}` : versionWithBuild;
-  const updateCheckAvailable = isAppUpdateCheckAvailable();
+  const updateCheckAvailable = SHOW_UPSTREAM_SERVICES && isAppUpdateCheckAvailable();
   const busy =
     updateState === "checking" || updateState === "downloading" || updateState === "restarting";
 
@@ -134,13 +135,17 @@ function AppSettingsSection() {
         label={gt("Client Storage")}
         target="SettingsClientStorage"
       />
-      <SettingsRow icon="stethoscope" label={gt("Diagnostics")} target="SettingsDiagnostics" />
+      {SHOW_UPSTREAM_SERVICES ? (
+        <SettingsRow icon="stethoscope" label={gt("Diagnostics")} target="SettingsDiagnostics" />
+      ) : null}
       <SettingsRow
         icon="doc.on.doc"
         label={gt("Open source licenses")}
         target="SettingsOpenSourceLicenses"
       />
-      <SettingsRow icon="doc.text" label={gt("Legal")} fullScreenTarget="SettingsLegal" />
+      {SHOW_UPSTREAM_SERVICES ? (
+        <SettingsRow icon="doc.text" label={gt("Legal")} fullScreenTarget="SettingsLegal" />
+      ) : null}
       {updateCheckAvailable ? (
         <Pressable
           accessibilityLabel={gt("Version {version}", { version: versionLabel })}

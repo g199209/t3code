@@ -75,6 +75,32 @@ const extractingRunner = (fs: FileSystem.FileSystem, path: Path.Path, commands: 
   });
 
 it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
+  it.effect("leaves the runtime directory untouched when no release source is permitted", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-no-release-" });
+      const requests: string[] = [];
+      const commands: string[] = [];
+      const error = yield* ensurePinnedRuntimeInstalled({
+        baseDir,
+        version,
+        fs,
+        path,
+        platform: "linux",
+        arch: "x64",
+        httpClient: releaseHttpClient(yield* validChecksums, requests),
+        allowArchiveDownload: false,
+        runner: extractingRunner(fs, path, commands),
+        validate: () => Effect.die("must not validate a missing runtime"),
+      }).pipe(Effect.flip);
+      assert.match(error.message, /T3CODE_RELEASE_BASE_URL/);
+      assert.deepEqual(requests, []);
+      assert.deepEqual(commands, []);
+      assert.deepEqual(yield* fs.readDirectory(baseDir), []);
+    }),
+  );
+
   it.effect("installs the verified release archive as the runtime executable", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

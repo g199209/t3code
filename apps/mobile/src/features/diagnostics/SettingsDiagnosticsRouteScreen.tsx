@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import * as Application from "expo-application";
@@ -107,8 +108,8 @@ export function SettingsDiagnosticsRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        {crashReportingAvailable ? <CrashReportsSetting /> : null}
-        {connectionTracesAvailable ? <ConnectionTracesSetting /> : null}
+        {SHOW_UPSTREAM_SERVICES && crashReportingAvailable ? <CrashReportsSetting /> : null}
+        {SHOW_UPSTREAM_SERVICES && connectionTracesAvailable ? <ConnectionTracesSetting /> : null}
 
         <SettingsSection title={gt("Startup crashes")}>
           {state.status === "loading" ? (

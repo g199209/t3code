@@ -389,3 +389,12 @@ export const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(AnalyticsService, make);
+
+export const layerDisabled = Layer.succeed(
+  AnalyticsService,
+  AnalyticsService.of({
+    record: Effect.fn("AnalyticsService.recordDisabled")(() => Effect.succeed(false)),
+    flush: Effect.void,
+    recordOwners: Effect.fn("AnalyticsService.recordOwnersDisabled")(() => Effect.void),
+  }),
+);

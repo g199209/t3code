@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import {
   DndContext,
   type DragEndEvent,
@@ -54,7 +55,9 @@ export function EnvironmentRoutesList({
   if (pending !== null && shownPending === null) setPending(null);
   const order: Array<string> = shownPending === null ? savedIds : [...shownPending];
   const byId = new Map(saved.map((route) => [connectionRouteId(route.target), route]));
-  const routes = order.flatMap((id) => byId.get(id) ?? []);
+  const routes = order
+    .flatMap((id) => byId.get(id) ?? [])
+    .filter((route) => SHOW_UPSTREAM_SERVICES || route.target._tag !== "RelayConnectionTarget");
 
   const gt = useGT();
   const messages = useMessages();
@@ -109,7 +112,10 @@ export function EnvironmentRoutesList({
         modifiers={[restrictToVerticalAxis, restrictToParentElement]}
         onDragEnd={handleDragEnd}
       >
-        <SortableContext items={order} strategy={verticalListSortingStrategy}>
+        <SortableContext
+          items={routes.map((route) => connectionRouteId(route.target))}
+          strategy={verticalListSortingStrategy}
+        >
           <ol
             aria-label={gt("Routes to {environment}, preferred first", {
               environment: environment.label,

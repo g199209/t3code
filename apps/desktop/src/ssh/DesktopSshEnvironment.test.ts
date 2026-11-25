@@ -30,7 +30,7 @@ const packagedEnvironment = DesktopEnvironment.DesktopEnvironment.pipe(
 );
 
 describe("resolveDesktopSshCliRunner", () => {
-  it.effect("downloads the remote runner from the release mirror", () =>
+  it.effect("downloads the runner from an explicitly configured fork mirror", () =>
     Effect.gen(function* () {
       const environment = yield* packagedEnvironment;
 
@@ -40,8 +40,27 @@ describe("resolveDesktopSshCliRunner", () => {
 
       assert.deepStrictEqual(runner, {
         archiveVersion: "0.0.22",
+        allowArchiveDownload: true,
         releaseBaseUrl: "https://mirror.example.com/t3code",
       });
+    }),
+  );
+
+  it.effect.each([
+    undefined,
+    "",
+    "https://t3.codes",
+    "https://github.com/pingdotgg/t3code/releases/download",
+    "https://www.github.com/%70ingdotgg/T3Code/releases/download",
+    "https://api.github.com/repos/pingdotgg/t3code/releases",
+    "https://mirror.example.com/%",
+  ])("requires a preinstalled fork runner for %s", (releaseBaseUrl) =>
+    Effect.gen(function* () {
+      const environment = yield* packagedEnvironment;
+      assert.deepStrictEqual(
+        resolveDesktopSshCliRunner(environment, { [CLI_RELEASE_BASE_URL_ENV]: releaseBaseUrl }),
+        { archiveVersion: "0.0.22", allowArchiveDownload: false },
+      );
     }),
   );
 });

@@ -1738,3 +1738,45 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(CloudLink, make);
+
+export const layerDisabled = Layer.effect(
+  CloudLink,
+  Effect.gen(function* () {
+    const policy = yield* ManagedPolicy.ManagedPolicy;
+    const refused = Effect.fn("CloudLink.disabled")(() =>
+      Effect.fail(ManagedLimits.refuseConnect(policy)),
+    );
+    const notStarted = Effect.fn("CloudLink.notStarted")(() => Effect.succeed(false));
+    return CloudLink.of({
+      linkProof: refused,
+      applyRelayConfig: refused,
+      linkState: Effect.fn("CloudLink.disabledState")(() =>
+        Effect.succeed({
+          linked: false,
+          cloudUserId: null,
+          relayUrl: null,
+          relayIssuer: null,
+          managedTunnelActive: false,
+          publishAgentActivity: false,
+          linkableHere: false,
+        }),
+      ),
+      unlink: Effect.fn("CloudLink.unlinkDisabled")(() =>
+        Effect.succeed({ ok: true, endpointRuntimeStatus: { status: "disabled" } }),
+      ),
+      updatePreferences: refused,
+      updateLiveActivityPreference: refused,
+      answerHealthRequest: refused,
+      mintCredential: refused,
+      reconcileDesiredLinkIfStillDesired: Effect.fn("CloudLink.reconcileDisabled")(() =>
+        Effect.succeed(null),
+      ),
+      registerManagedTunnelRecovery: Effect.fn("CloudLink.registerRecoveryDisabled")(() =>
+        Effect.succeed({ status: "not_linked" as const }),
+      ),
+      recoverManagedTunnel: notStarted,
+      startManagedTunnelIfOriginConfirmed: notStarted,
+      releaseManagedTunnelOnShutdown: notStarted,
+    });
+  }),
+);

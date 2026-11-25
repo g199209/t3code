@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -413,7 +414,9 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
-      {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      {SHOW_UPSTREAM_SERVICES && isServerThread ? (
+        <GuestShareIndicator threadRef={activeThreadRef} />
+      ) : null}
     </div>
   );
 });

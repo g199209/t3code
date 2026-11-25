@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -243,10 +244,9 @@ export const make = Effect.gen(function* () {
         label: environment.displayName,
         submenu: [
           { role: "about", label: m(msg("About {appName}"), { appName: environment.displayName }) },
-          {
-            label: m(msg("Check for Updates...")),
-            click: checkForUpdatesClick,
-          },
+          ...(SHOW_UPSTREAM_SERVICES
+            ? [{ label: m(msg("Check for Updates...")), click: checkForUpdatesClick }]
+            : []),
           { type: "separator" },
           {
             label: m(msg("Settings...")),
@@ -416,16 +416,15 @@ export const make = Effect.gen(function* () {
             : []),
         ],
       },
-      {
-        role: "help",
-        label: m(msg("Help", { $context: "menu bar title" })),
-        submenu: [
-          {
-            label: m(msg("Check for Updates...")),
-            click: checkForUpdatesClick,
-          },
-        ],
-      },
+      ...(SHOW_UPSTREAM_SERVICES
+        ? [
+            {
+              role: "help" as const,
+              label: m(msg("Help", { $context: "menu bar title" })),
+              submenu: [{ label: m(msg("Check for Updates...")), click: checkForUpdatesClick }],
+            },
+          ]
+        : []),
     );
 
     yield* electronMenu.setApplicationMenu(template);

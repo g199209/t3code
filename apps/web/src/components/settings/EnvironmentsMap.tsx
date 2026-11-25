@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   type ConnectionRouteKind,
@@ -313,14 +314,16 @@ function useFleetGraph() {
       machine: machineById.get(environment.environmentId)?.machine ?? null,
       phase: environment.connection.phase,
       enabled: environment.entry.enabled,
-      routes: connectionRoutes(environment.entry).map((route) => ({
-        id: connectionRouteId(route.target),
-        kind: connectionRouteKind(route),
-        ...(connectionRouteKind(route) === "tailnet" &&
-        routeHttpBaseUrl(route)?.startsWith("https:") === true
-          ? { label: connectionRouteLabelText(route, m) }
-          : {}),
-      })),
+      routes: connectionRoutes(environment.entry)
+        .filter((route) => SHOW_UPSTREAM_SERVICES || route.target._tag !== "RelayConnectionTarget")
+        .map((route) => ({
+          id: connectionRouteId(route.target),
+          kind: connectionRouteKind(route),
+          ...(connectionRouteKind(route) === "tailnet" &&
+          routeHttpBaseUrl(route)?.startsWith("https:") === true
+            ? { label: connectionRouteLabelText(route, m) }
+            : {}),
+        })),
       activeRouteId: active === null ? null : connectionRouteId(active.target),
       refusedRouteIds: environment.refusedRouteIds,
       offersLinks,

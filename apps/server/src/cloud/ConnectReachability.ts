@@ -499,3 +499,20 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(ConnectReachability, make);
+
+export const layerDisabled = Layer.succeed(
+  ConnectReachability,
+  ConnectReachability.of({
+    check: DateTime.now.pipe(
+      Effect.map((now) => ({
+        status: "unreachable" as const,
+        checkedAt: DateTime.formatIso(now),
+        cause: "not_linked" as const,
+        reason: "T3 Connect is disabled in this HomeLab build.",
+        hint: null,
+        fix: "Use a direct connection.",
+      })),
+    ),
+    latest: Effect.succeedNone,
+  }),
+);

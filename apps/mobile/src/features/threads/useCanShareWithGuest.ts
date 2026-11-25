@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 
@@ -11,7 +12,10 @@ import { canShareWithGuest } from "./guestShareAvailability";
  */
 export function useCanShareWithGuest(environmentId: EnvironmentId | null): boolean {
   const permitted = useAtomValue(serverEnvironment.createGuestShare.permissionAtom(environmentId));
-  return useAtomValue(environmentServerConfigsAtom, (configs) =>
-    canShareWithGuest(permitted, environmentId === null ? undefined : configs.get(environmentId)),
+  return useAtomValue(
+    environmentServerConfigsAtom,
+    (configs) =>
+      SHOW_UPSTREAM_SERVICES &&
+      canShareWithGuest(permitted, environmentId === null ? undefined : configs.get(environmentId)),
   );
 }

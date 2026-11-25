@@ -7,9 +7,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { Command, Prompt } from "effect/cli";
-import * as ChildProcess from "effect/process/ChildProcess";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import packageJson from "../../package.json" with { type: "json" };
 import {
@@ -221,11 +218,6 @@ const reportInstalled = Effect.fn("cli.install.report")(function* (
   yield* Console.log("Then open a new terminal and run `t3`.");
 });
 
-export const installCommand = Command.make("install").pipe(
-  Command.withDescription("Install this version as the `t3` command."),
-  Command.withHandler(() => installCli().pipe(Effect.flatMap(reportInstalled))),
-);
-
 /** Saying no lasts until the next minor release: `0.2` covers `0.2.5` and `0.2.6-nightly.…`. */
 const minorRelease = (version: string) => version.split(".").slice(0, 2).join(".");
 
@@ -266,33 +258,6 @@ export const isForegroundPs = (output: string) => {
   const [tpgid, pgid] = output.trim().split(/\s+/);
   return tpgid !== undefined && tpgid !== "" && tpgid === pgid;
 };
-
-/**
- * A background job (`npx t3 serve &`) that reads the terminal is stopped by the shell, so only
- * the terminal's foreground process group may prompt. Unknown counts as background.
- */
-export const inTerminalForeground = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const platform = yield* HostProcess.Platform;
-  if (platform === "win32") return true;
-  if (platform === "linux") {
-    return isForegroundProcStat(
-      yield* fs.readFileString("/proc/self/stat").pipe(Effect.orElseSucceed(() => "")),
-    );
-  }
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  return isForegroundPs(
-    yield* spawner
-      .string(
-        // Absolute: under npx, PATH starts with a project's node_modules/.bin.
-        ChildProcess.make("/bin/ps", ["-o", "tpgid=,pgid=", "-p", String(process.pid)], {
-          stdin: "ignore",
-          stderr: "ignore",
-        }),
-      )
-      .pipe(Effect.orElseSucceed(() => "")),
-  );
-});
 
 /**
  * Before a command run through npx, pnpm dlx, or bunx at a terminal, asks to install the `t3`
@@ -373,10 +338,3 @@ export const offerCliInstall = Effect.fn("cli.install.offer")(function* <E, R, E
   yield* Console.log("");
   return true;
 });
-
-export const confirmCliInstall = Prompt.run(
-  Prompt.Confirm({
-    message: "Install the t3 command? Then you can run `t3` directly.",
-    initial: true,
-  }),
-).pipe(Effect.catchTags({ QuitError: () => Effect.void }));

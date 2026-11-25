@@ -1,7 +1,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import {
@@ -17,20 +19,60 @@ import { disallowedDriverReason, providerHostEnvironment } from "./managedProvid
 import * as ManagedSettings from "./managedSettings.ts";
 
 it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
-  const loadFrom = (contents: string | undefined) =>
+  const loadFrom = (contents: string | undefined, runtime = false) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-managed-policy-" });
       const file = path.join(dir, "policy.json");
       if (contents !== undefined) yield* fs.writeFileString(file, contents);
-      return yield* ManagedPolicy.load(file);
+      if (!runtime) return yield* ManagedPolicy.load(file);
+      return yield* ManagedPolicy.ManagedPolicy.pipe(
+        Effect.provide(
+          ManagedPolicy.layer.pipe(
+            Layer.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({ env: { T3CODE_DEV_MANAGED_POLICY_PATH: file } }),
+              ),
+            ),
+          ),
+        ),
+      );
     }).pipe(Effect.scoped);
 
   it.effect("means no policy when the file is missing", () =>
     Effect.gen(function* () {
       const policy = yield* loadFrom(undefined);
       assert.isUndefined(policy.summary);
+    }),
+  );
+
+  it.effect("locks upstream services while preserving provider, Git and recovery settings", () =>
+    Effect.gen(function* () {
+      const policy = yield* loadFrom(
+        JSON.stringify({
+          schemaVersion: 1,
+          organization: "HomeLab Test",
+          limits: { connect: true, telemetry: true, updates: { mode: "auto" } },
+        }),
+        true,
+      );
+      assert.deepEqual(policy.summary?.limits, {
+        connect: false,
+        telemetry: false,
+        updates: { mode: "off" },
+      });
+      assert.deepEqual(policy.summary?.lockedSettings, ["agentFeedback.mode"]);
+
+      const saved = {
+        ...DEFAULT_SERVER_SETTINGS,
+        defaultAutoPull: true,
+        continueThreadsAfterServerUpdate: true,
+        enableProviderUpdateChecks: true,
+        agentFeedback: { mode: "auto" as const },
+      };
+      const effective = policy.settings.applyLocks(saved);
+      assert.deepEqual(effective, { ...saved, agentFeedback: { mode: "off" } });
     }),
   );
 

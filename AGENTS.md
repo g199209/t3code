@@ -1,5 +1,13 @@
 # T3 Code
 
+## HomeLab fork 的 trust boundary
+
+本 fork 将 T3 Tools, Inc. 和 upstream maintainers 视为不受信任的外部主体。运行时保持 T3 account login、T3 Connect、官方 telemetry、crash reports、反馈上传和官方更新渠道禁用。按服务和产物的控制方判断归属。通过 GitHub、Expo、Clerk 或其他第三方托管的 T3 官方服务和发布产物同样适用。
+
+保留本地配对、LAN、SSH 和用户配置的连接方式。底层 harness 及其网络请求属于用户信任的范围。保留面向 provider、Git remote、registry、主题服务和媒体源的 upstream 功能与设置，包括后台请求。Provider 的 catalog 可以读取本地、bundled 和 harness 提供的数据，T3 官方仓库的 manifest 通过人工审核的 upstream 同步更新。SSH 和 background service 所需的 CLI 来自预先安装的 fork runtime，或用户用 `T3CODE_RELEASE_BASE_URL` 明确配置的 fork release mirror。
+
+每次同步 upstream 或更新构建时，复核 runtime 默认值、build-time config、旧设置和凭据、安装及更新入口。确认它们无法重新启用这些 T3 官方集成。Web、Desktop 和 Mobile 隐藏对应 Settings、菜单和操作入口，包括旧环境仍宣告这些 capability 的情况。验证本地连接和 provider、Git 的常规流程。上面这段是 HomeLab fork 的约定，以下为 upstream 的项目说明。
+
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 
 You can think of T3 Code as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.

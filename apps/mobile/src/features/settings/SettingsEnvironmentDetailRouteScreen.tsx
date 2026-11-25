@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { serverUpdateFailureText } from "@t3tools/client-runtime/state/server";
 import { T, useGT, useMessages, Var } from "gt-react-native";
@@ -222,7 +223,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                 navigation.navigate("SettingsEnvironmentNew", { routeFor: environmentId })
               }
             />
-            {outdated ? (
+            {outdated && SHOW_UPSTREAM_SERVICES ? (
               <OutdatedServerUpdateSection
                 environmentId={environmentId}
                 label={environment.environmentLabel}
@@ -268,21 +269,21 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                         </T>
                       </Text>
                     ) : null}
-                    {updatesDenial ? (
+                    {SHOW_UPSTREAM_SERVICES && updatesDenial ? (
                       <Text className="text-sm text-foreground-muted">{updatesDenial}</Text>
                     ) : null}
-                    {running ? (
+                    {SHOW_UPSTREAM_SERVICES && running ? (
                       <Text className="text-sm text-foreground-muted">
                         {updateState.stage === "resuming"
                           ? gt("Restarting and reconnecting…")
                           : gt("Downloading update…")}
                       </Text>
-                    ) : updateState.status === "failed" ? (
+                    ) : SHOW_UPSTREAM_SERVICES && updateState.status === "failed" ? (
                       <Text selectable className="text-sm text-danger-foreground">
                         {serverUpdateFailureText(updateState, messages)}
                       </Text>
                     ) : null}
-                    {checkedRelease && !updatesDenial ? (
+                    {SHOW_UPSTREAM_SERVICES && checkedRelease && !updatesDenial ? (
                       <Text className="text-sm text-foreground-muted">
                         {checkedRelease.targetVersion
                           ? gt("Version {version} is available.", {
@@ -291,7 +292,8 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                           : gt("You are up to date.")}
                       </Text>
                     ) : null}
-                    {checkedRelease?.targetVersion &&
+                    {SHOW_UPSTREAM_SERVICES &&
+                    checkedRelease?.targetVersion &&
                     !updatesDenial &&
                     !supportsEnvironmentUpdate(config.environment.capabilities) ? (
                       <Text className="text-sm text-foreground-muted">
@@ -312,7 +314,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       onPress={() => void tryOpenExternalUrl(supportUrl)}
                     />
                   ) : null}
-                  {updatesDenial ? null : (
+                  {!SHOW_UPSTREAM_SERVICES || updatesDenial ? null : (
                     <SettingsActionRow
                       icon="arrow.clockwise"
                       label={gt("Check for updates")}
@@ -329,7 +331,8 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       }}
                     />
                   )}
-                  {checkedRelease?.targetVersion &&
+                  {SHOW_UPSTREAM_SERVICES &&
+                  checkedRelease?.targetVersion &&
                   !updatesDenial &&
                   supportsEnvironmentUpdate(config.environment.capabilities) ? (
                     <SettingsActionRow

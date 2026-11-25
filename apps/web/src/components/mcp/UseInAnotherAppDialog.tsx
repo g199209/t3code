@@ -80,7 +80,9 @@ const close = () => appAtomRegistry.set(requestAtom, null);
 /** Hosted once at the root, so Cmd-K and Settings can open it from anywhere. */
 export function UseInAnotherAppDialogHost() {
   const request = useAtomValue(requestAtom);
-  return request === null ? null : <UseInAnotherAppDialog requested={request.environmentId} />;
+  return request === null || !hasCloudPublicConfig() ? null : (
+    <UseInAnotherAppDialog requested={request.environmentId} />
+  );
 }
 
 function UseInAnotherAppDialog({ requested }: { readonly requested: EnvironmentId | null }) {

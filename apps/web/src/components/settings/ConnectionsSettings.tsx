@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
@@ -1343,7 +1344,7 @@ function ConnectionsSettingsContent({
               <SettingsRow
                 title={gt("Version")}
                 description={
-                  primaryServerUpdateState.status !== "idle" ? (
+                  SHOW_UPSTREAM_SERVICES && primaryServerUpdateState.status !== "idle" ? (
                     <ServerUpdateProgress state={primaryServerUpdateState} />
                   ) : (
                     [
@@ -1355,6 +1356,7 @@ function ConnectionsSettingsContent({
                   )
                 }
                 control={
+                  SHOW_UPSTREAM_SERVICES &&
                   primaryVersionMismatch &&
                   primaryEnvironmentId !== null &&
                   primaryServerUpdateState.status !== "running" ? (
@@ -1380,7 +1382,9 @@ function ConnectionsSettingsContent({
                             })
                       }
                     />
-                  ) : primaryServerUpdateState.status === "idle" && primaryServerConfig ? (
+                  ) : SHOW_UPSTREAM_SERVICES &&
+                    primaryServerUpdateState.status === "idle" &&
+                    primaryServerConfig ? (
                     <LocalVersionStatusLabel />
                   ) : undefined
                 }
@@ -1498,7 +1502,8 @@ function ConnectionsSettingsContent({
               </ScrollArea>
             </FoldedSettingsSection>
           ) : null}
-          {canReadAccess &&
+          {hasCloudPublicConfig() &&
+          canReadAccess &&
           connectDevices !== null &&
           (connectDeviceRequests.length > 0 || connectDevices.length > 0) ? (
             <ConnectDeviceApprovalSettings
@@ -1509,11 +1514,13 @@ function ConnectionsSettingsContent({
               requestRevoke={requestConnectRevoke}
             />
           ) : null}
-          <RevokeConnectDeviceDialog
-            request={pendingConnectRevoke}
-            onClose={() => setPendingConnectRevoke(null)}
-            requireApproval={requireConnectApproval}
-          />
+          {hasCloudPublicConfig() ? (
+            <RevokeConnectDeviceDialog
+              request={pendingConnectRevoke}
+              onClose={() => setPendingConnectRevoke(null)}
+              requireApproval={requireConnectApproval}
+            />
+          ) : null}
           <AlertDialog
             open={pendingDesktopServerExposureMode !== null && canManageLocalBackend}
             onOpenChange={(open) => {
@@ -1534,7 +1541,7 @@ function ConnectionsSettingsContent({
                         "Let your other devices connect to T3 Code over the network. Pair devices to give them access. T3 Code will restart.",
                       )
                     : gt(
-                        "Devices connected over your local network will disconnect. Existing tunnels, such as T3 Connect or Tailscale HTTPS, keep working. T3 Code will restart.",
+                        "Devices connected over your local network will disconnect. Existing Tailscale HTTPS routes keep working. T3 Code will restart.",
                       )}
                 </AlertDialogDescription>
               </AlertDialogHeader>
@@ -1855,7 +1862,7 @@ function ConnectionsSettingsContent({
         }
         headerAction={
           <div className="flex items-center gap-1">
-            {savedServerUpdateTargets.length > 0 ? (
+            {SHOW_UPSTREAM_SERVICES && savedServerUpdateTargets.length > 0 ? (
               <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
             ) : null}
             {/* Actions on several machines at once, such as linking several, go here. */}

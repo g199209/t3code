@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import {
   type ConnectionTarget,
   connectionRouteId,
@@ -30,7 +31,9 @@ export function environmentTransportLabel(
 ): string {
   const { entry } = environment;
   if (entry.target._tag === "PrimaryConnectionTarget") return resolve(msg("This machine"));
-  const routes = connectionRoutes(entry);
+  const routes = connectionRoutes(entry).filter(
+    (route) => SHOW_UPSTREAM_SERVICES || route.target._tag !== "RelayConnectionTarget",
+  );
   if (routes.length > 1) {
     const active =
       activeTarget === null
@@ -42,7 +45,10 @@ export function environmentTransportLabel(
       ? connectionRouteLabelText(routes[0]!, resolve)
       : resolve(msg("via {route}", { route: connectionRouteLabelText(active, resolve) }));
   }
-  if (environment.relayManaged) return T3_CONNECT_NAME;
+  if (environment.relayManaged) {
+    if (SHOW_UPSTREAM_SERVICES) return T3_CONNECT_NAME;
+    return routes[0] ? connectionRouteLabelText(routes[0], resolve) : resolve(msg("Remote link"));
+  }
   if (isDesktopLocalConnectionTarget(entry.target)) return "WSL";
   if (
     entry.target._tag === "SshConnectionTarget" &&

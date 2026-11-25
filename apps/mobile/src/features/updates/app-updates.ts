@@ -1,5 +1,4 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import * as Updates from "expo-updates";
 // Metro namespace imports evaluate unrelated React Native getters, including unavailable native modules.
 import { AppState } from "react-native";
 import { msg } from "gt-react-native";
@@ -91,8 +90,8 @@ const UPDATE_CHECK_UNAVAILABLE_ERROR_CODES = new Set([
 let appUpdateCheckInFlight: AppUpdateCheckInFlight | undefined;
 
 /** Expo's development launcher reports updates as enabled even though its OTA APIs reject. */
-export function isAppUpdateCheckAvailable(client: Pick<AppUpdateClient, "isEnabled"> = Updates) {
-  return client.isEnabled && !(typeof __DEV__ !== "undefined" && __DEV__);
+export function isAppUpdateCheckAvailable(client?: Pick<AppUpdateClient, "isEnabled">) {
+  return client?.isEnabled === true && !(typeof __DEV__ !== "undefined" && __DEV__);
 }
 
 export function registerHiddenUpdateTap(count: number): {
@@ -113,8 +112,8 @@ export function registerHiddenUpdateTap(count: number): {
 }
 
 export async function runAppUpdateCheck(options: AppUpdateCheckOptions = {}): Promise<void> {
-  const client = options.client ?? Updates;
-  if (!isAppUpdateCheckAvailable(client)) return;
+  const client = options.client;
+  if (!client || !isAppUpdateCheckAvailable(client)) return;
 
   if (appUpdateCheckInFlight) {
     await observeAppUpdateCheck(appUpdateCheckInFlight, options);
@@ -497,10 +496,10 @@ function shouldRecheckAppUpdateOnForeground(
  * from a long stay in the background.
  */
 export function installAppUpdateChecks(
-  client: AppUpdateClient = Updates,
+  client?: AppUpdateClient,
   deferral: AppUpdateDeferral = appUpdateDeferral,
 ): () => void {
-  if (!isAppUpdateCheckAvailable(client)) return () => undefined;
+  if (!client || !isAppUpdateCheckAvailable(client)) return () => undefined;
   void runAppUpdateCheck({ client, deferral });
   let backgroundedAtMs: number | null = null;
   const subscription = AppState.addEventListener("change", (state) => {

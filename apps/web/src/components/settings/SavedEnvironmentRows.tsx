@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
 import {
@@ -191,7 +192,9 @@ export function SavedBackendListRow({
   const versionMismatch = resolveServerConfigVersionMismatch(environment.serverConfig, messages);
   const serverUpdateState = useAtomValue(serverEnvironment.updateStateAtom(environmentId));
   const resumingServerUpdate =
-    serverUpdateState.status === "running" && serverUpdateState.stage === "resuming";
+    SHOW_UPSTREAM_SERVICES &&
+    serverUpdateState.status === "running" &&
+    serverUpdateState.stage === "resuming";
   const status = savedBackendStatus(environment, messages);
   const serverVersion = environment.serverConfig?.environment.serverVersion ?? null;
   // Discovery empties its map on every refresh, so hold the last descriptor
@@ -242,6 +245,7 @@ export function SavedBackendListRow({
     .join(" · ");
 
   const showUpdateAction =
+    SHOW_UPSTREAM_SERVICES &&
     enabled &&
     isConnected &&
     versionMismatch !== null &&
@@ -344,7 +348,7 @@ export function SavedBackendListRow({
               onToggle={() => setDiagnosisOpen((open) => !open)}
             />
           ) : null}
-          {serverUpdateState.status !== "idle" ? (
+          {SHOW_UPSTREAM_SERVICES && serverUpdateState.status !== "idle" ? (
             <div className="mt-1 max-w-md">
               <ServerUpdateProgress state={serverUpdateState} />
             </div>
@@ -382,7 +386,8 @@ export function SavedBackendListRow({
         </>
       }
     >
-      {unsupported &&
+      {SHOW_UPSTREAM_SERVICES &&
+      unsupported &&
       environment.entry.serverUpdateRequired === true &&
       serverUpdateState.status !== "running" ? (
         <OutdatedServerUpdateAction
@@ -923,6 +928,7 @@ export function CloudRemoteEnvironmentRows({
   readonly only?: EnvironmentId;
 }) {
   if (only !== undefined) {
+    if (!hasCloudPublicConfig()) return null;
     return (
       <CloudEnvironmentConnectRows
         only={only}

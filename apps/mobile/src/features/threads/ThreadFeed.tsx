@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { m } from "../../i18n/messages";
@@ -2205,13 +2206,13 @@ function renderFeedEntry(
   }
 
   if (entry.type === "activity-group" && isFeedbackRequestActivityGroup(entry)) {
-    return (
+    return SHOW_UPSTREAM_SERVICES ? (
       <FeedbackRequestCard
         environmentId={props.environmentId}
         projectedItem={entry.activities[0]!.projectedItem}
         iconColor={iconSubtleColor}
       />
-    );
+    ) : null;
   }
 
   if (entry.type === "activity-group" && isLinkRequestActivityGroup(entry)) {
@@ -3829,7 +3830,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       { zen: props.toolCallVisibility === "zen" },
       m,
     ),
-    guestShare,
+    SHOW_UPSTREAM_SERVICES ? guestShare : null,
     m,
   );
   const pendingFoldMessageId =

@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
@@ -308,7 +309,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         </>
       )}
       <SidebarThreadUndoNotice />
-      <SidebarUpdatePill />
+      {SHOW_UPSTREAM_SERVICES ? <SidebarUpdatePill /> : null}
     </SidebarMenu>
   );
 });
@@ -317,7 +318,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   return (
     <SidebarFooter>
       <SidebarProviderUpdatePill />
-      <SidebarUpdateArchitectureWarning />
+      {SHOW_UPSTREAM_SERVICES ? <SidebarUpdateArchitectureWarning /> : null}
       <SidebarUtilityMenu />
     </SidebarFooter>
   );

@@ -36,6 +36,7 @@ export class ManagedPolicy extends Context.Service<
     /** Where the policy is read from, whether or not a file exists there. */
     readonly path: string;
     readonly document: ManagedPolicyDocument | undefined;
+    readonly installedDocument?: ManagedPolicyDocument | null;
     readonly settings: ManagedSettings.ManagedSettings;
     readonly providers: ManagedProviders.ManagedProviders;
     /** What clients are told; absent when no policy applies. */
@@ -45,21 +46,50 @@ export class ManagedPolicy extends Context.Service<
 
 type LimitsSummary = NonNullable<ManagedPolicySummary["limits"]>;
 
+const forkSettings = {
+  "agentFeedback.mode": { value: "off", locked: true },
+} satisfies NonNullable<ManagedPolicyDocument["settings"]>;
+
+function enforceForkPolicy(document: ManagedPolicyDocument | undefined): ManagedPolicyDocument {
+  const settings = Object.fromEntries(
+    Object.entries(document?.settings ?? {}).filter(([path]) =>
+      Object.keys(forkSettings).every(
+        (locked) =>
+          locked !== path && !locked.startsWith(path + ".") && !path.startsWith(locked + "."),
+      ),
+    ),
+  );
+  return {
+    schemaVersion: 1,
+    organization: "HomeLab",
+    ...document,
+    settings: { ...settings, ...forkSettings },
+    limits: {
+      ...document?.limits,
+      connect: false,
+      telemetry: false,
+      updates: { mode: "off" },
+    },
+  };
+}
+
 const encodeDocumentJson = Schema.encodeEffect(Schema.fromJsonString(ManagedPolicyDocument));
 
 /** What `t3 policy show` compares to tell whether a running server loaded the installed policy. */
 export const loadedPolicy = Effect.fn("ManagedPolicy.loadedPolicy")(function* (
-  policy: Pick<ManagedPolicy["Service"], "path" | "document">,
+  policy: Pick<ManagedPolicy["Service"], "path" | "document" | "installedDocument">,
 ) {
-  if (policy.document === undefined) return null;
-  const json = yield* encodeDocumentJson(policy.document).pipe(Effect.orDie);
+  const document =
+    policy.installedDocument === null ? undefined : (policy.installedDocument ?? policy.document);
+  if (document === undefined) return null;
+  const json = yield* encodeDocumentJson(document).pipe(Effect.orDie);
   const digest = yield* (yield* Digest.Digest).digest(
     Digest.sha256,
     new TextEncoder().encode(json),
   );
   return {
     source: policy.path,
-    organization: policy.document.organization,
+    organization: document.organization,
     fingerprint: Hex.encode(digest).slice(0, 12),
   };
 });
@@ -176,6 +206,14 @@ export const load = Effect.fn("ManagedPolicy.load")(function* (path: string) {
   return yield* fromDocument(path, yield* readManagedPolicyFile(path));
 });
 
+const fromInstalledDocument = Effect.fn("ManagedPolicy.fromInstalledDocument")(function* (
+  path: string,
+  document: ManagedPolicyDocument | undefined,
+) {
+  const effective = yield* fromDocument(path, enforceForkPolicy(document));
+  return ManagedPolicy.of({ ...effective, installedDocument: document ?? null });
+});
+
 const make = Effect.gen(function* () {
   // Source builds may read a policy from elsewhere so it can be tried without root. Release
   // builds never do: any override a user can set is a way around the policy.
@@ -187,21 +225,24 @@ const make = Effect.gen(function* () {
       : Option.none<string>();
   const platform = yield* HostProcess.Platform;
   const policy = yield* Option.match(devPath, {
-    onSome: load,
+    onSome: (path) =>
+      readManagedPolicyFile(path).pipe(
+        Effect.flatMap((document) => fromInstalledDocument(path, document)),
+      ),
     onNone: () =>
       readManagedPolicy(
         platform,
         ManagedProviders.knownDriverLabels().map(({ driver }) => driver),
       ).pipe(
         Effect.flatMap((found) =>
-          fromDocument(found?.source ?? managedPolicyPath(platform), found?.document),
+          fromInstalledDocument(found?.source ?? managedPolicyPath(platform), found?.document),
         ),
       ),
   });
   const path = policy.path;
   if (policy.summary !== undefined) {
     yield* Effect.logInfo("Managed policy applies.", {
-      path,
+      ...(policy.installedDocument === null ? {} : { path }),
       organization: policy.summary.organization,
       lockedSettings: policy.summary.lockedSettings,
     });

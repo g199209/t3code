@@ -215,3 +215,16 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(TriageService, make);
+
+export const layerDisabled = Layer.succeed(
+  TriageService,
+  TriageService.of({
+    prepare: Effect.fn("TriageService.disabled")(() =>
+      Effect.fail(
+        new ServerPrepareTriageError({
+          cause: new Error("Upstream triage is disabled in this HomeLab build."),
+        }),
+      ),
+    ),
+  }),
+);

@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { T, useGT, useMessages } from "gt-react-native";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -72,7 +73,10 @@ export function EnvironmentRoutesSection({
   const reorder = useAtomCommand(environmentCatalog.reorderRoutes, "route reorder");
   const removeRoute = useAtomCommand(environmentCatalog.removeRoute, "route removal");
   const [editing, setEditing] = useState(false);
-  const saved = entry === undefined ? [] : connectionRoutes(entry);
+  const allSaved = entry === undefined ? [] : connectionRoutes(entry);
+  const saved = allSaved.filter(
+    (route) => SHOW_UPSTREAM_SERVICES || route.target._tag !== "RelayConnectionTarget",
+  );
   const savedIds = saved.map((route) => connectionRouteId(route.target));
   const [pending, setPending] = useState<ReadonlyArray<string> | null>(null);
   const shownPending = pendingRouteOrder(pending, savedIds);
@@ -94,7 +98,9 @@ export function EnvironmentRoutesSection({
 
   const commit = (next: ReadonlyArray<string>) => {
     setPending(next);
-    void reorder({ environmentId, routeIds: next }).then((result) => {
+    const hidden = allSaved.filter((route) => !saved.includes(route));
+    const routeIds = [...next, ...hidden.map((route) => connectionRouteId(route.target))];
+    void reorder({ environmentId, routeIds }).then((result) => {
       if (result._tag === "Failure") setPending(null);
     });
   };

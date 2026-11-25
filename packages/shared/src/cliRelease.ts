@@ -44,6 +44,31 @@ export function cliArchiveFileName(version: string, platformKey: CliArchivePlatf
 
 const CLI_RELEASE_DEFAULT_BASE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`;
 
+export function forkCliReleaseBaseUrl(value: string | undefined): string | undefined {
+  const configured = value?.trim();
+  if (!configured) return undefined;
+  const url = URL.parse(configured);
+  if (url === null || (url.protocol !== "https:" && url.protocol !== "http:")) {
+    return undefined;
+  }
+  const host = url.hostname.replace(/\.$/u, "");
+  if (host === "t3.codes" || host.endsWith(".t3.codes")) return undefined;
+  let path: string[];
+  try {
+    path = decodeURIComponent(url.pathname).toLowerCase().split("/").filter(Boolean);
+  } catch {
+    return undefined;
+  }
+  if (
+    ((host === "github.com" || host === "www.github.com") &&
+      path.slice(0, 2).join("/") === CLI_RELEASE_REPOSITORY) ||
+    (host === "api.github.com" && path.slice(0, 3).join("/") === `repos/${CLI_RELEASE_REPOSITORY}`)
+  ) {
+    return undefined;
+  }
+  return configured;
+}
+
 export function cliReleaseDownloadBaseUrl(
   version: string,
   baseUrl: string | undefined = CLI_RELEASE_DEFAULT_BASE_URL,

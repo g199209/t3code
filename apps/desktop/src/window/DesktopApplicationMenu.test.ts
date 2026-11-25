@@ -4,9 +4,8 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 
-import type { DesktopUpdateCheckResult, DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateCheckResult } from "@t3tools/contracts";
 import * as Electron from "electron";
 import { vi } from "vite-plus/test";
 
@@ -21,7 +20,6 @@ import * as DesktopApplicationMenu from "./DesktopApplicationMenu.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
-import { createInitialDesktopUpdateState } from "../updates/updateMachine.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 
 const environmentInput = {
@@ -158,54 +156,6 @@ const configureMenu = (
       ),
     ),
   );
-
-const checkForUpdatesFromMacMenu = (state: Partial<DesktopUpdateState>) =>
-  Effect.gen(function* () {
-    const applicationMenuTemplate =
-      yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
-    const shownMessageBox = yield* Deferred.make<Electron.MessageBoxOptions>();
-    yield* configureMenu(
-      yield* Deferred.make<string>(),
-      applicationMenuTemplate,
-      { platform: "darwin" },
-      {
-        checkResult: {
-          checked: true,
-          state: {
-            ...createInitialDesktopUpdateState(
-              "0.1.5",
-              { hostArch: "arm64", appArch: "arm64", runningUnderArm64Translation: false },
-              "latest",
-            ),
-            enabled: true,
-            ...state,
-          },
-        },
-        shownMessageBox,
-      },
-    );
-
-    const appMenu = (yield* Deferred.await(applicationMenuTemplate))[0];
-    if (!Array.isArray(appMenu?.submenu)) {
-      throw new Error("Expected the macOS app menu submenu to be an array.");
-    }
-    const checkForUpdates = appMenu.submenu.find((item) => item.label === "Check for Updates...");
-    if (typeof checkForUpdates?.click !== "function") {
-      throw new Error("Expected Check for Updates... menu item to have a click handler.");
-    }
-
-    // Every stub completes synchronously, so the menu action has finished when click returns.
-    checkForUpdates.click(
-      {} as Electron.MenuItem,
-      {} as Electron.BrowserWindow,
-      {} as KeyboardEvent,
-    );
-    const dialog = yield* Deferred.poll(shownMessageBox);
-    if (Option.isNone(dialog)) {
-      throw new Error("Check for Updates... finished without showing any dialog.");
-    }
-    return yield* dialog.value;
-  });
 
 const pressPasteAsText = (
   template: readonly Electron.MenuItemConstructorOptions[],
@@ -395,25 +345,14 @@ describe("DesktopApplicationMenu", () => {
       assert.equal(yield* Deferred.await(selectedAction), "main-reload");
     }),
   );
-  it.effect("tells the user which update the menu check found", () =>
+  it.effect("omits the upstream updater on every platform", () =>
     Effect.gen(function* () {
-      const dialog = yield* checkForUpdatesFromMacMenu({
-        status: "available",
-        availableVersion: "0.1.7",
-      });
-      assert.include(`${dialog.title ?? ""} ${dialog.message} ${dialog.detail ?? ""}`, "0.1.7");
-    }),
-  );
-
-  it.effect("tells the user a downloaded update is ready when the menu check runs", () =>
-    Effect.gen(function* () {
-      const dialog = yield* checkForUpdatesFromMacMenu({
-        status: "downloaded",
-        availableVersion: "0.1.7",
-        downloadedVersion: "0.1.7",
-        downloadPercent: 100,
-      });
-      assert.include(`${dialog.title ?? ""} ${dialog.message} ${dialog.detail ?? ""}`, "0.1.7");
+      for (const platform of ["darwin", "linux", "win32"] as const) {
+        const template = yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
+        yield* configureMenu(yield* Deferred.make<string>(), template, { platform });
+        const items = yield* Deferred.await(template);
+        assert.notInclude(JSON.stringify(items), "Check for Updates");
+      }
     }),
   );
 
