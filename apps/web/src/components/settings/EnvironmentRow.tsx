@@ -13,6 +13,7 @@ import type { ReactNode } from "react";
 import { cn } from "~/lib/utils";
 import type { EnvironmentPresentation } from "~/state/environments";
 import { usePreparedConnection } from "~/state/session";
+import { useDesktopLanForward } from "~/state/desktopLanForwards";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -63,12 +64,16 @@ export function environmentTransportLabel(
 export function useEnvironmentTransportLabel(environment: EnvironmentPresentation): string {
   const prepared = usePreparedConnection(environment.environmentId);
   const resolve = useMessages();
-  return environmentTransportLabel(
-    environment,
-    environment.connection.phase === "connected" && prepared._tag === "Some"
-      ? prepared.value.target
-      : null,
-    resolve,
+  const forwarded = useDesktopLanForward(environment.environmentId);
+  return (
+    forwarded ??
+    environmentTransportLabel(
+      environment,
+      environment.connection.phase === "connected" && prepared._tag === "Some"
+        ? prepared.value.target
+        : null,
+      resolve,
+    )
   );
 }
 

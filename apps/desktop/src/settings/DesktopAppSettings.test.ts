@@ -97,6 +97,21 @@ function writeSettingsPatch(patch: typeof DesktopSettingsPatch.Type) {
 }
 
 describe("DesktopSettings", () => {
+  it.effect("reloads the LAN port assigned to each environment from disk", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        yield* settings.rememberLanForwardPort("environment:wsl", 3774);
+        yield* settings.rememberLanForwardPort("environment:ssh", 3775);
+        yield* settings.setWslDistro("Ubuntu");
+        assert.deepEqual((yield* settings.load).lanForwardPorts, {
+          "environment:wsl": 3774,
+          "environment:ssh": 3775,
+        });
+      }),
+    ),
+  );
+
   it.effect("records one bounds operation span with its input attributes", () =>
     Effect.gen(function* () {
       const spans: Array<Tracer.Span> = [];

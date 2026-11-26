@@ -58,6 +58,8 @@ import { useManagedTunnelUsage } from "~/cloud/managedRelayState";
 import { useT3ConnectAccountPage } from "../clerk/T3ConnectAccountPages";
 import { TunnelLimitAlert, TunnelUsageMeter } from "../cloud/TunnelUsage";
 import { environmentCatalog } from "~/connection/catalog";
+import { useDesktopLanForward } from "~/state/desktopLanForwards";
+import { CopyLanConnectionAddress } from "./LanConnectionAddress";
 import { readEnvironmentScope } from "~/state/session";
 import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
 import { APP_VERSION } from "~/branding";
@@ -139,6 +141,7 @@ export function SavedBackendListRow({
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
   const environmentId = environment.environmentId;
+  const forwardedUrl = useDesktopLanForward(environmentId);
   const unsupported = environment.connection.phase === "unsupported";
   const blocked = unsupported && !hasSavedBearerRoute(environment.entry);
   const enabled = environment.entry.enabled && !unsupported;
@@ -225,18 +228,21 @@ export function SavedBackendListRow({
   const diagnosis = resumingServerUpdate ? null : currentDiagnosis;
   const prepared = usePreparedConnection(environmentId);
   const connectedTarget = isConnected && prepared._tag === "Some" ? prepared.value.target : null;
-  const mcpUrl = environmentMcpUrl({
-    entry: environment.entry,
-    relayHttpBaseUrl: discoveredRelayHttpBaseUrl ?? lastRelayHttpBaseUrl,
-    connectedTarget,
-  });
+  const mcpUrl =
+    forwardedUrl === null
+      ? environmentMcpUrl({
+          entry: environment.entry,
+          relayHttpBaseUrl: discoveredRelayHttpBaseUrl ?? lastRelayHttpBaseUrl,
+          connectedTarget,
+        })
+      : new URL("/mcp", forwardedUrl).href;
   const machineKind = resolveEnvironmentMachineKind(
     environment.serverConfig ??
       (lastDescriptor === undefined ? null : { environment: lastDescriptor }),
   );
   const routeCount = connectionRoutes(environment.entry).length;
   const subtitleText = [
-    environmentTransportLabel(environment, connectedTarget, messages),
+    forwardedUrl ?? environmentTransportLabel(environment, connectedTarget, messages),
     // The headline below names the failure in full.
     diagnosis ? null : resumingServerUpdate ? gt("Restarting") : status.text,
     enabled && versionMismatch ? serverVersion : null,
@@ -416,6 +422,7 @@ export function SavedBackendListRow({
           appearance="icon"
         />
       ) : null}
+      {forwardedUrl === null ? null : <CopyLanConnectionAddress url={forwardedUrl} />}
       <Tooltip>
         <TooltipTrigger
           render={

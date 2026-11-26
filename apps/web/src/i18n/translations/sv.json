@@ -12987,5 +12987,8 @@
   "201490988858b511": "återkallad av {by}",
   "99451a5d2d40440f": "Återkallad av {by}.",
   "3ee30a50b70fffab": "Återkallad av {by}: {reason}",
-  "92e129bf413a1220": "återkallad"
+  "92e129bf413a1220": "återkallad",
+  "22b2c895cc3c428d": "Anslutningsadress",
+  "cf25243dfcf15559": "Urklipp kan inte användas för att kopiera adressen.",
+  "4f2137bdf6cd116a": "Det gick inte att kopiera adressen."
 }

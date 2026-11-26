@@ -65,7 +65,7 @@ export class DesktopSshEnvironment extends Context.Service<
     ) => Effect.Effect<DesktopSshEnvironmentTarget, SshCommandError | SshInvalidTargetError>;
     readonly ensureEnvironment: (
       target: DesktopSshEnvironmentTarget,
-      options?: { readonly issuePairingToken?: boolean },
+      options?: { readonly issuePairingToken?: boolean; readonly unattended?: boolean },
     ) => Effect.Effect<DesktopSshEnvironmentBootstrap, DesktopSshEnvironmentOperationError>;
     readonly disconnectEnvironment: (
       target: DesktopSshEnvironmentTarget,
@@ -182,6 +182,7 @@ export const make = Effect.gen(function* () {
   const prompts = yield* DesktopSshPasswordPrompts.DesktopSshPasswordPrompts;
   const runtimeContext = yield* Effect.context<DesktopSshEnvironmentRuntimeServices>();
   const passwordPrompt = SshAuth.SshPasswordPrompt.of(makePasswordPrompt(prompts));
+  const interactivePromptLayer = Layer.succeed(SshAuth.SshPasswordPrompt, passwordPrompt);
 
   return DesktopSshEnvironment.of({
     discoverHosts: Effect.fn("desktop.ssh.discoverHosts")(function* (input) {
@@ -190,13 +191,20 @@ export const make = Effect.gen(function* () {
     resolveHost: Effect.fn("desktop.ssh.resolveHost")(function* (alias) {
       return yield* resolveSshTarget(alias.trim());
     }, Effect.provide(runtimeContext)),
-    ensureEnvironment: Effect.fn("desktop.ssh.ensureEnvironment")(
-      function* (target, ensureOptions) {
-        return yield* manager.ensureEnvironment(target, ensureOptions);
-      },
-      Effect.provideService(SshAuth.SshPasswordPrompt, passwordPrompt),
-      Effect.provide(runtimeContext),
-    ),
+    ensureEnvironment: Effect.fn("desktop.ssh.ensureEnvironment")(function* (
+      target,
+      ensureOptions,
+    ) {
+      return yield* manager
+        .ensureEnvironment(target, ensureOptions)
+        .pipe(
+          Effect.provide(
+            ensureOptions?.unattended
+              ? SshAuth.SshPasswordPrompt.disabledLayer
+              : interactivePromptLayer,
+          ),
+        );
+    }, Effect.provide(runtimeContext)),
     disconnectEnvironment: Effect.fn("desktop.ssh.disconnectEnvironment")(
       function* (target) {
         return yield* manager.disconnectEnvironment(target);

@@ -1,6 +1,7 @@
 import {
   DesktopServerExposureModeSchema,
   DesktopUpdateChannelSchema,
+  PortSchema,
   type DesktopServerExposureMode,
   type DesktopUpdateChannel,
 } from "@t3tools/contracts";
@@ -41,6 +42,7 @@ export interface DesktopSettings {
   readonly wslDistro: string | null;
   // Requires restart because the pool chooses its primary spec at layer initialization.
   readonly wslOnly: boolean;
+  readonly lanForwardPorts?: Readonly<Record<string, number>>;
 }
 
 export interface DesktopSettingsChange {
@@ -109,6 +111,7 @@ const DesktopSettingsDocument = Schema.Struct({
   wslMode: optionalReadableKey(Schema.Literals(["local", "wsl"])),
   wslDistro: optionalReadableKey(Schema.NullOr(Schema.String)),
   wslOnly: optionalReadableKey(Schema.Boolean),
+  lanForwardPorts: optionalReadableKey(Schema.Record(Schema.String, PortSchema)),
 });
 
 type DesktopSettingsDocument = typeof DesktopSettingsDocument.Type;
@@ -153,6 +156,10 @@ export class DesktopAppSettings extends Context.Service<
   {
     readonly load: Effect.Effect<DesktopSettings>;
     readonly get: Effect.Effect<DesktopSettings>;
+    readonly rememberLanForwardPort: (
+      key: string,
+      port: number,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setLocalEnvironmentEnabled: (
       enabled: boolean,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
@@ -240,6 +247,7 @@ function normalizeDesktopSettingsDocument(
     wslBackendEnabled,
     wslDistro: normalizeWslDistro(parsed.wslDistro),
     wslOnly: parsed.wslOnly === true,
+    ...(parsed.lanForwardPorts === undefined ? {} : { lanForwardPorts: parsed.lanForwardPorts }),
   };
 }
 
@@ -286,6 +294,7 @@ function toDesktopSettingsDocument(
   if (settings.wslOnly !== defaults.wslOnly) {
     document.wslOnly = settings.wslOnly;
   }
+  if (settings.lanForwardPorts !== undefined) document.lanForwardPorts = settings.lanForwardPorts;
 
   return document;
 }
@@ -530,6 +539,12 @@ export const make = Effect.gen(function* () {
 
   return DesktopAppSettings.of({
     get: SynchronizedRef.get(settingsRef),
+    rememberLanForwardPort: Effect.fn("desktop.settings.rememberLanForwardPort")((key, port) =>
+      persist((settings) => ({
+        ...settings,
+        lanForwardPorts: { ...settings.lanForwardPorts, [key]: port },
+      })),
+    ),
     load: Effect.gen(function* () {
       const settings = yield* readSettings(
         fileSystem,
@@ -629,6 +644,12 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
 
       return DesktopAppSettings.of({
         get: SynchronizedRef.get(settingsRef),
+        rememberLanForwardPort: Effect.fn("desktop.settings.rememberLanForwardPort")((key, port) =>
+          update((settings) => ({
+            ...settings,
+            lanForwardPorts: { ...settings.lanForwardPorts, [key]: port },
+          })),
+        ),
         load: SynchronizedRef.get(settingsRef),
         setMainWindowBounds: Effect.fn("DesktopAppSettings.setMainWindowBounds")(
           function (bounds, isMaximized) {

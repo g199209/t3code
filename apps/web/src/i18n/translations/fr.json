@@ -12980,5 +12980,8 @@
   "201490988858b511": "retirée par {by}",
   "99451a5d2d40440f": "Retirée par {by}.",
   "3ee30a50b70fffab": "Retirée par {by} : {reason}",
-  "92e129bf413a1220": "retirée"
+  "92e129bf413a1220": "retirée",
+  "22b2c895cc3c428d": "Adresse de connexion",
+  "cf25243dfcf15559": "Le presse-papiers est indisponible pour copier l’adresse.",
+  "4f2137bdf6cd116a": "Impossible de copier l’adresse."
 }

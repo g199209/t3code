@@ -99,6 +99,8 @@ import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { RemoveT3ConnectEnvironmentDialog } from "../clerk/RemoveT3ConnectEnvironmentDialog";
 import { authEnvironment } from "~/state/auth";
 import { environmentCatalog } from "~/connection/catalog";
+import { useDesktopLanForwards } from "~/state/desktopLanForwards";
+import { CopyLanConnectionAddress } from "./LanConnectionAddress";
 import {
   readEnvironmentScope,
   useEnvironmentScope,
@@ -281,6 +283,10 @@ function ConnectionsSettingsContent({
     reportFailure: false,
   });
   const primaryEnvironmentId = primaryEnvironment?.environmentId ?? null;
+  const lanForwards = useDesktopLanForwards();
+  const accessForward = lanForwards.find(
+    (forward) => forward.environmentId === accessEnvironmentId,
+  );
   const accessEnvironment = useEnvironment(accessEnvironmentId);
   const usesPairing =
     accessEnvironment?.serverConfig !== null &&
@@ -300,6 +306,14 @@ function ConnectionsSettingsContent({
   const listedEnvironments = savedEnvironments.filter(
     (environment) => !isDesktopLocalConnectionTarget(environment.entry.target),
   );
+  const wslLanForwards = lanForwards.flatMap((forward) => {
+    const environment = environments.find((item) => item.environmentId === forward.environmentId);
+    return environment !== undefined &&
+      (isDesktopLocalConnectionTarget(environment.entry.target) ||
+        environment.environmentId === primaryEnvironmentId)
+      ? [{ ...forward, label: environment.label }]
+      : [];
+  });
   const savedUpdateStates = useAtomValue(
     environmentUpdateStatesAtom(
       environmentIdsKey(savedEnvironments.map(({ environmentId }) => environmentId)),
@@ -1352,7 +1366,10 @@ function ConnectionsSettingsContent({
                   ) : (
                     [
                       primaryServerConfig?.environment.serverVersion ?? null,
-                      primaryEnvironment?.displayUrl ?? null,
+                      accessForward?.url ??
+                        (desktopWslState?.wslOnly
+                          ? null
+                          : (primaryEnvironment?.displayUrl ?? null)),
                     ]
                       .filter((value): value is string => value !== null)
                       .join(" · ") || gt("Loading…")
@@ -1393,11 +1410,22 @@ function ConnectionsSettingsContent({
                 }
               />
             ) : null}
+            {accessForward ? (
+              <SettingsRow
+                title={gt("Connection address")}
+                description={accessForward.url}
+                control={<CopyLanConnectionAddress url={accessForward.url} />}
+              />
+            ) : null}
             {canManageLocalBackend && desktopBridge ? (
               <>
-                {renderNetworkAccessRow()}
-                {renderEndpointRows()}
-                {renderTailscaleRow()}
+                {desktopWslState?.wslOnly ? null : (
+                  <>
+                    {renderNetworkAccessRow()}
+                    {renderEndpointRows()}
+                    {renderTailscaleRow()}
+                  </>
+                )}
                 {renderWslRow()}
               </>
             ) : canManageLocalBackend ? (
@@ -1839,6 +1867,14 @@ function ConnectionsSettingsContent({
       {desktopBridge ? (
         <SettingsSection id="this-app" title={gt("This app")}>
           <LocalEnvironmentSetting />
+          {wslLanForwards.map(({ environmentId, label, url }) => (
+            <SettingsRow
+              key={environmentId}
+              title={label}
+              description={url}
+              control={<CopyLanConnectionAddress url={url} />}
+            />
+          ))}
         </SettingsSection>
       ) : null}
       <SettingsSection

@@ -12989,5 +12989,8 @@
   "201490988858b511": "withdrawn by {by}",
   "99451a5d2d40440f": "Withdrawn by {by}.",
   "3ee30a50b70fffab": "Withdrawn by {by}: {reason}",
-  "92e129bf413a1220": "withdrawn"
+  "92e129bf413a1220": "withdrawn",
+  "22b2c895cc3c428d": "Connection address",
+  "cf25243dfcf15559": "Clipboard API is unavailable while copying the address.",
+  "4f2137bdf6cd116a": "Failed to copy the address."
 }

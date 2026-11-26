@@ -1,5 +1,6 @@
 import {
   AdvertisedEndpoint,
+  DesktopLanForwardSchema,
   DesktopServerExposureModeSchema,
   DesktopServerExposureStateSchema,
 } from "@t3tools/contracts";
@@ -8,6 +9,8 @@ import * as Schema from "effect/Schema";
 
 import * as DesktopLifecycle from "../../app/DesktopLifecycle.ts";
 import * as DesktopServerExposure from "../../backend/DesktopServerExposure.ts";
+import * as DesktopLanForwards from "../../backend/DesktopLanForwards.ts";
+import * as Option from "effect/Option";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 
@@ -23,6 +26,16 @@ export const getServerExposureState = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.serverExposure.getState")(function* () {
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
     return yield* serverExposure.getState;
+  }),
+});
+
+export const getLanForwards = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.GET_LAN_FORWARDS_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Array(DesktopLanForwardSchema),
+  handler: Effect.fn("desktop.ipc.serverExposure.getLanForwards")(function* () {
+    const forwards = yield* Effect.serviceOption(DesktopLanForwards.DesktopLanForwards);
+    return Option.isSome(forwards) ? yield* forwards.value.list : [];
   }),
 });
 

@@ -36,6 +36,7 @@ import { environmentCatalog } from "~/connection/catalog";
 import { cn } from "~/lib/utils";
 import type { EnvironmentPresentation } from "~/state/environments";
 import { usePreparedConnection } from "~/state/session";
+import { useDesktopLanForward } from "~/state/desktopLanForwards";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -62,6 +63,8 @@ export function EnvironmentRoutesList({
   const gt = useGT();
   const messages = useMessages();
   const prepared = usePreparedConnection(environment.environmentId);
+  const forwardedUrl = useDesktopLanForward(environment.environmentId);
+  const forwardedRoute = routes.find((route) => route.target._tag === "SshConnectionTarget");
   const activeRouteId =
     prepared._tag === "Some" && environment.connection.phase === "connected"
       ? connectionRouteId(prepared.value.target)
@@ -125,6 +128,7 @@ export function EnvironmentRoutesList({
               <SortableRouteRow
                 key={connectionRouteId(route.target)}
                 route={route}
+                forwardedUrl={route === forwardedRoute ? forwardedUrl : null}
                 position={index + 1}
                 inUse={connectionRouteId(route.target) === activeRouteId}
                 refused={environment.refusedRouteIds.includes(connectionRouteId(route.target))}
@@ -147,6 +151,7 @@ export function EnvironmentRoutesList({
 
 function SortableRouteRow({
   route,
+  forwardedUrl,
   position,
   inUse,
   refused,
@@ -154,6 +159,7 @@ function SortableRouteRow({
   onRemove,
 }: {
   readonly route: ConnectionRoute;
+  readonly forwardedUrl: string | null;
   readonly position: number;
   readonly inUse: boolean;
   readonly refused: boolean;
@@ -164,7 +170,7 @@ function SortableRouteRow({
   const messages = useMessages();
   const id = connectionRouteId(route.target);
   const label = connectionRouteLabelText(route, messages);
-  const address = connectionRouteAddress(route);
+  const address = forwardedUrl ?? connectionRouteAddress(route);
   const {
     attributes,
     listeners,

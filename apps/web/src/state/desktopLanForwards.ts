@@ -1,0 +1,26 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { DesktopLanForward, EnvironmentId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
+import * as Stream from "effect/Stream";
+import { AsyncResult, Atom } from "effect/reactivity";
+
+const empty: readonly DesktopLanForward[] = [];
+
+const desktopLanForwardsAtom = Atom.make(() => {
+  const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
+  const getLanForwards = bridge?.getLanForwards;
+  if (getLanForwards === undefined) return Stream.succeed(empty);
+  return Stream.fromEffectSchedule(
+    Effect.promise(() => getLanForwards().catch(() => empty)),
+    Schedule.spaced("2 seconds"),
+  );
+});
+
+export function useDesktopLanForwards(): readonly DesktopLanForward[] {
+  return AsyncResult.getOrElse(useAtomValue(desktopLanForwardsAtom), () => empty);
+}
+
+export function useDesktopLanForward(environmentId: EnvironmentId | null): string | null {
+  return useDesktopLanForwards().find((item) => item.environmentId === environmentId)?.url ?? null;
+}

@@ -282,6 +282,12 @@ Sharing & access** on the host, or on a headless host with `t3 auth session list
 `t3 auth session revoke <id>`. A desktop that can still sign in over SSH pairs
 again on its next connect.
 
+This fork publishes a LAN address for each WSL and saved SSH environment in
+**Settings → Environments**. Add that address to your other device once. Each
+environment keeps its Desktop port across restarts, and Desktop reopens SSH
+connections using its local SSH credentials. Keep Desktop running for these
+addresses to work.
+
 For Antigravity's Google callback on a remote host, see
 [remote sign-in](./providers-antigravity.md#sign-in-from-a-remote-device).
 

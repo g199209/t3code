@@ -12975,5 +12975,8 @@
   "201490988858b511": "retirada por {by}",
   "99451a5d2d40440f": "Retirada por {by}.",
   "3ee30a50b70fffab": "Retirada por {by}: {reason}",
-  "92e129bf413a1220": "retirada"
+  "92e129bf413a1220": "retirada",
+  "22b2c895cc3c428d": "Dirección de conexión",
+  "cf25243dfcf15559": "El portapapeles no está disponible para copiar la dirección.",
+  "4f2137bdf6cd116a": "No se pudo copiar la dirección."
 }
