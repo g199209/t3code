@@ -10,6 +10,12 @@
 
 Codex 和 OpenCode 2.x 的普通 New Session 直接创建于原生 harness 使用的共享 runtime。T3 自动发现现有 runtime，缺失时通过原生 CLI 启动同一种共享 runtime。所有 T3 session 在原生 harness 里可见，原生创建的 session 可按需导入。禁止为 T3 session 启动独占 engine 或切换到独占 fallback。
 
+## HomeLab upstream merge 原则
+
+- 以最新 `upstream/main` 为基线叠加 HomeLab 定制。保留符合 fork 需求的 upstream 新功能和修复、HomeLab 需要的功能，以及有意禁用功能的约束。以最终功能和运行行为验收，允许随 upstream 架构调整实现。
+- 解决冲突前，查清两边修改的原因、影响的使用场景和兼容性要求，再按功能意图整合。逐处审查，避免整块采用 `ours` 或 `theirs`。自动合并的路径也要复核，特别是 runtime 默认值、相关 UI 和既有数据的兼容性。用针对性测试验证受影响的功能和禁用入口。
+- 现有规则无法确定功能取舍时，向 owner 说明冲突涉及的行为、可选方案和实际影响，等确认后再定案。
+
 ## HomeLab 版本号
 
 同一次发布的 Windows Desktop、Android 和随包分发的 Server/CLI 统一使用 `<upstream MAJOR.MINOR.PATCH>-homelab.<revision>`，例如 `0.1.12-homelab.5`。沿用同一 upstream base 时递增 revision。upstream base 任一段更新时，revision 从 `1` 重新开始，例如 `0.1.12-homelab.5` → `0.1.13-homelab.1`。
