@@ -1,10 +1,16 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import type * as NodeOS from "node:os";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import { HttpServer } from "effect/http";
+import * as Layer from "effect/Layer";
 import * as NetAddress from "effect/net/NetAddress";
 
+import * as ServerConfig from "./config.ts";
 import {
+  headlessServeOutput,
   loopbackUrlHostForAddress,
   resolveHeadlessConnectionString,
   resolveLocalOrigin,
@@ -110,3 +116,25 @@ it("targets the bound interface when the listener binds a specific address", () 
   expect(hostFor("127.0.0.2")).toBe("127.0.0.2");
   expect(hostFor("100.101.102.103")).toBe("100.101.102.103");
 });
+
+it.effect.each([false, true])(
+  "prints a direct address without pairing credentials (service: %s)",
+  (serviceManaged) =>
+    Effect.gen(function* () {
+      const text = yield* headlessServeOutput({ serviceManaged }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(HttpServer.HttpServer)({
+              address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
+            }),
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3code-startup-access-test-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        ),
+      );
+      expect(text).toContain("Address: http://127.0.0.1:3773");
+      expect(text).not.toMatch(/token|pairing|\bt3 pair\b/i);
+      expect(/[█▄▀]/u.test(text)).toBe(!serviceManaged);
+    }),
+);

@@ -95,6 +95,8 @@ export class ConnectionOnboarding extends Context.Service<
   }
 >()("@t3tools/client-runtime/connection/onboarding/ConnectionOnboarding") {}
 
+const isRemotePairingTokenMissing = Schema.is(RemotePairingTokenMissingError);
+
 const resolvePairingTarget = Effect.fn("clientRuntime.connection.onboarding.resolvePairingTarget")(
   function* (input: PairingConnectionInput) {
     return yield* Effect.try({
@@ -107,7 +109,7 @@ const resolvePairingTarget = Effect.fn("clientRuntime.connection.onboarding.reso
         try {
           return resolveRemotePairingTarget(input);
         } catch (error) {
-          if (!(error instanceof RemotePairingTokenMissingError) || !pairingUrl) throw error;
+          if (!isRemotePairingTokenMissing(error) || !pairingUrl) throw error;
           return { ...resolveRemoteAddress(pairingUrl), credential: "" };
         }
       },

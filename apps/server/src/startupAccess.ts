@@ -187,18 +187,22 @@ export const renderTerminalQrCode = (value: string, margin = 2): string => {
   return rows.join("\n");
 };
 
-export const formatHeadlessServeOutput = (address: string): string =>
-  ["T3 Code server is ready.", `Address: ${address}`, "", renderTerminalQrCode(address), ""].join(
-    "\n",
-  );
-
-export const resolveHeadlessServeAddress = Effect.fn("resolveHeadlessServeAddress")(function* () {
+/** The service log records the URL; an interactive terminal also shows its QR code. */
+export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (options: {
+  readonly serviceManaged: boolean;
+}) {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const httpServer = yield* HttpServer.HttpServer;
   const platform = yield* HostProcess.Platform;
-  return resolveHeadlessConnectionString(
+  const address = resolveHeadlessConnectionString(
     serverConfig.host,
     resolveListeningPort(httpServer.address, serverConfig.port),
     { privateNetworkOnly: serverConfig.privateNetworkOnly, platform },
   );
+  return [
+    "T3 Code server is ready.",
+    `Address: ${address}`,
+    ...(options.serviceManaged ? [] : ["", renderTerminalQrCode(address)]),
+    "",
+  ].join("\n");
 });
