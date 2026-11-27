@@ -77,13 +77,15 @@ import {
   threadListV2ListItemsAreEqual,
   THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   THREAD_LIST_V2_SETTLED_PAGE_COUNT,
-  type ThreadListV2ListItem,
 } from "./threadListV2";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { AndroidChatGroupRow } from "../home/AndroidChatGroupRow";
+import { androidChatListItemsAreEqual, type ChatsListItem } from "../home/android-chat-groups";
+import { useAndroidChatList } from "../home/use-android-chat-list";
 
 type SidebarListItem =
-  | ThreadListV2ListItem
+  | ChatsListItem
   | {
       readonly type: "v2-show-more";
       readonly key: string;
@@ -215,6 +217,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     [projectScopes],
   );
   const selectedProjectScope = resolveHomeProjectFilterScope(projectScopes, projects, options);
+  const androidChats = Platform.OS === "android";
+  const grouped = androidChats && props.searchQuery.trim().length === 0;
   const threadSearch = useThreadSearch(
     searchEnvironmentIds,
     props.searchQuery,
@@ -271,16 +275,35 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const projectRefs = selectedProjectScope?.projectRefs ?? null;
+  const androidList = useAndroidChatList({
+    enabled: grouped,
+    visible: props.visible,
+    projects,
+    threads: launchingThreads,
+    pendingTasks,
+    environmentId: options.selectedEnvironmentId,
+    projectRefs,
+    environmentLabels: new Map(
+      environments.map(({ environmentId, label }) => [environmentId, label]),
+    ),
+    now,
+    settlementEnvironmentIds,
+    snoozeEnvironmentIds,
+    queuedThreadKeys,
+    pendingOrder,
+    pinReorderEnvironmentIds,
+  });
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    threads: launchingThreads,
-    pendingTasks,
+    threads: grouped ? [] : launchingThreads,
+    pendingTasks: grouped ? [] : pendingTasks,
     environmentId: options.selectedEnvironmentId,
-    projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
+    projectRefs,
     searchQuery: props.searchQuery,
     searchMatches: threadSearchMatchByKey,
     settlementEnvironmentIds,
@@ -292,14 +315,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
-    workingShelfEnabled,
+    workingShelfEnabled: !androidChats && workingShelfEnabled,
     workingShelfExpanded,
     snoozedShelfExpanded,
-    settledShelfExpanded,
+    settledShelfExpanded: !grouped && settledShelfExpanded,
     selectedThreadKey,
   });
-  const listItems: readonly SidebarListItem[] =
-    settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
+  const listItems: readonly SidebarListItem[] = grouped
+    ? androidList.items
+    : settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
       ? [
           ...threadListV2Items,
           {
@@ -367,7 +391,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     threadSearchMatchByKey,
     workingShelfEnabled,
   };
-  useThreadJumpShortcuts(listItems, handleSelectThread, props.onOpenPendingTask);
+  useThreadJumpShortcuts(
+    listItems.filter(isThreadListV2ListItem),
+    handleSelectThread,
+    props.onOpenPendingTask,
+  );
   const sidebarItemsAreEqual = (previous: SidebarListItem, item: SidebarListItem): boolean => {
     if (isThreadListV2ListItem(previous) && isThreadListV2ListItem(item)) {
       return threadListV2ListItemsAreEqual(previous, item);
@@ -375,16 +403,32 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     if (previous.type === "v2-show-more" && item.type === "v2-show-more") {
       return previous.hiddenCount === item.hiddenCount && previous.state === item.state;
     }
+    if (
+      (item.type === "android-chat-group" || item.type === "android-chat-older") &&
+      previous.type !== "v2-show-more"
+    ) {
+      return androidChatListItemsAreEqual(previous, item);
+    }
     return false;
   };
   const renderListItem = ({ item }: { readonly item: SidebarListItem }) => {
     switch (item.type) {
+      case "android-chat-group":
+      case "android-chat-older":
+        return (
+          <AndroidChatGroupRow
+            item={item}
+            pane="sidebar"
+            onToggle={androidList.toggle}
+            onShowMore={androidList.showMore}
+          />
+        );
       case "v2-pending": {
         const pendingScopeKey = scopedProjectKey(
           item.pendingTask.environmentId,
           item.pendingTask.projectId,
         );
-        return (
+        const row = (
           <ThreadListV2PendingRow
             pendingTask={item.pendingTask}
             selected={
@@ -412,12 +456,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             simultaneousSwipeGesture={sidebarScrollGesture}
           />
         );
+        return grouped ? <View className="ms-6">{row}</View> : row;
       }
       case "v2-thread": {
         const thread = item.item.thread;
         const scopeKey = scopedProjectKey(thread.environmentId, thread.projectId);
-        return (
+        const row = (
           <ThreadListV2Row
+            normalWorkingTitle={androidChats}
             onNewThreadOnBranch={props.onNewThreadOnBranch}
             thread={thread}
             variant={item.item.variant}
@@ -473,7 +519,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             reorderSupported={
               item.item.pinned
                 ? pinReorderEnvironmentIds.has(thread.environmentId)
-                : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId)
+                : !androidChats &&
+                  !workingShelfEnabled &&
+                  activeReorderEnvironmentIds.has(thread.environmentId)
             }
             canMoveUp={item.canMoveUp}
             canMoveDown={item.canMoveDown}
@@ -489,6 +537,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             simultaneousSwipeGesture={sidebarScrollGesture}
           />
         );
+        return grouped && !item.item.pinned ? <View className="ms-6">{row}</View> : row;
       }
       case "v2-working-shelf":
         return (

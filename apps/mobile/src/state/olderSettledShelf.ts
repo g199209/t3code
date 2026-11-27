@@ -19,6 +19,29 @@ import { olderSettledThreads, threadFamilies } from "./threads";
 const NO_PAGES: ReadonlyMap<EnvironmentId, number> = new Map();
 const NO_OLDER_SETTLED: Atom.Atom<OlderSettled | null> = Atom.make(null);
 
+export function useOlderSettledPageRows(
+  scopes: ReadonlyArray<{
+    readonly scope: OlderSettledScope;
+    readonly pages: number;
+  }>,
+) {
+  const shelfKey = JSON.stringify(scopes.filter(({ pages }) => pages > 0));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mounts paginated shells into the shared thread registry for the list's lifetime
+  useEffect(() => {
+    const releases = (JSON.parse(shelfKey) as typeof scopes).map(({ scope, pages }) =>
+      threadFamilies.mountRows(
+        appAtomRegistry,
+        scope.environmentId,
+        olderSettledThreads.rowsKey(scope, pages),
+        olderSettledThreads.pageRowsAtom(scope, pages),
+      ),
+    );
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [shelfKey]);
+}
+
 /**
  * The Settled shelf for one scope when shells leave older settled threads out: which rows it may
  * list, how many threads it holds in all, and the pages read below each environment's cut, whose
@@ -39,26 +62,8 @@ export function useOlderSettledShelf(input: {
     scope,
     pages: pages.get(scope.environmentId) ?? 0,
   }));
-  const shelfKey = JSON.stringify(shelfScopes);
   const shelf = useAtomValue(olderSettledThreads.shelfAtom(shelfScopes));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mounts older settled thread pages into the shared thread registry while the shelf shows them
-  useEffect(() => {
-    const releases = (JSON.parse(shelfKey) as typeof shelfScopes).flatMap(({ scope, pages }) =>
-      pages === 0
-        ? []
-        : [
-            threadFamilies.mountRows(
-              appAtomRegistry,
-              scope.environmentId,
-              olderSettledThreads.rowsKey(scope, pages),
-              olderSettledThreads.pageRowsAtom(scope, pages),
-            ),
-          ],
-    );
-    return () => {
-      for (const release of releases) release();
-    };
-  }, [shelfKey]);
+  useOlderSettledPageRows(shelfScopes);
 
   const olderOf = (environmentId: EnvironmentId) => shelf.get(environmentId)?.older ?? null;
   const pagesOf = (environmentId: EnvironmentId) => shelf.get(environmentId)?.pages;

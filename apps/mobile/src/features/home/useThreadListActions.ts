@@ -9,6 +9,7 @@ import * as Cause from "effect/Cause";
 import * as Haptics from "expo-haptics";
 import { msg } from "gt-react-native";
 import { useRef } from "react";
+import { Platform } from "react-native";
 
 import { withThreadDismissal } from "./thread-dismissal";
 import * as Dialog from "../../components/ui/Dialog";
@@ -731,6 +732,7 @@ export function useThreadListActions(): {
     const ordered = getThreadListV2OrderedSection({
       threads: shells,
       section,
+      prioritizePins: Platform.OS === "android",
       now: new Date().toISOString(),
       queuedThreadKeys: appAtomRegistry.get(queuedThreadKeysAtom),
       settlementEnvironmentIds: new Set(configs.keys()),

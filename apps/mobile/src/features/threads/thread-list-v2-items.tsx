@@ -744,6 +744,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
 });
 
 export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
+  readonly normalWorkingTitle?: boolean;
   readonly thread: EnvironmentThreadShell;
   readonly variant: "card" | "slim";
   readonly hasQueuedMessages?: boolean;
@@ -884,7 +885,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ...statusEntry,
     label: statusEntry.label === null ? null : m(statusEntry.label),
   };
-  const recede = shouldRecedeThreadRow({ status, selected });
+  const recede = props.normalWorkingTitle !== true && shouldRecedeThreadRow({ status, selected });
   const pendingSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
@@ -1131,8 +1132,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         {
           nested,
           direct: [...direct, localized(SNOOZED_MENU_ACTIONS[0]!)],
-          reorder: [],
-          pin: [],
+          reorder: pinnedRow ? reorderMenuItems : [],
+          pin: pinnedRow ? pinMenuItems : [],
           secondary: [
             ...titleMenuItems,
             ...autoSettleMenuItems,
@@ -1160,9 +1161,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         {
           nested,
           direct: [...direct, localized(SLIM_MENU_ACTIONS[0]!)],
-          reorder: reorderMenuItems.filter(
-            (action) => action.id !== "move-up" && action.id !== "move-down",
-          ),
+          reorder: pinnedRow
+            ? reorderMenuItems
+            : reorderMenuItems.filter(
+                (action) => action.id !== "move-up" && action.id !== "move-down",
+              ),
           pin: pinMenuItems,
           secondary: [
             ...titleMenuItems,
@@ -1206,6 +1209,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     autoSettleMenuItems,
     canShareWithGuest,
     canUnsettle,
+    pinnedRow,
     pinMenuItems,
     props.settlementSupported,
     reorderMenuItems,

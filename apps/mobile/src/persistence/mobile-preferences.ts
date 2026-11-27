@@ -125,6 +125,7 @@ const PullRequestActivityVisibility = Schema.Struct({
 export type PullRequestActivityVisibility = typeof PullRequestActivityVisibility.Type;
 
 const isThreadListFilters = Schema.is(ThreadListFilters);
+const isAndroidChatGroupPreferences = Schema.is(Schema.Record(Schema.String, Schema.Boolean));
 const isPullRequestActivityVisibility = Schema.is(PullRequestActivityVisibility);
 const isWorkspaceSelections = Schema.is(WorkspaceSelections);
 const isPullRequestListPreferences = Schema.is(PullRequestListPreferences);
@@ -136,6 +137,7 @@ const isThreadProject = Schema.is(ThreadProject);
 
 export interface Preferences {
   readonly androidUpdateOrigin?: string;
+  readonly androidChatGroups?: Readonly<Record<string, boolean>>;
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
   /** Whether pull requests or issues last held the tab bar slot they share. */
@@ -260,6 +262,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     codeWordBreak?: boolean;
     mathRenderingEnabled?: boolean;
     androidUpdateOrigin?: string;
+    androidChatGroups?: Readonly<Record<string, boolean>>;
     crashReportsEnabled?: boolean;
     connectionTracesEnabled?: boolean;
     connectOnboardingOptOutAccounts?: ReadonlyArray<string>;
@@ -461,6 +464,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (isThreadListFilters(parsed.threadListFilters)) {
     preferences.threadListFilters = parsed.threadListFilters;
+  }
+  if (isAndroidChatGroupPreferences(parsed.androidChatGroups)) {
+    preferences.androidChatGroups = parsed.androidChatGroups;
   }
   if (isPullRequestListPreferences(parsed.pullRequestListFilters)) {
     preferences.pullRequestListFilters = parsed.pullRequestListFilters;

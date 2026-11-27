@@ -46,6 +46,7 @@ vi.mock("../../lib/useStableCallback", () => ({
   useStableCallback: (callback: unknown) => callback,
 }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   Alert: {
     alert: (title: string, _message: string, buttons?: { text: string; onPress?: () => void }[]) =>
       state.alerts.push({ title, buttons }),
