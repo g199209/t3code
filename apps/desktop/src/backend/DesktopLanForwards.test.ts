@@ -91,7 +91,7 @@ it.live("restores WSL and SSH ports and follows their replacement backends", () 
       runningDistro: "Ubuntu",
       httpBaseUrl: wsl.url,
     } as DesktopBackendStartConfig;
-    const withDependencies = Forwards.layer.pipe(
+    const withDependencies = Forwards.layer().pipe(
       Layer.provide(
         Layer.mergeAll(
           NodeHttpClient.layerUndici,

@@ -43,6 +43,8 @@ Labeling a same-repo PR `relay:preview` deploys stage `pr-<number>` (cleaned up 
 
 Windows packages the bundled server and its unpacked native modules in `resources/server.asar` (+ `server.asar.unpacked`) and embeds the matching-architecture Linux CLI archive as `resources/wsl-runtime.tar.gz` + SHA-256 sidecar (passed via `--wsl-runtime`). Avoid whole-package smart unpacking (keeps unpacked file counts and NSIS differential blockmaps bounded). `scripts/build-desktop-artifact.ts` enforces all structural, native-load, and WSL archive checks at build time.
 
+For a HomeLab Android update, build and sign the APK with the existing application ID and key. Set `T3CODE_ANDROID_VERSION_CODE` during Android prebuild to a value greater than the last published APK. Pass `--android-apk /path/to/T3-Code.apk` to the Windows packager. It uses local Android SDK Build Tools (`ANDROID_HOME` or `T3CODE_ANDROID_BUILD_TOOLS_DIR`) to verify signing and read the APK's own version. Desktop serves this APK when running. The first Android build with this update flow is installed manually.
+
 ## One-time credentials setup
 
 ### npm OIDC trusted publishing

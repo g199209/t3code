@@ -233,6 +233,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.invoke(IpcChannels.RESOLVE_SSH_PASSWORD_PROMPT_CHANNEL, { requestId, password }),
   getServerExposureState: () => ipcRenderer.invoke(IpcChannels.GET_SERVER_EXPOSURE_STATE_CHANNEL),
   getLanForwards: () => ipcRenderer.invoke(IpcChannels.GET_LAN_FORWARDS_CHANNEL),
+  getAndroidUpdateAddress: () => ipcRenderer.invoke(IpcChannels.GET_ANDROID_UPDATE_ADDRESS_CHANNEL),
   setServerExposureMode: (mode) =>
     ipcRenderer.invoke(IpcChannels.SET_SERVER_EXPOSURE_MODE_CHANNEL, mode),
   setTailscaleServeEnabled: (input) =>

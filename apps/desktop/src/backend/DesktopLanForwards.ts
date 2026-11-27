@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/contracts";
 import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
 import { ConnectionCatalogDocument } from "@t3tools/client-runtime/platform";
+import { ANDROID_UPDATE_PORT } from "@t3tools/shared/androidUpdate";
 import { isPrivateNetworkHost, isSharedAddressSpaceHost } from "@t3tools/shared/hostClassification";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,7 @@ import * as DesktopConnectionCatalogStore from "../app/DesktopConnectionCatalogS
 import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
+import * as DesktopAndroidUpdate from "../updates/DesktopAndroidUpdate.ts";
 import * as DesktopBackendPool from "./DesktopBackendPool.ts";
 import type { DesktopBackendStartConfig } from "./DesktopBackendManager.ts";
 import * as DesktopLanSocket from "./DesktopLanSocket.ts";
@@ -37,6 +39,7 @@ export class DesktopLanForwards extends Context.Service<
     readonly run: Effect.Effect<void>;
     readonly list: Effect.Effect<readonly DesktopLanForward[]>;
     readonly changes: Stream.Stream<readonly DesktopLanForward[]>;
+    readonly androidUpdateAddress: Effect.Effect<string | null>;
   }
 >()("@t3tools/desktop/backend/DesktopLanForwards") {}
 
@@ -47,7 +50,9 @@ type ActiveForward = DesktopLanForward & {
   readonly close: () => void;
 };
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("DesktopLanForwards.make")(function* (
+  androidUpdate: DesktopAndroidUpdate.PublishedAndroidUpdate | null,
+) {
   const catalog = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
   const settings = yield* DesktopAppSettings.DesktopAppSettings;
   const config = yield* DesktopConfig.DesktopConfig;
@@ -63,11 +68,17 @@ const make = Effect.gen(function* () {
   const wslIds = new WeakMap<DesktopBackendStartConfig, EnvironmentId>();
   let catalogRevision = -1;
   let sshTargets = new Map<EnvironmentId, DesktopSshEnvironmentTarget>();
+  let updateListener: {
+    readonly host: string;
+    readonly url: string;
+    readonly close: () => void;
+  } | null = null;
 
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       for (const forward of active.values()) forward.close();
       active.clear();
+      updateListener?.close();
     }),
   );
 
@@ -174,7 +185,7 @@ const make = Effect.gen(function* () {
     const saved = stored[key];
     const reserved = new Set(Object.values(stored));
     for (let port = saved ?? FIRST_LAN_FORWARD_PORT; port <= (saved ?? 65535); port++) {
-      if (saved === undefined && reserved.has(port)) continue;
+      if (saved === undefined && (reserved.has(port) || port === ANDROID_UPDATE_PORT)) continue;
       const listener = yield* DesktopLanSocket.listen({ host, port, target }).pipe(
         Effect.catchIf(
           (error) =>
@@ -229,6 +240,19 @@ const make = Effect.gen(function* () {
         : resolveLanAdvertisedHost(lan, undefined)) ??
       Object.values(lan).flatMap((entries) => entries ?? [])[0]?.address;
 
+    if (updateListener !== null && updateListener.host !== host) {
+      updateListener.close();
+      updateListener = null;
+    }
+    if (androidUpdate !== null && host !== undefined && updateListener === null) {
+      const listener = yield* DesktopAndroidUpdate.listen({
+        host,
+        port: ANDROID_UPDATE_PORT,
+        publication: androidUpdate,
+      }).pipe(Effect.tapError(Effect.logWarning), Effect.option);
+      if (Option.isSome(listener)) updateListener = { host, ...listener.value };
+    }
+
     const targets = new Map<EnvironmentId, URL>();
     if (host !== undefined) {
       yield* readSshTargets();
@@ -268,7 +292,9 @@ const make = Effect.gen(function* () {
     ),
     list: SubscriptionRef.get(published),
     changes: SubscriptionRef.changes(published),
+    androidUpdateAddress: Effect.sync(() => updateListener?.url ?? null),
   });
 });
 
-export const layer = Layer.effect(DesktopLanForwards, make);
+export const layer = (androidUpdate: DesktopAndroidUpdate.PublishedAndroidUpdate | null = null) =>
+  Layer.effect(DesktopLanForwards, make(androidUpdate));

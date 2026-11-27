@@ -1190,6 +1190,7 @@ export interface DesktopBridge {
   resolveSshPasswordPrompt: (requestId: string, password: string | null) => Promise<void>;
   getServerExposureState: () => Promise<DesktopServerExposureState>;
   getLanForwards?: () => Promise<readonly DesktopLanForward[]>;
+  getAndroidUpdateAddress?: () => Promise<string | null>;
   setServerExposureMode: (mode: DesktopServerExposureMode) => Promise<DesktopServerExposureState>;
   setTailscaleServeEnabled: (input: {
     readonly enabled: boolean;

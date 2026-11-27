@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./androidUpdate": {
+      "types": "./src/androidUpdate.ts",
+      "import": "./src/androidUpdate.ts"
+    },
     "./forkFeatures": {
       "types": "./src/forkFeatures.ts",
       "import": "./src/forkFeatures.ts"

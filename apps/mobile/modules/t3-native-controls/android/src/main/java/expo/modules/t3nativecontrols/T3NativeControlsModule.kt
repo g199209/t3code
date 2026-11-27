@@ -13,6 +13,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
+import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
@@ -46,6 +47,11 @@ class T3NativeControlsModule : Module() {
     }
 
     AsyncFunction("signDpop") { key: ByteArray, input: ByteArray -> T3DpopKeys.sign(key, input) }
+
+    AsyncFunction("installAndroidUpdate") Coroutine { url: String, versionCode: Double, size: Double, sha256: String ->
+      val context = appContext.reactContext ?: error("The app is not active.")
+      installAndroidUpdate(context, url, versionCode.toLong(), size.toLong(), sha256)
+    }
 
     AsyncFunction("openFile") { uri: String, mimeType: String, promise: Promise ->
       check(filePreviewPromise == null) { "A document viewer is already open." }

@@ -14,6 +14,15 @@ Object.assign(process.env, repoEnv);
 process.env.EXPO_NO_TYPESCRIPT_SETUP = "1";
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
+const androidVersionCode = repoEnv.T3CODE_ANDROID_VERSION_CODE?.trim();
+if (
+  androidVersionCode &&
+  (!/^\d+$/u.test(androidVersionCode) ||
+    Number(androidVersionCode) < 1 ||
+    Number(androidVersionCode) > 2_100_000_000)
+) {
+  throw new Error("T3CODE_ANDROID_VERSION_CODE must be a positive Android build number.");
+}
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
@@ -288,6 +297,8 @@ const config: ExpoConfig = {
   android: {
     icon: variant.assets.appIcon,
     package: variant.androidPackage,
+    permissions: ["android.permission.REQUEST_INSTALL_PACKAGES"],
+    ...(androidVersionCode ? { versionCode: Number(androidVersionCode) } : {}),
     version:
       repoEnv.APP_VERSION?.trim() ||
       resolveHomeLabSourceVersion(

@@ -16,6 +16,12 @@ import {
 } from "@electron/asar";
 
 import { fromYaml } from "@t3tools/shared/schemaYaml";
+import {
+  ANDROID_UPDATE_APK_NAME,
+  ANDROID_UPDATE_MANIFEST_NAME,
+  ANDROID_UPDATE_RESOURCE_DIRECTORY,
+  AndroidUpdateRelease,
+} from "@t3tools/shared/androidUpdate";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -189,6 +195,7 @@ interface BuildCliInput {
   readonly mockUpdates: Option.Option<boolean>;
   readonly mockUpdateServerPort: Option.Option<number>;
   readonly wslRuntime: Option.Option<string>;
+  readonly androidApk: Option.Option<string>;
 }
 
 function detectHostBuildPlatform(hostPlatform: string): typeof BuildPlatform.Type | undefined {
@@ -960,6 +967,7 @@ interface ResolvedBuildOptions {
   readonly mockUpdates: boolean;
   readonly mockUpdateServerPort: number | undefined;
   readonly wslRuntime: string | undefined;
+  readonly androidApk: string | undefined;
 }
 
 interface StagePackageJson {
@@ -1003,6 +1011,7 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/prod-resources/windows-server/**/*",
   "!apps/desktop/prod-resources/wsl-runtime.tar.gz",
   "!apps/desktop/prod-resources/wsl-runtime.tar.gz.sha256",
+  `!apps/desktop/prod-resources/${ANDROID_UPDATE_RESOURCE_DIRECTORY}/**`,
   "!apps/desktop/gnome-extension",
   "!apps/desktop/gnome-extension/**/*",
 ] as const;
@@ -1093,6 +1102,11 @@ export const WSL_RUNTIME_EXTRA_RESOURCES = [
   WSL_RUNTIME_ARCHIVE_EXTRA_RESOURCE,
   WSL_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE,
 ] as const;
+const ANDROID_UPDATE_EXTRA_RESOURCE = {
+  from: `apps/desktop/prod-resources/${ANDROID_UPDATE_RESOURCE_DIRECTORY}`,
+  to: ANDROID_UPDATE_RESOURCE_DIRECTORY,
+  filter: [ANDROID_UPDATE_APK_NAME, ANDROID_UPDATE_MANIFEST_NAME],
+} as const;
 export const DESKTOP_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/prod-resources/cursor-sdk",
@@ -1664,6 +1678,7 @@ const BuildEnvConfig = Config.all({
   mockUpdates: Config.Boolean("T3CODE_DESKTOP_MOCK_UPDATES").pipe(Config.withDefault(false)),
   mockUpdateServerPort: Config.String("T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT").pipe(Config.option),
   wslRuntime: Config.String("T3CODE_DESKTOP_WSL_RUNTIME").pipe(Config.option),
+  androidApk: Config.String("T3CODE_DESKTOP_ANDROID_APK").pipe(Config.option),
 });
 
 const MockUpdateServerPortSchema = Schema.NumberFromString.check(
@@ -1687,6 +1702,15 @@ const resolveBooleanFlag = (flag: Option.Option<boolean>, envValue: boolean) =>
   Option.getOrElse(flag, () => envValue);
 const mergeOptions = <A>(a: Option.Option<A>, b: Option.Option<A>, defaultValue: A) =>
   Option.getOrElse(a, () => Option.getOrElse(b, () => defaultValue));
+
+class AndroidUpdateBuildError extends Schema.TaggedError<AndroidUpdateBuildError>()(
+  "AndroidUpdateBuildError",
+  { detail: Schema.String },
+) {
+  override get message() {
+    return this.detail;
+  }
+}
 
 export const resolveMockUpdateServerPort = Effect.fn("resolveMockUpdateServerPort")(function* (
   mockUpdateServerPort: string | undefined,
@@ -1756,6 +1780,13 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
 
   const wslRuntime =
     Option.getOrUndefined(input.wslRuntime) ?? Option.getOrUndefined(env.wslRuntime);
+  const androidApk =
+    Option.getOrUndefined(input.androidApk) ?? Option.getOrUndefined(env.androidApk);
+  if (androidApk !== undefined && platform !== "win") {
+    return yield* new AndroidUpdateBuildError({
+      detail: "--android-apk is supported for Windows Desktop builds.",
+    });
+  }
 
   return {
     platform,
@@ -1770,6 +1801,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     mockUpdates,
     mockUpdateServerPort,
     wslRuntime,
+    androidApk: androidApk === undefined ? undefined : path.resolve(repoRoot, androidApk),
   } satisfies ResolvedBuildOptions;
 });
 
@@ -2821,6 +2853,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  androidUpdateBundled = false,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
@@ -2857,6 +2890,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
+      ...(platform === "win" && androidUpdateBundled ? [ANDROID_UPDATE_EXTRA_RESOURCE] : []),
     ],
   };
   const updateChannel = resolveDesktopUpdateChannel(version);
@@ -3088,6 +3122,79 @@ export const stageWslRuntimeArchive = Effect.fn("stageWslRuntimeArchive")(functi
   yield* Effect.log(
     `[desktop-artifact] Staged WSL runtime archive at ${input.archivePath} (${digest}).`,
   );
+});
+
+const decodeAndroidUpdateRelease = Schema.decodeUnknownEffect(AndroidUpdateRelease);
+const encodeAndroidUpdateRelease = Schema.encodeEffect(Schema.fromJsonString(AndroidUpdateRelease));
+
+const stageAndroidUpdate = Effect.fn("stageAndroidUpdate")(function* (input: {
+  readonly sourceApkPath: string;
+  readonly outputDirectory: string;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const env = yield* HostProcess.Environment;
+  const platform = yield* HostProcess.Platform;
+  const sdk = env.ANDROID_HOME || env.ANDROID_SDK_ROOT;
+  const aapt = platform === "win32" ? "aapt2.exe" : "aapt2";
+  let tools = env.T3CODE_ANDROID_BUILD_TOOLS_DIR;
+  if (!tools && sdk) {
+    const builds = path.join(sdk, "build-tools");
+    const versions = (yield* fs.readDirectory(builds)).toSorted((left, right) =>
+      right.localeCompare(left, undefined, { numeric: true }),
+    );
+    for (const version of versions) {
+      const candidate = path.join(builds, version);
+      if (yield* fs.exists(path.join(candidate, aapt))) {
+        tools = candidate;
+        break;
+      }
+    }
+  }
+  if (!tools) {
+    return yield* new AndroidUpdateBuildError({
+      detail: "Set ANDROID_HOME or T3CODE_ANDROID_BUILD_TOOLS_DIR to bundle an Android APK.",
+    });
+  }
+
+  const apkPath = path.join(input.outputDirectory, ANDROID_UPDATE_APK_NAME);
+  yield* fs.makeDirectory(input.outputDirectory, { recursive: true });
+  yield* fs.copyFile(input.sourceApkPath, apkPath);
+  const signer = yield* resolveSpawnCommand(
+    path.join(tools, platform === "win32" ? "apksigner.bat" : "apksigner"),
+    ["verify", apkPath],
+  );
+  yield* runCommand(ChildProcess.make(signer.command, signer.args, { shell: signer.shell }), {
+    label: "apksigner verify",
+    verbose: false,
+  });
+  const metadata = yield* spawnAndCollectOutput(
+    ChildProcess.make(path.join(tools, aapt), ["dump", "badging", apkPath]),
+  );
+  const fields = /^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'/mu.exec(
+    metadata.stdout,
+  );
+  if (metadata.exitCode !== 0 || fields === null) {
+    return yield* new AndroidUpdateBuildError({
+      detail: "Could not read the Android application ID and version from the APK.",
+    });
+  }
+  const hash = NodeCrypto.createHash("sha256");
+  yield* fs
+    .stream(apkPath)
+    .pipe(Stream.runForEach((chunk) => Effect.sync(() => hash.update(chunk))));
+  const release = yield* decodeAndroidUpdateRelease({
+    applicationId: fields[1],
+    versionCode: Number(fields[2]),
+    versionName: fields[3],
+    size: Number((yield* fs.stat(apkPath)).size),
+    sha256: hash.digest("hex"),
+  });
+  yield* fs.writeFileString(
+    path.join(input.outputDirectory, ANDROID_UPDATE_MANIFEST_NAME),
+    `${yield* encodeAndroidUpdateRelease(release)}\n`,
+  );
+  return release;
 });
 
 // Match cliArchiveStem without its circular import. WSL uses the Windows host's architecture.
@@ -3997,6 +4104,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
+      options.androidApk !== undefined,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4067,6 +4175,15 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       archivePath: path.join(stageAppDir, WSL_RUNTIME_ARCHIVE_EXTRA_RESOURCE.from),
       hashPath: path.join(stageAppDir, WSL_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE.from),
     });
+  }
+  if (options.androidApk !== undefined) {
+    const release = yield* stageAndroidUpdate({
+      sourceApkPath: options.androidApk,
+      outputDirectory: path.join(stageAppDir, ANDROID_UPDATE_EXTRA_RESOURCE.from),
+    });
+    yield* Effect.log(
+      `[desktop-artifact] Bundled Android ${release.versionName} (${release.versionCode}).`,
+    );
   }
 
   // electron-builder treats empty signing variables as enabled; scrub them before spawning.
@@ -4301,6 +4418,12 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
   wslRuntime: Flag.String("wsl-runtime").pipe(
     Flag.withDescription(
       "Path to the Linux CLI release archive (t3-<version>-linux-x64.tar.gz) to embed as the WSL runtime of a Windows build (env: T3CODE_DESKTOP_WSL_RUNTIME).",
+    ),
+    Flag.optional,
+  ),
+  androidApk: Flag.String("android-apk").pipe(
+    Flag.withDescription(
+      "Signed APK to publish from Windows Desktop (env: T3CODE_DESKTOP_ANDROID_APK).",
     ),
     Flag.optional,
   ),

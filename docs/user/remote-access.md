@@ -35,6 +35,10 @@ Desktop publishes a LAN address for each WSL and saved SSH environment in **Sett
 
 Removing a connection stops a Server that Desktop launched. An independently started Server stays available. For Antigravity's Google callback, see [remote sign-in](./providers-antigravity.md#sign-in-from-a-remote-device).
 
+## Update Android from your Desktop
+
+On Windows Desktop, copy **Settings → Sharing & access → Android updates → Update source address**. On Android, open **Settings → About → Android updates** and save this address as your update source. Tap **Check for updates** when you want to look for a new APK. If one is available, tap **Install** and confirm in Android's installer. On first use, Android may ask you to allow T3 Code to install apps. Desktop must be running and reachable over LAN or VPN.
+
 ## Browser on a remote environment
 
 Browser tabs belong to the host environment so you and your agents share them from any device.

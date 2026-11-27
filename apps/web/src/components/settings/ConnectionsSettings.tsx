@@ -100,7 +100,7 @@ import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { RemoveT3ConnectEnvironmentDialog } from "../clerk/RemoveT3ConnectEnvironmentDialog";
 import { authEnvironment } from "~/state/auth";
 import { environmentCatalog } from "~/connection/catalog";
-import { useDesktopLanForwards } from "~/state/desktopLanForwards";
+import { useDesktopAndroidUpdateAddress, useDesktopLanForwards } from "~/state/desktopLanForwards";
 import { CopyLanConnectionAddress } from "./LanConnectionAddress";
 import {
   readEnvironmentScope,
@@ -285,6 +285,7 @@ function ConnectionsSettingsContent({
   });
   const primaryEnvironmentId = primaryEnvironment?.environmentId ?? null;
   const lanForwards = useDesktopLanForwards();
+  const androidUpdateAddress = useDesktopAndroidUpdateAddress();
   const accessForward = lanForwards.find(
     (forward) => forward.environmentId === accessEnvironmentId,
   );
@@ -1311,6 +1312,15 @@ function ConnectionsSettingsContent({
   const primarySettings = (
     <>
       {accessEnvironmentPicker}
+      {androidUpdateAddress ? (
+        <SettingsSection title={gt("Android updates")}>
+          <SettingsRow
+            title={gt("Update source address")}
+            description={androidUpdateAddress}
+            control={<CopyLanConnectionAddress url={androidUpdateAddress} />}
+          />
+        </SettingsSection>
+      ) : null}
       {accessEnvironmentId !== null ? (
         <>
           <SettingsSection

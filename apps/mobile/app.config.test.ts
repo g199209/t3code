@@ -2,7 +2,12 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
-  loadRepoEnv: () => ({ APP_VARIANT: process.env.APP_VARIANT }),
+  loadRepoEnv: () => ({
+    APP_VARIANT: process.env.APP_VARIANT,
+    ...(process.env.T3CODE_ANDROID_VERSION_CODE === undefined
+      ? {}
+      : { T3CODE_ANDROID_VERSION_CODE: process.env.T3CODE_ANDROID_VERSION_CODE }),
+  }),
 }));
 
 afterEach(() => {
@@ -39,4 +44,16 @@ it("keeps HomeLab preview builds free of hosted app links and OTA updates", asyn
   expect(config.updates).toEqual({ enabled: false, checkAutomatically: "NEVER" });
   expect(config.ios?.associatedDomains).toBeUndefined();
   expect(config.android?.intentFilters).toBeUndefined();
+});
+
+it("sets the independent Android version code and installer permission", async () => {
+  vi.stubEnv("T3CODE_ANDROID_VERSION_CODE", "29");
+  const config = await loadConfig("preview");
+  expect(config.android?.versionCode).toBe(29);
+  expect(config.android?.permissions).toContain("android.permission.REQUEST_INSTALL_PACKAGES");
+});
+
+it("rejects a non-integer Android build number", async () => {
+  vi.stubEnv("T3CODE_ANDROID_VERSION_CODE", "2.5");
+  await expect(loadConfig("preview")).rejects.toThrow("positive Android build number");
 });

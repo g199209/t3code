@@ -39,6 +39,16 @@ export const getLanForwards = DesktopIpc.makeIpcMethod({
   }),
 });
 
+export const getAndroidUpdateAddress = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.GET_ANDROID_UPDATE_ADDRESS_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.NullOr(Schema.String),
+  handler: Effect.fn("desktop.ipc.serverExposure.getAndroidUpdateAddress")(function* () {
+    const forwards = yield* Effect.serviceOption(DesktopLanForwards.DesktopLanForwards);
+    return Option.isSome(forwards) ? yield* forwards.value.androidUpdateAddress : null;
+  }),
+});
+
 export const setServerExposureMode = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.SET_SERVER_EXPOSURE_MODE_CHANNEL,
   payload: DesktopServerExposureModeSchema,

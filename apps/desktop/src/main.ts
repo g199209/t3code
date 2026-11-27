@@ -69,6 +69,7 @@ import * as DesktopLegacyLocalStorage from "./app/DesktopLegacyLocalStorage.ts";
 import * as DesktopTelemetryPublisher from "./telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopRendererHistory from "./telemetry/DesktopRendererHistory.ts";
 import * as DesktopUpdatePolicy from "./updates/DesktopUpdatePolicy.ts";
+import * as DesktopAndroidUpdate from "./updates/DesktopAndroidUpdate.ts";
 import * as DesktopUpdates from "./updates/DesktopUpdates.ts";
 import * as BrowserImport from "./preview/BrowserImport/BrowserImport.ts";
 import * as LinuxBrowserSecret from "./preview/BrowserImport/LinuxBrowserSecret.ts";
@@ -215,6 +216,20 @@ const layerDesktopLocalEnvironmentAuth = DesktopLocalEnvironmentAuth.layer.pipe(
   Layer.provideMerge(layerDesktopBackend),
 );
 
+const layerDesktopLanForwards = Layer.unwrap(
+  Effect.gen(function* () {
+    const desktop = yield* DesktopEnvironment.DesktopEnvironment;
+    const publication =
+      desktop.platform === "win32"
+        ? yield* DesktopAndroidUpdate.readBundledRelease(desktop.resourcesPath).pipe(
+            Effect.tapError(Effect.logWarning),
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
+    return DesktopLanForwards.layer(publication);
+  }),
+).pipe(Layer.provide(layerDesktopSsh), Layer.provide(layerDesktopWslBackend));
+
 const layerDesktopApplication = Layer.mergeAll(
   DesktopLifecycle.layer,
   layerDesktopAppActivation,
@@ -224,12 +239,7 @@ const layerDesktopApplication = Layer.mergeAll(
   DesktopCliCommand.layer,
 ).pipe(
   Layer.provideMerge(layerDesktopSnapShot),
-  Layer.provideMerge(
-    DesktopLanForwards.layer.pipe(
-      Layer.provide(layerDesktopSsh),
-      Layer.provide(layerDesktopWslBackend),
-    ),
-  ),
+  Layer.provideMerge(layerDesktopLanForwards),
   Layer.provideMerge(
     DesktopUpdates.layer.pipe(
       Layer.provide(DesktopUpdatePolicy.layer),
