@@ -6,6 +6,10 @@ import { parseCodexFeedbackCommand } from "./threadFeedback.ts";
 export type ComposerDispatchMode = "auto" | "queue" | "steer" | "restart";
 export type ActiveTurnComposerAction = Exclude<ComposerDispatchMode, "auto">;
 
+export function queuesSharedNativeFollowUps(driver: string | null | undefined): boolean {
+  return driver === "codex" || driver === "opencode";
+}
+
 export function resolveComposerDispatchMode(input: {
   readonly running: boolean;
   readonly alternateModifier: boolean;

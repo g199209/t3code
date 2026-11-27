@@ -16,6 +16,54 @@ import * as Socket from "effect/socket/Socket";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { buildCodexInitializeParams } from "./CodexProvider.ts";
 
+const QueuedInput = Schema.Struct({ id: Schema.String, clientUserMessageId: Schema.String });
+const decodeQueuedInputs = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    data: Schema.Array(QueuedInput),
+    nextCursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  }),
+);
+const decodeQueuedInput = Schema.decodeUnknownEffect(
+  Schema.Struct({ queuedSubmission: QueuedInput }),
+);
+
+type Requests = CodexClient.CodexAppServerClient["Service"]["raw"];
+
+export const findQueuedInput = Effect.fn("CodexSharedTransport.findQueuedInput")(function* (
+  raw: Requests,
+  threadId: string,
+  clientUserMessageId: string,
+) {
+  let cursor: string | undefined;
+  do {
+    const page = yield* raw
+      .request("thread/queue/list", {
+        threadId,
+        ...(cursor === undefined ? {} : { cursor }),
+      })
+      .pipe(Effect.flatMap(decodeQueuedInputs));
+    const found = page.data.find((entry) => entry.clientUserMessageId === clientUserMessageId);
+    if (found !== undefined) return found;
+    if (page.nextCursor === cursor) return undefined;
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor !== undefined);
+  return undefined;
+});
+
+export const enqueueInput = Effect.fn("CodexSharedTransport.enqueueInput")(function* (
+  raw: Requests,
+  input: {
+    readonly threadId: string;
+    readonly clientUserMessageId: string;
+    readonly input: unknown;
+  },
+) {
+  const response = yield* raw
+    .request("thread/queue/add", input)
+    .pipe(Effect.flatMap(decodeQueuedInput));
+  return response.queuedSubmission;
+});
+
 class InvalidCodexSharedEndpoint extends Schema.TaggedError<InvalidCodexSharedEndpoint>()(
   "InvalidCodexSharedEndpoint",
   {},

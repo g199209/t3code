@@ -30,6 +30,30 @@ const packagedEnvironment = DesktopEnvironment.DesktopEnvironment.pipe(
 );
 
 describe("resolveDesktopSshCliRunner", () => {
+  it.effect.each(["x64", "arm64"] as const)(
+    "uses the bundled Linux runtime on Windows %s",
+    (processArch) =>
+      Effect.gen(function* () {
+        const environment = yield* packagedEnvironment;
+        const sha256 = "a".repeat(64);
+        const windowsPath = "C:\\Program Files\\T3 Code\\resources\\wsl-runtime.tar.gz";
+        const runner = resolveDesktopSshCliRunner(
+          { ...environment, platform: "win32", processArch },
+          {},
+          {
+            windowsPath,
+            sha256,
+            runtimeId: `sha256-${sha256}`,
+          },
+        );
+        assert.deepStrictEqual(runner, {
+          archiveVersion: "0.0.22",
+          allowArchiveDownload: false,
+          bundledArchive: { platform: `linux-${processArch}`, path: windowsPath, sha256 },
+        });
+      }),
+  );
+
   it.effect("downloads the runner from an explicitly configured fork mirror", () =>
     Effect.gen(function* () {
       const environment = yield* packagedEnvironment;

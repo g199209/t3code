@@ -5513,9 +5513,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           messageId?: MessageId;
           prompt?: { readonly text: string; readonly messageId: MessageId };
           completed?: boolean;
+          readonly resumedInProgress?: boolean;
         };
         const unclaimedSharedTurns = new Map<string, SharedTurn>();
         const sharedTurnByMessage = new Map<MessageId, string>();
+        const queuedSharedInputs = new Map<MessageId, ProviderAdapter.ProviderAdapterV2TurnInput>();
         const readSharedTurns = Effect.fn("CodexAdapterV2.readSharedTurns")(
           function* (threadId: string, latestOnly = false) {
             const { thread } = yield* client.request("thread/read", {
@@ -5550,7 +5552,75 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 driver: CODEX_PROVIDER,
                 nativeItemId: item.id,
               });
-        let sharedHistoryEpoch = 0;
+        const emitSharedRootInput = Effect.fnUntraced(function* (
+          context: ActiveCodexTurnContext,
+          item: Extract<
+            CodexSchema.V2ItemCompletedNotification__ThreadItem,
+            { type: "userMessage" }
+          >,
+          at: DateTime.Utc,
+        ) {
+          if (!shared || context.subagent !== null) return;
+          // The initiating prompt and explicit T3 steers already have app messages.
+          const messageId = sharedInputId(item);
+          const text = codexUserMessageText(item.content);
+          if (
+            item.clientId?.startsWith("t3-code:") ||
+            messageId === context.input.message.messageId ||
+            !text
+          )
+            return;
+          const { ordinal, startedAt } = yield* resolveItemPosition(context, item.id, at);
+          const message = {
+            id: messageId,
+            threadId: context.projectionThreadId,
+            runId: context.projectionRunId,
+            nodeId: context.rootNodeId,
+            role: "user" as const,
+            text,
+            createdBy: "user" as const,
+            creationSource: "provider" as const,
+            attachments: [],
+            streaming: false,
+            createdAt: startedAt,
+            updatedAt: startedAt,
+          };
+          yield* emitProviderEvent({ type: "message.updated", driver: CODEX_PROVIDER, message });
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver: CODEX_PROVIDER,
+            turnItem: {
+              id: idAllocator.derive.turnItemFromProviderItem({
+                driver: CODEX_PROVIDER,
+                nativeItemId: item.id,
+              }),
+              threadId: message.threadId,
+              runId: message.runId,
+              nodeId: message.nodeId,
+              providerThreadId: context.providerThread.id,
+              providerTurnId: context.providerTurnId,
+              nativeItemRef: codexNativeItemRef(item.id),
+              parentItemId: null,
+              ordinal,
+              status: "completed",
+              title: null,
+              startedAt,
+              completedAt: startedAt,
+              updatedAt: startedAt,
+              type: "user_message",
+              messageId,
+              inputIntent: "steer",
+              text,
+              attachments: [],
+              createdBy: message.createdBy,
+              creationSource: message.creationSource,
+            },
+          });
+        });
+        const sharedHistoryEpochs = new Map<string, number>();
+        const sharedTurnsResumedInProgress = new Set<string>();
+        const invalidateSharedHistory = (threadId: string) =>
+          sharedHistoryEpochs.set(threadId, (sharedHistoryEpochs.get(threadId) ?? 0) + 1);
         const offerSharedTurn = Effect.fnUntraced(function* (
           nativeTurnId: string,
           turn: SharedTurn,
@@ -5595,6 +5665,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           const observed = unclaimedSharedTurns.get(nativeTurnId);
           yield* registerRootTurn({ turnInput, nativeTurnId, startedAt, waitForNativeStart });
           if (observed === undefined) return;
+          if (observed.resumedInProgress && !observed.completed)
+            sharedTurnsResumedInProgress.add(nativeTurnId);
           try {
             while (observed.notifications.length > 0) {
               const frames = observed.notifications.splice(0);
@@ -5607,6 +5679,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (observed.messageId !== undefined) sharedTurnByMessage.delete(observed.messageId);
             unclaimedSharedTurns.delete(nativeTurnId);
           }
+        });
+
+        const adoptQueuedSharedInput = Effect.fnUntraced(function* (
+          nativeTurnId: string,
+          turn: SharedTurn,
+          messageId: MessageId,
+        ) {
+          const queued = queuedSharedInputs.get(messageId);
+          if (queued === undefined || queued.threadId !== turn.thread.appThreadId) return false;
+          queuedSharedInputs.delete(messageId);
+          yield* claimSharedTurn(nativeTurnId, queued, turn.startedAt);
+          return true;
         });
 
         if (shared && client.bufferNotifications !== undefined) {
@@ -5640,15 +5724,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 isStartedItem(params) &&
                 params.item.type === "userMessage"
               ) {
+                const messageId = sharedInputId(params.item);
                 turn.prompt ??= {
                   text: codexUserMessageText(params.item.content),
-                  messageId: sharedInputId(params.item),
+                  messageId,
                 };
+                if (yield* adoptQueuedSharedInput(turnId, turn, messageId)) return true;
                 if (!pending)
                   yield* offerSharedTurn(turnId, turn, turn.prompt.text, turn.prompt.messageId);
               } else if (notification.method === "turn/completed") {
                 turn.completed = true;
-                if (!(yield* Ref.get(activeTurns)).has(turnId)) sharedHistoryEpoch += 1;
+                const nativeThreadId = turn.thread.nativeThreadRef?.nativeId;
+                if (nativeThreadId != null && !(yield* Ref.get(activeTurns)).has(turnId))
+                  invalidateSharedHistory(nativeThreadId);
                 if (!pending) yield* offerSharedTurn(turnId, turn, "");
               }
               return true;
@@ -5719,6 +5807,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   text: codexUserMessageText(user.content),
                   messageId: sharedInputId(user),
                 };
+                if (
+                  yield* adoptQueuedSharedInput(
+                    payload.turn.id,
+                    observed,
+                    observed.prompt.messageId,
+                  )
+                )
+                  return;
                 if (pendingRootTurn === undefined) {
                   yield* offerSharedTurn(
                     payload.turn.id,
@@ -5977,6 +6073,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "userMessage") {
+              if (shared && context.subagent === null) {
+                yield* emitSharedRootInput(
+                  context,
+                  payload.item,
+                  DateTime.makeUnsafe(payload.startedAtMs),
+                );
+                return;
+              }
               yield* emitSubagentUserMessage(
                 context,
                 payload.item,
@@ -6158,6 +6262,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "userMessage") {
+              if (shared && context.subagent === null) {
+                yield* emitSharedRootInput(
+                  context,
+                  payload.item,
+                  DateTime.makeUnsafe(payload.completedAtMs),
+                );
+                return;
+              }
               if (yield* emitSubagentUserMessage(context, payload.item)) {
                 return;
               }
@@ -8021,6 +8133,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const observed = shared && context.input.message.creationSource === "provider";
             if (observed || !(yield* retryCapacityFailure(terminal)))
               yield* finalizeCodexTurn(terminal);
+            // Some of the resumed turn's messages predate this connection's subscription.
+            if (sharedTurnsResumedInProgress.delete(payload.turn.id))
+              invalidateSharedHistory(payload.threadId);
           }),
         );
 
@@ -8362,6 +8477,89 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
         );
 
+        const enqueueNativeTurn = Effect.fn("CodexAdapterV2.enqueueNativeTurn")(function* (
+          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>,
+        ) {
+          const threadId = yield* getNativeThreadId(turnInput.providerThread);
+          const messageId = turnInput.message.messageId;
+          const clientUserMessageId = `t3-code:${messageId}`;
+          yield* ensureInitialized;
+          rootProviderThreads.set(threadId, turnInput.providerThread);
+          appThreadByNativeThread.set(threadId, turnInput.threadId);
+          queuedSharedInputs.set(messageId, turnInput);
+
+          const recover = Effect.gen(function* () {
+            const queued = yield* CodexSharedTransport.findQueuedInput(
+              client.raw,
+              threadId,
+              clientUserMessageId,
+            ).pipe(withAppServerDeadline("thread/queue/list"));
+            if (queued !== undefined || !queuedSharedInputs.has(messageId)) return true;
+            const turns = yield* readSharedTurns(threadId);
+            if (!queuedSharedInputs.has(messageId)) return true;
+            const nativeTurn = turns.find((turn) =>
+              turn.items.some(
+                (item) => item.type === "userMessage" && item.clientId === clientUserMessageId,
+              ),
+            );
+            if (nativeTurn === undefined) return false;
+            const buffered = unclaimedSharedTurns.get(nativeTurn.id);
+            const observed = buffered ?? {
+              thread: turnInput.providerThread,
+              startedAt: codexTimestamp(nativeTurn.startedAt),
+              notifications: [],
+              completed: nativeTurn.status !== "inProgress",
+              resumedInProgress: nativeTurn.status === "inProgress",
+            };
+            if (buffered === undefined) unclaimedSharedTurns.set(nativeTurn.id, observed);
+            if (!(yield* adoptQueuedSharedInput(nativeTurn.id, observed, messageId))) return true;
+            if (buffered !== undefined || client.replayNotification === undefined) return true;
+            if (nativeTurn.status === "inProgress") return true;
+            const completedAtMs = DateTime.toEpochMillis(codexTimestamp(nativeTurn.completedAt));
+            for (const item of nativeTurn.items) {
+              yield* client.replayNotification({
+                method: "item/completed",
+                params: {
+                  threadId,
+                  turnId: nativeTurn.id,
+                  item,
+                  completedAtMs,
+                },
+              });
+            }
+            yield* client.replayNotification({
+              method: "turn/completed",
+              params: { threadId, turn: nativeTurn },
+            });
+            return true;
+          });
+
+          yield* Effect.gen(function* () {
+            if (yield* recover) return;
+            yield* CodexSharedTransport.enqueueInput(client.raw, {
+              threadId,
+              clientUserMessageId,
+              input: codexInput,
+            }).pipe(
+              withAppServerDeadline("thread/queue/add"),
+              Effect.catch((cause) =>
+                recover.pipe(
+                  Effect.orElseSucceed(() => !queuedSharedInputs.has(messageId)),
+                  Effect.flatMap((accepted) => (accepted ? Effect.void : Effect.fail(cause))),
+                ),
+              ),
+            );
+          }).pipe(
+            Effect.onError(() =>
+              Effect.sync(() => {
+                if (queuedSharedInputs.get(messageId) === turnInput)
+                  queuedSharedInputs.delete(messageId);
+              }),
+            ),
+          );
+        });
+
         /** Starts a turn and then activates its paused goal; Stop cancels activation. */
         const activateGoal = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
@@ -8639,7 +8837,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ...(shared
             ? {
                 observesSharedThreads: true,
-                sharedHistoryEpoch: Effect.sync(() => sharedHistoryEpoch),
+                sharedHistoryEpoch: (nativeThreadId: string) =>
+                  Effect.sync(() => sharedHistoryEpochs.get(nativeThreadId) ?? 0),
               }
             : {}),
           instanceId: adapterOptions.instanceId,
@@ -8824,6 +9023,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     thread: resumed,
                     startedAt: codexTimestamp(active.startedAt),
                     notifications: [],
+                    resumedInProgress: true,
                   };
                   unclaimedSharedTurns.set(active.id, observed);
                   const user = active.items.find((item) => item.type === "userMessage");
@@ -8955,10 +9155,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 if (nativeThreadId != null) {
                   yield* applyThreadName(nativeThreadId, turnInput.appThread.title);
                 }
-                yield* startNativeTurn(
-                  turnInput,
-                  !continuation ? yield* toCodexInput(turnInput) : [],
-                );
+                const codexInput = continuation ? [] : yield* toCodexInput(turnInput);
+                if (shared && !continuation && turnInput.message.createdBy === "user") {
+                  yield* enqueueNativeTurn(turnInput, codexInput);
+                } else {
+                  yield* startNativeTurn(turnInput, codexInput);
+                }
               }).pipe(
                 Effect.mapError(
                   (cause) =>
@@ -9006,7 +9208,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const unsentNotes = (turnInput.appContext ?? []).filter(
                 (entry) => sentContext?.[entry.key]?.value !== entry.text,
               );
-              yield* client.request("turn/steer", {
+              const steerParams = {
                 expectedTurnId: activeTurn.nativeTurnId,
                 input: [
                   ...unsentNotes.map((entry) => ({
@@ -9016,7 +9218,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ...codexInput,
                 ],
                 threadId,
-              });
+              };
+              if (shared) {
+                yield* client.raw.request("turn/steer", {
+                  ...steerParams,
+                  clientUserMessageId: `t3-code:${turnInput.message.messageId}`,
+                });
+              } else {
+                yield* client.request("turn/steer", steerParams);
+              }
               if (unsentNotes.length > 0) {
                 yield* Ref.update(additionalContextByThread, (current) => {
                   const next = new Map(current);
@@ -9070,6 +9280,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 yield* client.request("thread/unsubscribe", { threadId: nativeThreadId });
                 rootProviderThreads.delete(nativeThreadId);
                 appThreadByNativeThread.delete(nativeThreadId);
+                sharedHistoryEpochs.delete(nativeThreadId);
                 return;
               }
               // Archive also unloads, inline and without thread/closed; resumeNativeThread
@@ -9787,6 +9998,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       );
                       return turn.items.flatMap(
                         (item): ReadonlyArray<OrchestrationV2ConversationMessage> => {
+                          // Older T3 turns did not send a client message ID. Their prompts are
+                          // already stored under the app's IDs, not the IDs Codex gives them.
+                          if (
+                            item.type === "userMessage" &&
+                            item.clientId == null &&
+                            threadInput.knownNativeTurnIds?.has(turn.id)
+                          )
+                            return [];
                           const role =
                             item.type === "userMessage"
                               ? "user"

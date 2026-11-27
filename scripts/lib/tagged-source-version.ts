@@ -8,6 +8,16 @@ export const releasePackageFiles = [
   "packages/contracts/package.json",
 ] as const;
 
+const homeLabRelease = { baseVersion: "0.1.12", revision: 5 } as const;
+
+export function resolveHomeLabSourceVersion(repoRoot: string, manifestVersion: string): string {
+  const version = resolveTaggedSourceVersion(repoRoot, manifestVersion);
+  if (/^\d+\.\d+\.\d+-homelab\.[1-9]\d*$/u.test(version)) return version;
+  const [baseVersion = version] = version.split(/[-+]/u, 1);
+  const revision = baseVersion === homeLabRelease.baseVersion ? homeLabRelease.revision : 1;
+  return `${baseVersion}-homelab.${revision}`;
+}
+
 /**
  * A release is tagged on the commit it was built from, and the manifest bump lands on main
  * afterwards, so source at `vX.Y.Z` still carries the previous version. Server, web and desktop

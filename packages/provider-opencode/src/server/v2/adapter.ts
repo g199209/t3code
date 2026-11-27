@@ -285,6 +285,8 @@ interface ActiveTurn {
   readonly takenSentMessages: Map<string, string | null>;
   heldEnd: TurnTerminal | undefined;
   awaitingStart: boolean;
+  waitingSharedInput?: string;
+  missedEarlierSharedInput?: boolean;
   /** Scope child tool IDs because model-generated IDs can repeat parent IDs. */
   readonly scope: string;
   usedSubagents: boolean;
@@ -3524,6 +3526,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (event.type === "unreadable.execution.started") {
         const turn = threads.get(event.sessionID)?.active;
         if (turn !== undefined) {
+          if (turn.waitingSharedInput !== undefined) return;
           turn.awaitingStart = false;
           turn.heldEnd = undefined;
           return;
@@ -3533,6 +3536,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const state = threads.get(event.sessionID);
         const turn = state?.active;
         if (state === undefined || turn === undefined || turn.awaitingStart) return;
+        if (turn.waitingSharedInput !== undefined) {
+          sharedHistoryEpoch += 1;
+          return;
+        }
         return yield* endExecution(
           state,
           turn,
@@ -3573,6 +3580,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (connection.shared && state.active === undefined && executionEnd(event.type)) {
         sharedHistoryEpoch += 1;
       }
+      if (
+        state.active?.missedEarlierSharedInput &&
+        state.active.waitingSharedInput === undefined &&
+        executionEnd(event.type)
+      ) {
+        state.active.missedEarlierSharedInput = false;
+        sharedHistoryEpoch += 1;
+      }
       if (event.type === "rpc.opencode.goal.changed") {
         if (!supportsNativeGoals()) return;
         const goal = yield* decodeGoal(event.data["goal"]).pipe(Effect.result);
@@ -3605,11 +3620,19 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         return yield* onReport(state, event.data.inboxID, event.data.item.payload);
       }
       if (event.type === "session.inbox.cancelled" || event.type === "session.inbox.delivered") {
+        const turn = state.active;
+        if (turn?.waitingSharedInput === event.data.inboxID) {
+          delete turn.waitingSharedInput;
+          if (event.type === "session.inbox.cancelled") {
+            yield* finishTurn(state, { status: "interrupted" });
+            return;
+          }
+          turn.awaitingStart = false;
+        }
         const report = state.reports.get(event.data.inboxID);
         state.reports.delete(event.data.inboxID);
         const external = state.externalPrompts.get(event.data.inboxID);
         state.externalPrompts.delete(event.data.inboxID);
-        const turn = state.active;
         if (turn !== undefined && turn.steers.delete(event.data.inboxID)) {
           turn.settledInbox.add(event.data.inboxID);
           if (event.type === "session.inbox.cancelled") yield* endIfSettled(state, turn);
@@ -3635,11 +3658,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }
         return;
       }
-      // No T3 turn existed while a wake held these, so its user items came from another client.
+      // While sharing a session, the native app can send input during a T3 turn.
       if (
         event.type === "session.inbox.enqueued" &&
         event.data.item.type === "user" &&
-        (state.active === undefined || (held && state.subagent === undefined))
+        (state.active === undefined ||
+          ((held || connection.shared) && state.subagent === undefined))
       ) {
         const text = event.data.item.payload.text;
         if (state.subagent !== undefined) state.subagent.prompt ??= text;
@@ -3647,7 +3671,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         else if (!isOwnPrompt(event.data.inboxID)) {
           state.externalPrompts.set(event.data.inboxID, {
             text,
-            leads: !held && state.reports.size === 0,
+            leads: state.active === undefined && !held && state.reports.size === 0,
           });
         }
         return;
@@ -3664,6 +3688,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const turn = state.active;
       if (turn === undefined) {
         if (started && state.subagent === undefined) return yield* onWake(state);
+        return;
+      }
+      if (turn.waitingSharedInput !== undefined) {
+        turn.missedEarlierSharedInput = true;
+        if (executionEnd(event.type)) sharedHistoryEpoch += 1;
         return;
       }
       if (turn.awaitingStart) {
@@ -3718,6 +3747,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           // Without this turn's start in history, all retrieved turns are older.
           const found = start === null || read.at(-1)?.id === start;
           if (!found) return undefined;
+          if (turn.waitingSharedInput === start) {
+            delete turn.waitingSharedInput;
+            turn.awaitingStart = false;
+          }
           const recent = before !== undefined && before !== null ? read.slice(0, -1) : read;
           for (const message of recent) {
             if (message.type === "user" && turn.steers.delete(message.id)) {
@@ -3864,6 +3897,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (turn === undefined) continue;
         turn.missedEvents = true;
         const ended = yield* backfill(sessionId, state);
+        if (turn.waitingSharedInput !== undefined && ended === undefined) {
+          const inbox = yield* client.session.inbox.list({ sessionID: Session.ID.make(sessionId) });
+          if (inbox.some((entry) => entry.id === turn.waitingSharedInput)) continue;
+        }
         if (ended?.outcome === "missing") {
           delete active[Session.ID.make(sessionId)];
           busy.delete(sessionId);
@@ -4939,25 +4976,62 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const skills = yield* skillsMentioned(location, text);
       const files = yield* promptFiles(turnInput.message.attachments);
       const messageText = turnInput.resume ? "" : yield* promptText(turnInput);
-      if (!sending()) return;
-      return yield* client.session
-        .prompt({
+      const submitPrompt = () =>
+        client.session.prompt({
           sessionID,
           id,
           text: messageText,
+          ...(connection.shared ? { delivery: "queue" as const } : {}),
           ...(files.length === 0 ? {} : { files }),
           ...(skills.length === 0
             ? {}
             : { skills: skills.map((id) => ({ id: Skill.ID.make(id) })) }),
-        })
-        .pipe(Effect.asVoid);
+        });
+      if (!connection.shared) {
+        if (!sending()) return;
+        return yield* submitPrompt().pipe(Effect.asVoid);
+      }
+      if (state.active !== turn || turn.interrupted) return;
+      turn.waitingSharedInput = id;
+      const resolveInput = Effect.gen(function* () {
+        const inbox = yield* client.session.inbox.list({ sessionID });
+        if (inbox.some((entry) => entry.id === id)) return true;
+        const delivered = yield* OpenCode2Client.paginate(
+          { sessionID, order: "desc" as const, limit: 50 },
+          client.message.list,
+        ).pipe(
+          Stream.filter((message) => message.id === id),
+          Stream.runHead,
+        );
+        if (Option.isNone(delivered))
+          return state.active !== turn || turn.waitingSharedInput === undefined;
+        if (turn.waitingSharedInput === id) {
+          delete turn.waitingSharedInput;
+          turn.awaitingStart = false;
+          yield* reconcile();
+        }
+        return true;
+      }).pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT));
+      if (yield* resolveInput) return;
+      if (!sending()) return;
+      yield* submitPrompt().pipe(
+        Effect.asVoid,
+        Effect.catch((cause) =>
+          resolveInput.pipe(
+            Effect.orElseSucceed(
+              () => state.active !== turn || turn.waitingSharedInput === undefined,
+            ),
+            Effect.flatMap((accepted) => (accepted ? Effect.void : Effect.fail(cause))),
+          ),
+        ),
+      );
     });
 
     const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
       ...(connection.shared
         ? {
             observesSharedThreads: true,
-            sharedHistoryEpoch: Effect.sync(() => sharedHistoryEpoch),
+            sharedHistoryEpoch: () => Effect.sync(() => sharedHistoryEpoch),
           }
         : {}),
       instanceId,
@@ -5153,9 +5227,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 });
               }
               if (isContinuation(turnInput)) return yield* runWake(state, turnInput);
-              const afterUnsettled = state.unsettled;
+              const afterUnsettled = state.unsettled && !connection.shared;
               let stillStopping = false;
-              if (state.unsettled) {
+              if (afterUnsettled) {
                 const active = yield* client.session
                   .active()
                   .pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT));
@@ -5226,6 +5300,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               if (stagedReverts.has(sessionId)) yield* clearRevert(sessionId);
               if (!connection.shared) yield* prepareTurn(sessionId, state, turnInput);
               const turn = yield* begin;
+              if (
+                connection.shared &&
+                (turnInput.message.attachments.length > 0 ||
+                  commandOf(turnInput.message.text.trim()) === undefined)
+              )
+                turn.waitingSharedInput = promptIdFor(state, turnInput);
               turn.unsent = true;
               yield* lock.withPermit(takeRunningWake(state));
               return { state, sessionId, turn };
@@ -5390,6 +5470,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             return;
           }
           turn.interrupted = true;
+          if (turn.waitingSharedInput !== undefined) {
+            const inboxID = SessionMessage.ID.make(turn.waitingSharedInput);
+            yield* client.session.inbox.cancel({ sessionID: Session.ID.make(sessionId), inboxID });
+            if (state.active !== turn) return;
+            if (turn.waitingSharedInput === inboxID) {
+              return yield* lock.withPermit(finishTurn(state, { status: "interrupted" }));
+            }
+          }
           const reply = yield* client.session
             .interrupt({ sessionID: Session.ID.make(sessionId) })
             .pipe(

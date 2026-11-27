@@ -126,6 +126,7 @@ const operationOf = (
     }
     if (method === "DELETE" && rest === "/revert") return { type: "session.revert.clear", input };
     const inbox = /^\/inbox\/([^/]+)$/.exec(rest);
+    if (method === "GET" && rest === "/inbox") return { type: "session.inbox.list", input };
     if (method === "DELETE" && inbox !== null) {
       const inboxID = decodeURIComponent(inbox[1] ?? "");
       return { type: "session.inbox.cancel", input: { ...input, inboxID } };

@@ -4,11 +4,17 @@
 
 本 fork 将 T3 Tools, Inc. 和 upstream maintainers 视为不受信任的外部主体。运行时保持 T3 account login、T3 Connect、官方 telemetry、crash reports、反馈上传和官方更新渠道禁用。按服务和产物的控制方判断归属。通过 GitHub、Expo、Clerk 或其他第三方托管的 T3 官方服务和发布产物同样适用。
 
-本机、LAN、VPN 和 SSH 连接 fork 时直接使用地址，HTTP 和 HTTPS 均可用。网络访问权限由用户的网络配置和监听地址管理，常规客户端连接无需配对码。客户端与 Server 均不按来源或目标 IP 网段拒绝连接。保留用户配置的连接方式。底层 harness 及其网络请求属于用户信任的范围。保留面向 provider、Git remote、registry、主题服务和媒体源的 upstream 功能与设置，包括后台请求。Provider 的 catalog 可以读取本地、bundled 和 harness 提供的数据，T3 官方仓库的 manifest 通过人工审核的 upstream 同步更新。SSH 和 background service 所需的 CLI 来自预先安装的 fork runtime，或用户用 `T3CODE_RELEASE_BASE_URL` 明确配置的 fork release mirror。
+本机、LAN、VPN 和 SSH 连接 fork 时直接使用地址，HTTP 和 HTTPS 均可用。网络访问权限由用户的网络配置和监听地址管理，常规客户端连接无需配对码。客户端与 Server 均不按来源或目标 IP 网段拒绝连接。保留用户配置的连接方式。底层 harness 及其网络请求属于用户信任的范围。保留面向 provider、Git remote、registry、主题服务和媒体源的 upstream 功能与设置，包括后台请求。Provider 的 catalog 可以读取本地、bundled 和 harness 提供的数据，T3 官方仓库的 manifest 通过人工审核的 upstream 同步更新。SSH 和 background service 可以使用预先安装的 fork runtime，或用户用 `T3CODE_RELEASE_BASE_URL` 明确配置的 fork release mirror。Windows Desktop 可以通过现有 SSH 连接安装随应用打包的同版本 Linux runtime，远端校验 SHA-256 后按版本缓存。
 
 每次同步 upstream 或更新构建时，复核 runtime 默认值、build-time config、旧设置和凭据、安装及更新入口。确认它们无法重新启用这些 T3 官方集成。Web、Desktop 和 Mobile 隐藏对应 Settings、菜单和操作入口，包括旧环境仍宣告这些 capability 的情况。验证本地连接和 provider、Git 的常规流程。
 
 Codex 和 OpenCode 2.x 的普通 New Session 直接创建于原生 harness 使用的共享 runtime。T3 自动发现现有 runtime，缺失时通过原生 CLI 启动同一种共享 runtime。所有 T3 session 在原生 harness 里可见，原生创建的 session 可按需导入。禁止为 T3 session 启动独占 engine 或切换到独占 fallback。
+
+## HomeLab 版本号
+
+同一次发布的 Windows Desktop、Android 和随包分发的 Server/CLI 统一使用 `<upstream MAJOR.MINOR.PATCH>-homelab.<revision>`，例如 `0.1.12-homelab.5`。沿用同一 upstream base 时递增 revision。upstream base 任一段更新时，revision 从 `1` 重新开始，例如 `0.1.12-homelab.5` → `0.1.13-homelab.1`。
+
+`scripts/lib/tagged-source-version.ts` 的 `homeLabRelease` 记录当前 base 和 revision，同步到新 base 时默认解析为 `homelab.1`。如需显式指定构建版本，Desktop、Web/Server 和 Android 使用同一个 `APP_VERSION`，CLI archive 的 `--version` 也传同一个值。Android 用 `versionName` 展示这串版本号，`versionCode` 仍按 Android 的整数构建编号管理。
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 

@@ -760,10 +760,14 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     const multipleModelSelections = sendCtx.multipleModelSelections;
-    const approvalFeedbackTarget = pendingApprovalsRef.current.find(
-      (approval) =>
-        approval.supportsFeedback && approval.requestId === sendCtx.shownPendingApprovalIds[0],
-    );
+    const approvalFeedbackTarget =
+      dispatchMode === "queue"
+        ? undefined
+        : pendingApprovalsRef.current.find(
+            (approval) =>
+              approval.supportsFeedback &&
+              approval.requestId === sendCtx.shownPendingApprovalIds[0],
+          );
     const multipleModelBlock =
       multipleModelSelections === null
         ? null
@@ -1238,7 +1242,7 @@ export function useComposerSend(input: ComposerSendInput) {
     // drafts leave them alone. After navigating away during an upload, the shown approvals
     // are another thread's, so this send leaves them alone too.
     const approvalsToDecline =
-      currentRouteThreadKeyRef.current === routeThreadKey
+      dispatchMode !== "queue" && currentRouteThreadKeyRef.current === routeThreadKey
         ? pendingApprovalsRef.current.filter((approval) =>
             sendCtx?.shownPendingApprovalIds.includes(approval.requestId),
           )

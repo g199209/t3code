@@ -2897,6 +2897,104 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
   ),
 );
 
+it.effect("reconnects an existing native session whose binding predates shared sessions", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const sink = yield* EventSink.EventSinkV2;
+    const nativeId = "legacy-native-session";
+    const threadId = yield* seedAcpThread("legacy-binding", {
+      imported: false,
+      ran: true,
+      nativeId,
+    });
+    const before = yield* projections.getThreadRecords(threadId, ["providerThreads"]);
+    assert.isUndefined(before.providerThreads[0]?.nativeMetadata?.sharedRuntime);
+    const reattached = yield* Deferred.make<void>();
+    const instance = {
+      instanceId: acpInstanceId,
+      driverKind: acpDriver,
+      enabled: true,
+      sharedNativeSessions: { listSessions: () => Effect.die("Already bound") },
+    } as unknown as ProviderInstance;
+    type Runtime = Effect.Success<
+      ReturnType<ProviderSessionManager.ProviderSessionManagerV2["Service"]["open"]>
+    >;
+    const runtime = {
+      resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+      readThreadSnapshot: ({ providerThread }) =>
+        Effect.succeed({ providerThread, messages: [], runtimeRequests: [] }),
+    } satisfies Pick<Runtime, "resumeThread" | "readThreadSnapshot">;
+    const observed: Array<ThreadId> = [];
+    const dependencies = Layer.mergeAll(
+      NodeCrypto.layer,
+      IdAllocator.layer,
+      Layer.succeed(SqlClient.SqlClient, sql),
+      Layer.succeed(EventSink.EventSinkV2, {
+        ...sink,
+        writeIfProviderThreadUnchanged: (input) =>
+          sink
+            .writeIfProviderThreadUnchanged(input)
+            .pipe(Effect.tap(() => Deferred.succeed(reattached, undefined))),
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator)({}),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+      Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        getInstance: () => Effect.succeed(instance),
+        listInstances: Effect.succeed([instance]),
+      }),
+      Layer.mock(ProjectService.ProjectService)({
+        getById: () =>
+          Effect.succeedSome({
+            id: acpProjectId,
+            title: "ACP",
+            workspaceRoot: "/workspace/acp",
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: "2026-10-23T00:00:00.000Z",
+            updatedAt: "2026-10-23T00:00:00.000Z",
+            deletedAt: null,
+          }),
+      }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadRecords: (id, fields, options) =>
+          projections
+            .getThreadRecords(id, fields, options)
+            .pipe(
+              Effect.mapError(
+                (cause) => new Orchestrator.OrchestratorProjectionError({ threadId: id, cause }),
+              ),
+            ),
+      }),
+      Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({ awaitCommandReady: Effect.void }),
+      Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+        get: () => Effect.succeedNone,
+        open: (input) =>
+          Effect.sync(() => {
+            assert.strictEqual(input.initialNativeThreadId, nativeId);
+            return runtime as unknown as Runtime;
+          }),
+      }),
+      Layer.mock(AgentSessionImporter.AgentSessionImporter)({
+        syncSharedHistory: (input) =>
+          Effect.sync(() => {
+            observed.push(input.threadId);
+          }),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* AcpRegistrySessions.AcpRegistrySessions;
+      yield* Effect.raceFirst(service.watchSharedSessions, Deferred.await(reattached));
+    }).pipe(Effect.provide(AcpRegistrySessions.layer.pipe(Layer.provide(dependencies))));
+
+    assert.deepEqual(observed, [threadId]);
+    const after = yield* projections.getThreadRecords(threadId, ["providerThreads"]);
+    assert.isTrue(after.providerThreads[0]?.nativeMetadata?.sharedRuntime);
+    assert.strictEqual(after.providerThreads[0]?.nativeThreadRef?.nativeId, nativeId);
+  }).pipe(Effect.provide(EventSink.layer.pipe(Layer.provideMerge(acpStores)))),
+);
+
 const workflowTags = [
   WS_METHODS.workflowsGet,
   WS_METHODS.workflowsAnswer,

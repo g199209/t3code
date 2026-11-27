@@ -12,6 +12,7 @@ import {
   ThreadId,
   type ApplicationStoredEvent,
   type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
 } from "@t3tools/contracts";
@@ -280,6 +281,7 @@ const makeImporter = Effect.fn(function* (
   return {
     run: importer.importRecentAgentThreads({ projectId }),
     importNativeHistory: importer.importNativeHistory,
+    syncSharedHistory: importer.syncSharedHistory,
     published,
   };
 });
@@ -929,6 +931,69 @@ it.effect("skips the native history when a run starts while it loads", () =>
     expect(result.runs).toHaveLength(1);
     expect(result.thread.historyOrigin).toBeUndefined();
     expect(result.items).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("adds missing shared messages to the timeline of an existing thread once", () =>
+  Effect.gen(function* () {
+    const threadId = yield* seedOwner(candidate(CODEX_MODEL_SELECTION, "shared-history-backfill"));
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { thread } = yield* projections.getThreadRecords(threadId, []);
+    const sink = yield* EventSink.EventSinkV2;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:run`),
+          type: "run.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: RunId.make(`${threadId}:run`),
+            threadId,
+            ordinal: 1,
+            providerInstanceId: thread.providerInstanceId,
+            modelSelection: thread.modelSelection,
+            providerThreadId: thread.activeProviderThreadId,
+            userMessageId: MessageId.make(`${threadId}:prompt`),
+            rootNodeId: null,
+            activeAttemptId: null,
+            status: "completed",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        },
+      ],
+    });
+    const messages: ReadonlyArray<OrchestrationV2ConversationMessage> = (
+      ["user", "assistant"] as const
+    ).map((role) => ({
+      id: MessageId.make(`native:${role}`),
+      threadId,
+      runId: null,
+      nodeId: null,
+      role,
+      text: `New ${role} text`,
+      createdBy: role === "user" ? "user" : "agent",
+      creationSource: "provider",
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    const importer = yield* makeImporter([]);
+    yield* importer.syncSharedHistory({ threadId, messages });
+    yield* importer.syncSharedHistory({ threadId, messages });
+    const page = yield* projections.getTimelinePage(threadId, { view: "messages", limit: 10 });
+    expect(page.items.map(({ item }) => ("text" in item ? item.text : null))).toEqual([
+      "New user text",
+      "New assistant text",
+    ]);
+    const records = yield* projections.getThreadRecords(threadId, ["runs"]);
+    expect(records.runs).toHaveLength(1);
+    expect(records.thread.activeProviderThreadId).toBe(thread.activeProviderThreadId);
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 

@@ -8365,6 +8365,69 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect("queues a T3 prompt in the shared OpenCode inbox and binds it on delivery", () =>
+    Effect.gen(function* () {
+      const id = `msg_t3_shared_${SESSION}:message:opencode2-adapter`;
+      const runtime = yield* openCode2ReplayRuntime(
+        [
+          ...opening,
+          out("session.get", { sessionID: SESSION }),
+          replyData("session.get", sessionInfo()),
+          out("session.active"),
+          replyData("session.active", {}),
+          out("session.inbox.list", { sessionID: SESSION }),
+          replyData("session.inbox.list", []),
+          out("message.list", { sessionID: SESSION, order: "desc", limit: "50" }),
+          reply("message.list", { data: [], cursor: {} }),
+          out("session.prompt", { sessionID: SESSION, id, text: "<any>", delivery: "queue" }),
+          replyData("session.prompt", {
+            id,
+            sessionID: SESSION,
+            time: { created: 1790656601410 },
+            type: "user",
+            payload: { text: "hi" },
+            delivery: "queue",
+          }),
+          event("session.text.ended", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_other_reply",
+            ordinal: 0,
+            text: "Earlier turn",
+          }),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+          event("session.execution.started", { sessionID: SESSION }),
+          event("session.inbox.delivered", { sessionID: SESSION, inboxID: id }),
+          event("session.text.ended", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_t3_reply",
+            ordinal: 0,
+            text: "T3 reply",
+          }),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ],
+        { external: true, shared: true },
+      );
+      const thread = yield* runtime.resumeThread({
+        providerThread: providerThread(yield* DateTime.now),
+      });
+      const seen: Array<string> = [];
+      const terminal = yield* runtime.events.pipe(
+        Stream.tap((event) =>
+          Effect.sync(() => {
+            if (event.type === "message.updated") seen.push(event.message.text);
+          }),
+        ),
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      assert.isTrue(Option.isSome(yield* Fiber.join(terminal)));
+      assert.include(seen, "T3 reply");
+      assert.notInclude(seen, "Earlier turn");
+    }),
+  );
+
   it.effect("shows a second prompt another client sent while its continuation was pending", () =>
     Effect.gen(function* () {
       const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];

@@ -5,7 +5,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 
-import { releasePackageFiles, resolveTaggedSourceVersion } from "./tagged-source-version.ts";
+import {
+  releasePackageFiles,
+  resolveHomeLabSourceVersion,
+  resolveTaggedSourceVersion,
+} from "./tagged-source-version.ts";
 
 function makeRoot() {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "tagged-source-version-"));
@@ -56,4 +60,17 @@ it("reports the single stable tag on HEAD unless a release manifest was edited",
 it("keeps the manifest version in a source archive without Git metadata", () => {
   using repo = makeRoot();
   expect(resolveTaggedSourceVersion(repo.root, "0.1.5")).toBe("0.1.5");
+});
+
+it("starts a new upstream base at HomeLab revision 1", () => {
+  using repo = makeRoot();
+  repo.git("init", "--quiet");
+  repo.git("commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "upstream release");
+  repo.git("tag", "v91.92.93");
+  expect(resolveHomeLabSourceVersion(repo.root, "91.92.92")).toBe("91.92.93-homelab.1");
+});
+
+it("preserves a HomeLab version an explicit release build wrote to its manifest", () => {
+  using repo = makeRoot();
+  expect(resolveHomeLabSourceVersion(repo.root, "91.92.93-homelab.17")).toBe("91.92.93-homelab.17");
 });

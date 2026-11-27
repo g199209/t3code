@@ -113,10 +113,14 @@ const layerDesktopSshEnvironment = Layer.unwrap(
   Effect.gen(function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const env = yield* HostProcess.Environment;
+    const bundledRuntime =
+      environment.platform === "win32"
+        ? yield* DesktopBackendConfiguration.readBundledWslRuntimeArchive(environment)
+        : null;
     return DesktopSshEnvironment.layer({
       // Per connect: the login shell's environment is installed after this layer is built.
       resolveCliRunner: Effect.sync(() =>
-        DesktopSshEnvironment.resolveDesktopSshCliRunner(environment, env),
+        DesktopSshEnvironment.resolveDesktopSshCliRunner(environment, env, bundledRuntime),
       ),
       resolveLauncherId: yield* Effect.cached(
         DesktopSshEnvironment.readOrCreateLauncherId(

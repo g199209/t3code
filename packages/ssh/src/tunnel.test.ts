@@ -390,6 +390,82 @@ describe("ssh tunnel scripts", () => {
     },
   );
 
+  it("installs a bundled runtime over stdin, retains the previous release and reuses the cache", async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ssh-bundled-"));
+    try {
+      const versions = NodePath.join(root, "home", ".t3", "runtime", "versions");
+      const previous = NodePath.join(versions, "1.0.0");
+      const app = NodePath.join(root, "archive", "t3");
+      const bin = NodePath.join(root, "bin");
+      NodeFS.mkdirSync(previous, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(previous, "keep"), "old release");
+      NodeFS.mkdirSync(NodePath.join(app, "client"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(app, "client", "index.html"), "bundled sidecar");
+      NodeFS.writeFileSync(
+        NodePath.join(app, "t3"),
+        `#!/bin/sh\nprintf '%s\\n' 't3 v${ARCHIVE.archiveVersion}'\n`,
+        { mode: 0o755 },
+      );
+      NodeFS.mkdirSync(bin);
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "uname"),
+        '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n',
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "curl"),
+        "#!/bin/sh\necho 'unexpected download' >&2\nexit 1\n",
+        { mode: 0o755 },
+      );
+      const archive = NodeChildProcess.execFileSync("tar", ["-czf", "-", "t3"], {
+        cwd: NodePath.dirname(app),
+      });
+      const path = NodePath.join(root, "runner.sh");
+      NodeFS.writeFileSync(
+        path,
+        SshTunnel.buildRemoteT3RunnerScript({
+          ...ARCHIVE,
+          allowArchiveDownload: false,
+          bundledArchive: {
+            path: "unused",
+            platform: "linux-x64",
+            sha256: Buffer.from(
+              await crypto.subtle.digest("SHA-256", new Uint8Array(archive)),
+            ).toString("hex"),
+          },
+        }),
+      );
+      const run = (arg: string, input?: Buffer) =>
+        NodeChildProcess.spawnSync("sh", [path, arg], {
+          encoding: "utf8",
+          input,
+          env: { HOME: NodePath.join(root, "home"), PATH: `${bin}:${process.env.PATH ?? ""}` },
+          timeout: 10_000,
+        });
+      const needsUpload = run("--version");
+      assert.equal(needsUpload.status, 75);
+      assert.equal(needsUpload.stderr.trim(), "T3_SSH_BUNDLED_RUNTIME_REQUIRED");
+      const partial = run("--install-bundled-ssh-runtime", archive.subarray(0, archive.length / 2));
+      assert.notEqual(partial.status, 0);
+      assert.include(partial.stderr, "Checksum mismatch");
+      assert.deepEqual(NodeFS.readdirSync(versions), ["1.0.0"]);
+      assert.equal(run("--install-bundled-ssh-runtime", archive).status, 0);
+      const cached = run("--version");
+      assert.equal(cached.status, 0);
+      assert.equal(cached.stdout.trim(), `t3 v${ARCHIVE.archiveVersion}`);
+      assert.equal(
+        NodeFS.readFileSync(
+          NodePath.join(versions, ARCHIVE.archiveVersion, "client", "index.html"),
+          "utf8",
+        ),
+        "bundled sidecar",
+      );
+      assert.equal(NodeFS.readFileSync(NodePath.join(previous, "keep"), "utf8"), "old release");
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // sha256sum and shasum escape a newline in a file name they print, so the home path has one.
   const checksumTools =
     NodeChildProcess.spawnSync("sh", ["-c", 'command -v "$1"', "sh", "shasum"]).status === 0
@@ -493,6 +569,56 @@ describe("ssh tunnel scripts", () => {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it.effect("uploads the archive on the explicit remote request, then retries launch", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const archivePath = yield* fileSystem.makeTempFileScoped();
+      const archiveBytes = new Uint8Array([0, 0xff, 0x7f, 0x80, 0x0a]);
+      yield* fileSystem.writeFile(archivePath, archiveBytes);
+      const steps: string[] = [];
+      const expected = "T3_SSH_BUNDLED_RUNTIME_REQUIRED\n";
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.gen(function* () {
+          assert.strictEqual(command._tag, "StandardCommand");
+          if (command._tag !== "StandardCommand") return makeSuccessfulProcess("");
+          const input = command.options.stdin;
+          if (command.args.includes("--install-bundled-ssh-runtime")) {
+            if (
+              typeof input !== "object" ||
+              !("stream" in input) ||
+              typeof input.stream !== "object"
+            )
+              throw new Error("The upload must pipe the archive as stdin.");
+            const chunks = yield* Stream.runCollect(input.stream);
+            assert.deepEqual(Buffer.concat(chunks), Buffer.from(archiveBytes));
+            steps.push("upload");
+            return makeSuccessfulProcess("");
+          }
+          steps.push("launch");
+          if (steps.length === 1) {
+            return {
+              ...makeSuccessfulProcess(""),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(75)),
+              stderr: Stream.make(new TextEncoder().encode(expected)),
+            };
+          }
+          return makeSuccessfulProcess('{"remotePort":3773,"serverKind":"managed"}\n');
+        }),
+      );
+      const result = yield* SshTunnel.launchOrReuseRemoteServer(
+        { alias: "devbox", hostname: "devbox.example.com", username: null, port: null },
+        {},
+        {
+          ...ARCHIVE,
+          allowArchiveDownload: false,
+          bundledArchive: { path: archivePath, platform: "linux-x64", sha256: "a".repeat(64) },
+        },
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+      assert.deepEqual(steps, ["launch", "upload", "launch"]);
+      assert.deepEqual(result, { remotePort: 3773, remoteServerKind: "managed" });
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 
   it.effect("accepts launch JSON after remote shell startup noise", () => {
     const target = {

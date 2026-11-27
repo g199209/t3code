@@ -661,6 +661,8 @@ export interface ProviderAdapterV2ThreadSnapshot {
 
 export interface ProviderAdapterV2ReadThreadSnapshotInput {
   readonly providerThread: OrchestrationV2ProviderThread;
+  /** Native turns whose legacy user input is already represented in the app transcript. */
+  readonly knownNativeTurnIds?: ReadonlySet<string>;
 }
 
 export type ProviderAdapterV2RollbackTarget =
@@ -768,7 +770,7 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly providerSessionId: ProviderSessionId;
   readonly providerSession: OrchestrationV2ProviderSession;
   readonly observesSharedThreads?: boolean;
-  readonly sharedHistoryEpoch?: Effect.Effect<number>;
+  readonly sharedHistoryEpoch?: (nativeThreadId: string) => Effect.Effect<number>;
   /** False keeps conversations alive when the provider cannot restore them after a restart. */
   readonly canResumeAfterRestart?: boolean;
   readonly events: Stream.Stream<ProviderAdapterV2Event, ProviderAdapterV2Error>;

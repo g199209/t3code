@@ -27,6 +27,7 @@ import { AsyncResult } from "effect/reactivity";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import {
   ConnectionTransientError,
+  PrimaryConnectionTarget,
   RelayConnectionTarget,
   type PreparedConnection,
   type PreparedHttpAuthorization,
@@ -628,6 +629,50 @@ describe("authenticated environment HTTP requests", () => {
           authorization === null ? "include" : undefined,
         );
       }),
+  );
+
+  it.effect("reads permissions from an anonymous primary host without browser credentials", () =>
+    Effect.gen(function* () {
+      const session = {
+        ...SESSION,
+        auth: {
+          ...AUTH,
+          policy: "unsafe-no-auth",
+          bootstrapMethods: [],
+          sessionMethods: ["anonymous"],
+        },
+        sessionMethod: "anonymous",
+      } satisfies AuthSessionState;
+      const harness = makeHarness(() => Response.json(session));
+      const target = new PrimaryConnectionTarget({
+        environmentId: PREPARED.environmentId,
+        label: PREPARED.label,
+        httpBaseUrl: "http://172.26.0.2:3774",
+        wsBaseUrl: "ws://172.26.0.2:3774/ws",
+      });
+      const result = yield* fetchEnvironmentSessionState({
+        prepared: {
+          ...PREPARED,
+          httpBaseUrl: target.httpBaseUrl,
+          socketUrl: target.wsBaseUrl,
+          httpAuthorization: null,
+          target,
+          descriptor: {
+            environmentId: target.environmentId,
+            label: target.label,
+            platform: { os: "linux", arch: "x64" },
+            serverVersion: "0.1.12-homelab.1",
+            capabilities: { repositoryIdentity: true, unauthenticatedAccess: true },
+          },
+        },
+        signer: Option.none(),
+      }).pipe(Effect.provide(harness.httpLayer));
+
+      expect(result).toEqual(session);
+      expect(harness.calls).toHaveLength(1);
+      expect(harness.calls[0]!.init.credentials).toBe("omit");
+      expect(new Headers(harness.calls[0]!.init.headers).has("authorization")).toBe(false);
+    }),
   );
 
   it.effect("reports renewal failure without sending the expired prepared token", () =>

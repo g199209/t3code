@@ -90,7 +90,10 @@ const make = Effect.gen(function* () {
   const ids = yield* IdAllocator.IdAllocatorV2;
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const events = yield* EventSink.EventSinkV2;
-  const bound = new Map<ThreadId, { readonly runtime: object; readonly epoch: number }>();
+  const bound = new Map<
+    ThreadId,
+    { readonly providerThreadId: string; readonly runtime: object; readonly epoch: number }
+  >();
   const observeLock = yield* KeyedLock.make<ThreadId>();
 
   const observeShared = Effect.fn("AcpRegistrySessions.observeShared")(
@@ -102,9 +105,13 @@ const make = Effect.gen(function* () {
       if (thread.deletedAt !== null || thread.modelSelection.instanceId !== instanceId) return;
       const providerThread = records.providerThreads.find(
         (candidate) =>
+          candidate.id === thread.activeProviderThreadId &&
           candidate.appThreadId === threadId &&
           candidate.providerInstanceId === instanceId &&
-          candidate.nativeThreadRef?.nativeId === nativeId,
+          candidate.nativeThreadRef?.nativeId === nativeId &&
+          candidate.nativeThreadRef.strength === "strong" &&
+          candidate.status !== "closed" &&
+          candidate.status !== "archived",
       );
       if (providerThread === undefined) return;
       const project = yield* projectService.getById(thread.projectId);
@@ -119,12 +126,34 @@ const make = Effect.gen(function* () {
         ids.derive.providerSession({ providerInstanceId: instanceId });
       const existing = yield* sessions.get(providerSessionId);
       const previous = bound.get(threadId);
-      if (Option.isSome(existing) && previous?.runtime === existing.value) {
-        const epoch = yield* existing.value.sharedHistoryEpoch ?? Effect.succeed(0);
+      const readKnownNativeTurnIds = threadManagement
+        .getThreadRecords(threadId, ["providerTurns"])
+        .pipe(
+          Effect.map(
+            ({ providerTurns }) =>
+              new Set(
+                providerTurns.flatMap((turn) =>
+                  turn.providerThreadId === providerThread.id &&
+                  turn.nativeTurnRef?.nativeId != null
+                    ? [turn.nativeTurnRef.nativeId]
+                    : [],
+                ),
+              ),
+          ),
+        );
+      if (
+        Option.isSome(existing) &&
+        previous?.runtime === existing.value &&
+        previous.providerThreadId === providerThread.id
+      ) {
+        const epoch = yield* existing.value.sharedHistoryEpoch?.(nativeId) ?? Effect.succeed(0);
         if (epoch !== previous.epoch) {
-          const snapshot = yield* existing.value.readThreadSnapshot({ providerThread });
+          const snapshot = yield* existing.value.readThreadSnapshot({
+            providerThread,
+            knownNativeTurnIds: yield* readKnownNativeTurnIds,
+          });
           yield* agentSessionImporter.syncSharedHistory({ threadId, messages: snapshot.messages });
-          bound.set(threadId, { runtime: existing.value, epoch });
+          bound.set(threadId, { ...previous, epoch });
         }
         return;
       }
@@ -136,8 +165,11 @@ const make = Effect.gen(function* () {
         initialNativeThreadId: nativeId,
       });
       const loaded = yield* runtime.resumeThread({ threadId, providerThread, runtimePolicy });
-      const epoch = yield* runtime.sharedHistoryEpoch ?? Effect.succeed(0);
-      const snapshot = yield* runtime.readThreadSnapshot({ providerThread: loaded });
+      const epoch = yield* runtime.sharedHistoryEpoch?.(nativeId) ?? Effect.succeed(0);
+      const snapshot = yield* runtime.readThreadSnapshot({
+        providerThread: loaded,
+        knownNativeTurnIds: yield* readKnownNativeTurnIds,
+      });
       yield* agentSessionImporter.syncSharedHistory({ threadId, messages: snapshot.messages });
       yield* events.writeIfProviderThreadUnchanged({
         expected: providerThread,
@@ -156,7 +188,7 @@ const make = Effect.gen(function* () {
           },
         ],
       });
-      bound.set(threadId, { runtime, epoch });
+      bound.set(threadId, { providerThreadId: providerThread.id, runtime, epoch });
     },
     (effect, threadId) => observeLock.withLock(threadId, effect),
   );
@@ -165,7 +197,10 @@ const make = Effect.gen(function* () {
     Effect.andThen(
       Effect.gen(function* () {
         const instances = yield* providerInstances.listInstances;
-        if (!instances.some((instance) => instance.enabled && instance.sharedNativeSessions)) {
+        const sharedInstanceIds = instances.flatMap((instance) =>
+          instance.enabled && instance.sharedNativeSessions ? [instance.instanceId] : [],
+        );
+        if (sharedInstanceIds.length === 0) {
           bound.clear();
           return;
         }
@@ -177,10 +212,14 @@ const make = Effect.gen(function* () {
         SELECT provider.thread_id, provider.provider_instance_id,
           json_extract(provider.payload_json, '$.nativeThreadRef.nativeId') AS native_id
         FROM orchestration_v2_projection_provider_threads AS provider
-        JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = provider.thread_id
+        JOIN orchestration_v2_projection_threads AS thread
+          ON thread.thread_id = provider.thread_id
+          AND thread.active_provider_thread_id = provider.provider_thread_id
         WHERE thread.deleted_at IS NULL
           AND thread.provider_instance_id = provider.provider_instance_id
-          AND json_extract(provider.payload_json, '$.nativeMetadata.sharedRuntime') = 1
+          AND provider.provider_instance_id IN ${sql.in(sharedInstanceIds)}
+          AND provider.status NOT IN ('closed', 'archived')
+          AND json_extract(provider.payload_json, '$.nativeThreadRef.strength') = 'strong'
           AND json_extract(provider.payload_json, '$.nativeThreadRef.nativeId') IS NOT NULL
       `;
         const present = new Set(rows.map((row) => ThreadId.make(row.thread_id)));

@@ -960,6 +960,8 @@ it.effect("attaches an external Codex turn to its T3 run without sending a new n
     const scenario = "shared-native-turn";
     const nativeThreadId = "codex-native-thread";
     const nativeTurnId = "codex-native-turn";
+    const queuedTurnId = "codex-queued-turn";
+    const queuedMessageId = MessageId.make("shared-queue-message");
     const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
     const emit = (frame: unknown) =>
       Queue.offer(input, new TextEncoder().encode(JSON.stringify(frame) + "\n"));
@@ -969,6 +971,20 @@ it.effect("attaches an external Codex turn to its T3 run without sending a new n
     const preamble = withConfigReadBeforeTurnStart(
       codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "native" }),
     );
+    const history = [
+      { id: "legacy-turn", text: "Already shown in T3" },
+      { id: nativeTurnId, text: "From Codex App" },
+    ].map(({ id, text }) => ({
+      ...makeCodexReplayTurn({ id, status: "completed" }),
+      itemsView: "full",
+      items: [
+        {
+          id: `${id}:user`,
+          type: "userMessage",
+          content: [{ type: "text", text, text_elements: [] }],
+        },
+      ],
+    }));
     const client = yield* CodexClient.make({
       stdin: Stream.fromQueue(input),
       stdout: () =>
@@ -979,17 +995,71 @@ it.effect("attaches an external Codex turn to its T3 run without sending a new n
             ) as {
               readonly method: string;
               readonly id?: number;
+              readonly params?: unknown;
             };
             requests.push(frame.method);
+            if (frame.method === "thread/queue/list") {
+              yield* emit({ id: frame.id, result: { data: [], nextCursor: null } });
+              return;
+            }
+            if (frame.method === "thread/queue/add") {
+              const turn = makeCodexReplayTurn({ id: queuedTurnId, status: "inProgress" });
+              assert.deepEqual(frame.params, {
+                threadId: nativeThreadId,
+                clientUserMessageId: `t3-code:${queuedMessageId}`,
+                input: [{ type: "text", text: "From T3" }],
+              });
+              yield* emit({ method: "turn/started", params: { threadId: nativeThreadId, turn } });
+              yield* emit({
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: queuedTurnId,
+                  startedAtMs: 1782622440000,
+                  item: {
+                    id: "t3-native-input",
+                    type: "userMessage",
+                    clientId: `t3-code:${queuedMessageId}`,
+                    content: [{ type: "text", text: "From T3", text_elements: [] }],
+                  },
+                },
+              });
+              yield* emit({
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: queuedTurnId, status: "completed" }),
+                },
+              });
+              // The native turn already executed even though its enqueue request returned an error.
+              yield* emit({
+                id: frame.id,
+                error: { code: -32000, message: "Reply lost after acceptance" },
+              });
+              return;
+            }
             const response = preamble.find(
               (entry) =>
                 entry.type === "emit_inbound" &&
-                entry.label === frame.method &&
+                entry.label === (frame.method === "thread/read" ? "thread/start" : frame.method) &&
                 Predicate.isObject(entry.frame) &&
                 "id" in entry.frame,
             );
             if (response?.type === "emit_inbound" && Predicate.isObject(response.frame)) {
-              yield* emit({ ...response.frame, id: frame.id });
+              const result = "result" in response.frame ? response.frame.result : undefined;
+              if (
+                frame.method === "thread/read" &&
+                Predicate.isObject(result) &&
+                "thread" in result &&
+                Predicate.isObject(result.thread)
+              ) {
+                yield* emit({
+                  id: frame.id,
+                  result: { thread: { ...result.thread, historyMode: "legacy", turns: history } },
+                });
+              } else {
+                yield* emit({ ...response.frame, id: frame.id });
+              }
             }
           }),
         ),
@@ -1068,6 +1138,39 @@ it.effect("attaches an external Codex turn to its T3 run without sending a new n
       Stream.runHead,
     );
     assert.isTrue(Option.isSome(terminal));
+    assert.notInclude(requests, "turn/start");
+    const snapshot = yield* runtime.readThreadSnapshot({
+      providerThread,
+      knownNativeTurnIds: new Set(["legacy-turn"]),
+    });
+    assert.deepEqual(
+      snapshot.messages.map((message) => message.text),
+      ["From Codex App"],
+    );
+    const queued = makeCodexTestTurnInput({
+      threadId,
+      providerThread,
+      now: yield* DateTime.now,
+      attemptId: RunAttemptId.make("shared-queue-attempt"),
+      text: "From T3",
+    });
+    yield* runtime.startTurn({
+      ...queued,
+      runOrdinal: 2,
+      message: { ...queued.message, messageId: queuedMessageId },
+    });
+    assert.isTrue(
+      Option.isSome(
+        yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal" && event.runOrdinal === 2),
+          Stream.runHead,
+        ),
+      ),
+    );
+    assert.lengthOf(
+      requests.filter((method) => method === "thread/queue/add"),
+      1,
+    );
     assert.notInclude(requests, "turn/start");
   }).pipe(
     Effect.provide(

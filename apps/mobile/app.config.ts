@@ -1,7 +1,10 @@
 import type { ExpoConfig } from "expo/config";
+import * as NodeURL from "node:url";
 
 import { BRAND_ASSET_PATHS } from "../../scripts/lib/brand-assets.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
+import { resolveHomeLabSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
+import serverPackageJson from "../server/package.json" with { type: "json" };
 
 type AppVariant = "development" | "preview" | "production";
 
@@ -80,7 +83,7 @@ const VARIANT_CONFIG = {
     assets: DEVELOPMENT_ASSETS,
   },
   preview: {
-    appName: "T3 Code Preview",
+    appName: "T3 Code",
     scheme: "t3code-preview",
     iosBundleIdentifier: "com.t3tools.t3code.preview",
     androidPackage: "com.t3tools.t3code.preview",
@@ -279,6 +282,12 @@ const config: ExpoConfig = {
   android: {
     icon: variant.assets.appIcon,
     package: variant.androidPackage,
+    version:
+      repoEnv.APP_VERSION?.trim() ||
+      resolveHomeLabSourceVersion(
+        NodeURL.fileURLToPath(new URL("../../", import.meta.url)),
+        serverPackageJson.version,
+      ),
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),

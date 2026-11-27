@@ -320,6 +320,36 @@ const parseWslRuntimeArchiveHash = (value: string): string | null => {
   return SHA256_HEX_PATTERN.test(trimmed) ? trimmed.toLowerCase() : null;
 };
 
+export const readBundledWslRuntimeArchive = Effect.fn("desktop.readBundledWslRuntimeArchive")(
+  function* (environment: DesktopEnvironment.DesktopEnvironment["Service"]) {
+    if (!environment.isPackaged) return null;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const windowsPath = environment.path.join(environment.resourcesPath, WSL_RUNTIME_ARCHIVE_NAME);
+    if (!(yield* fileSystem.exists(windowsPath).pipe(Effect.orElseSucceed(() => false))))
+      return null;
+    const hashPath = environment.path.join(
+      environment.resourcesPath,
+      WSL_RUNTIME_ARCHIVE_HASH_NAME,
+    );
+    const sha256 = yield* fileSystem.readFileString(hashPath).pipe(
+      Effect.map(parseWslRuntimeArchiveHash),
+      Effect.orElseSucceed(() => null),
+    );
+    if (sha256 === null) {
+      yield* Effect.logWarning(
+        "Ignoring a bundled Linux runtime with a missing or invalid SHA-256.",
+        { hashPath },
+      );
+      return null;
+    }
+    return {
+      windowsPath,
+      runtimeId: `sha256-${sha256}`,
+      sha256,
+    } satisfies DesktopWslEnvironment.WslRuntimeArchive;
+  },
+);
+
 type FailedNodePtyResult = Extract<
   DesktopWslEnvironment.EnsureWslNodePtyResult,
   { readonly ok: false }
@@ -613,7 +643,6 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
 > {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
-  const fileSystem = yield* FileSystem.FileSystem;
   const env = yield* HostProcess.Environment;
 
   // wslhost loopback forwarding is unreliable on some Windows hosts; advertise the WSL IP instead.
@@ -634,38 +663,9 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     ...buildObservabilityFragment(input.observabilitySettings),
   };
 
-  const archivePath = environment.path.join(environment.resourcesPath, WSL_RUNTIME_ARCHIVE_NAME);
-  const archiveHashPath = environment.path.join(
-    environment.resourcesPath,
-    WSL_RUNTIME_ARCHIVE_HASH_NAME,
-  );
-
-  const hasArchive = environment.isPackaged
-    ? yield* fileSystem.exists(archivePath).pipe(Effect.orElseSucceed(() => false))
-    : false;
-  const archiveHash = hasArchive
-    ? yield* fileSystem.readFileString(archiveHashPath).pipe(
-        Effect.map(parseWslRuntimeArchiveHash),
-        Effect.orElseSucceed(() => null),
-      )
-    : null;
-  if (hasArchive && archiveHash === null) {
-    yield* Effect.logWarning(
-      "Ignoring the WSL runtime archive because its SHA-256 identity is missing or invalid; launching from the mounted server tree instead.",
-      { hashPath: archiveHashPath },
-    );
-  }
-
   const preflight = yield* runWslPreflight({
     distro: input.distro,
-    runtimeArchive:
-      archiveHash === null
-        ? null
-        : {
-            windowsPath: archivePath,
-            runtimeId: `sha256-${archiveHash}`,
-            sha256: archiveHash,
-          },
+    runtimeArchive: yield* readBundledWslRuntimeArchive(environment),
     allowBuild: !environment.isPackaged,
   });
 
