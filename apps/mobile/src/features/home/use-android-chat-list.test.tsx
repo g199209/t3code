@@ -148,7 +148,7 @@ const options = {
   pendingOrder: null,
 };
 
-it("keeps pins global, displays Working first, and remembers collapse independently per host and project", async () => {
+it("keeps matching pins above groups, displays Working first, and remembers disclosure per host and project", async () => {
   const app = setup();
   try {
     const date = DateTime.makeUnsafe("2026-01-05T00:00:00Z");
@@ -206,8 +206,12 @@ it("keeps pins global, displays Working first, and remembers collapse independen
     await toggle(projectKey);
     expect(keys()).toContain("settled");
     await app.render({ ...input, environmentId: local });
-    expect(keys().slice(0, 2)).toEqual(["pinned-remote", "pinned-local"]);
+    expect(keys()[0]).toBe("pinned-local");
+    expect(keys()).not.toContain("pinned-remote");
     expect(keys()).not.toContain(remoteProjectKey);
+    await app.render({ ...input, projectRefs: [{ environmentId: remote, projectId }] });
+    expect(keys()[0]).toBe("pinned-remote");
+    expect(keys()).not.toContain("pinned-local");
   } finally {
     await app.dispose();
   }

@@ -12959,5 +12959,8 @@
   ],
   "22b2c895cc3c428d": "연결 주소",
   "cf25243dfcf15559": "주소를 복사할 때 클립보드를 사용할 수 없습니다.",
-  "4f2137bdf6cd116a": "주소를 복사하지 못했습니다."
+  "4f2137bdf6cd116a": "주소를 복사하지 못했습니다.",
+  "fd250edc3c8b3ca0": "Unknown project",
+  "f6dd36e7cc2f9725": "Filter threads by environment",
+  "13300e8565fbd665": "{label} ({count})"
 }

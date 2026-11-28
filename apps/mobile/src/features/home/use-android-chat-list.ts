@@ -176,7 +176,17 @@ export function useAndroidChatList(input: Input) {
       resolve: keepMarked,
     });
 
-  const items: ChatsListItem[] = renderThreads(sortedPins);
+  const visiblePins = sortedPins.filter(
+    (thread) =>
+      (input.environmentId === null || thread.environmentId === input.environmentId) &&
+      (input.projectRefs === null ||
+        input.projectRefs.some(
+          (project) =>
+            project.environmentId === thread.environmentId &&
+            project.projectId === thread.projectId,
+        )),
+  );
+  const items: ChatsListItem[] = renderThreads(visiblePins);
   const growth: [string, number][] = [];
   function header(
     key: string,
