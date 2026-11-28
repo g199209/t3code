@@ -8,7 +8,13 @@ export const releasePackageFiles = [
   "packages/contracts/package.json",
 ] as const;
 
-const homeLabRelease = { baseVersion: "0.1.13", revision: 5 } as const;
+export const homeLabRelease = {
+  baseVersion: "0.1.13",
+  revision: 6,
+  androidVersionCode: 6,
+  androidSigningCertificateSha256:
+    "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c",
+} as const;
 
 export function resolveHomeLabSourceVersion(repoRoot: string, manifestVersion: string): string {
   const version = resolveTaggedSourceVersion(repoRoot, manifestVersion);

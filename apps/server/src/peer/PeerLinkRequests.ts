@@ -1,7 +1,6 @@
 /**
  * Links an agent asks the user to make. The user picks the machine and access in a card, and
- * their client answers with its addresses and a pairing code that goes straight to
- * `PeerLinks.link`, never into the transcript or the agent's context. Asking does not wait
+ * their client passes its addresses and the selected access to `PeerLinks.link`. Asking does not wait
  * (provider CLIs abandon a long tool call): the answer reaches the agent as a notification.
  */
 import {
@@ -329,7 +328,7 @@ const make = Effect.gen(function* () {
           .link({
             url,
             ...(alternateUrls.length === 0 ? {} : { alternateUrls }),
-            pairingCode: answer.pairingCode,
+            ...(answer.pairingCode === undefined ? {} : { pairingCode: answer.pairingCode }),
             access: answer.access,
             ...(answer.environmentId === undefined
               ? {}

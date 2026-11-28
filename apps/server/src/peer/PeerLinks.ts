@@ -92,8 +92,7 @@ export const LINKED_ENVIRONMENTS_OFF =
 
 /**
  * Links from this environment to others. Linking signs this environment in to
- * the peer's `/mcp` as an outside agent with a pairing code from the peer, the
- * same MCP OAuth flow an outside agent uses, without a browser. The peer's
+ * the peer's `/mcp` as an outside agent through its MCP OAuth flow. The peer's
  * session token is kept in the server secret store; the table keeps the rest.
  */
 export class PeerLinks extends Context.Service<
@@ -310,7 +309,7 @@ const make = Effect.gen(function* () {
       Effect.map((rows) => Option.fromNullishOr(rows[0])),
     );
 
-  /** Signs in to the peer's `/mcp` with a pairing code: register, decide, exchange. */
+  /** Registers, approves, and exchanges a PKCE grant with the peer. */
   const signIn = Effect.fn("PeerLinks.signIn")(
     function* (origin: string, input: PeerLinkCreateInput, clientName: string) {
       const client = yield* clientFor(origin);
@@ -341,30 +340,42 @@ const make = Effect.gen(function* () {
       );
       const state = Base64Url.encode(yield* random.randomBytes(16));
       const resource = `${origin}/mcp`;
-      const decided = yield* client.mcpOAuth
-        .decision({
-          headers: {},
-          payload: {
-            authorization: {
-              response_type: "code",
-              client_id: registered.client_id,
-              redirect_uri: LINK_REDIRECT_URI,
-              code_challenge: challenge,
-              code_challenge_method: "S256",
-              state: Redacted.make(state),
-              resource,
-            },
-            decision: { _tag: "pairing-code", access: input.access, code: input.pairingCode },
-          },
-        })
-        .pipe(
-          Effect.catchTags({
-            AuthMcpApprovalError: (error) =>
-              Effect.fail(
-                new PeerLinkError({ reason: "pairing_rejected", message: error.message }),
-              ),
-          }),
-        );
+      const authorization = {
+        response_type: "code",
+        client_id: registered.client_id,
+        redirect_uri: LINK_REDIRECT_URI,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        state: Redacted.make(state),
+        resource,
+      } as const;
+      let decision;
+      if (input.pairingCode !== undefined) {
+        decision = { _tag: "pairing-code", access: input.access, code: input.pairingCode } as const;
+      } else {
+        // A HomeLab peer authenticates this request under its existing no-auth policy.
+        // Peers requiring authentication do not return an approval for this request.
+        const approval = yield* client.mcpOAuth.approval({ headers: {}, payload: authorization });
+        if (
+          "redirectTo" in approval ||
+          approval.csrfToken === undefined ||
+          !approval.oneClickAccess?.includes(input.access)
+        ) {
+          return yield* new PeerLinkError({
+            reason: "pairing_rejected",
+            message: "The peer did not allow a direct link at this access level.",
+          });
+        }
+        decision = {
+          _tag: "browser-session",
+          access: input.access,
+          csrfToken: approval.csrfToken,
+        } as const;
+      }
+      const decided = yield* client.mcpOAuth.decision({
+        headers: {},
+        payload: { authorization, decision },
+      });
       const redirect = URL.parse(decided.redirectTo);
       if (redirect === null) {
         return yield* new PeerLinkError({
@@ -377,8 +388,7 @@ const make = Effect.gen(function* () {
         return yield* new PeerLinkError({
           reason: "pairing_rejected",
           message:
-            redirect.searchParams.get("error_description") ??
-            "The peer did not approve the link. Check the pairing code and try again.",
+            redirect.searchParams.get("error_description") ?? "The peer did not approve the link.",
         });
       }
       return yield* client.mcpOAuth
@@ -408,6 +418,8 @@ const make = Effect.gen(function* () {
         // Endpoint errors are mapped above; what is left is the transport or an
         // answer this version cannot decode.
         Effect.catchTags({
+          AuthMcpApprovalError: (error) =>
+            Effect.fail(new PeerLinkError({ reason: "pairing_rejected", message: error.message })),
           SchemaError: (cause) =>
             Effect.fail(
               new PeerLinkError({
@@ -438,6 +450,7 @@ const make = Effect.gen(function* () {
     urls: ReadonlyArray<string>,
     environmentId: EnvironmentId,
     name: string,
+    hasPairingCode: boolean,
   ) {
     const checked = yield* Effect.forEach(
       urls,
@@ -445,7 +458,7 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const origin = yield* peerOrigin(url);
           // Loopback is this machine, where anything may answer as the one picked.
-          if (isOwnLoopback(new URL(origin).hostname)) {
+          if (hasPairingCode && isOwnLoopback(new URL(origin).hostname)) {
             return yield* new PeerLinkError({
               reason: "unreachable",
               message: `${origin} is this machine, not ${name}.`,
@@ -507,6 +520,7 @@ const make = Effect.gen(function* () {
             urls,
             input.expectedEnvironmentId,
             input.expectedLabel ?? input.expectedEnvironmentId,
+            input.pairingCode !== undefined,
           );
     const row = yield* readRow(peer.environmentId);
     const stored = Option.isSome(row) ? yield* toLink(row.value) : undefined;

@@ -102,7 +102,7 @@ export function LinkedThread(props: {
       toastManager.add({
         type: "success",
         title: gt("Connected to {label}", { label }),
-        description: gt("This device is paired with it and can use its threads."),
+        description: gt("This device can use its threads."),
       });
     }
   };
@@ -129,15 +129,15 @@ export function LinkedThread(props: {
               id: "manual",
               variant: "info",
               icon: <PlugIcon />,
-              title: gt("{label} needs a pairing code", { label: connectState.prefill.label }),
-              description: gt("Create one on it, then add it to this device as an environment."),
+              title: gt("Add {label} as an environment", { label: connectState.prefill.label }),
+              description: gt("Use its HTTP or HTTPS address."),
               actions: (
                 <Button
                   size="xs"
                   variant="ghost"
                   onClick={() => connection.addWithCode(connectState.prefill)}
                 >
-                  <T>Enter code</T>
+                  <T>Add environment</T>
                 </Button>
               ),
             }

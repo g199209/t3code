@@ -17,13 +17,10 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  AuthAccessWriteScope,
   type AuthMcpClientAccess,
   type EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts";
-import * as Option from "effect/Option";
-import * as Result from "effect/Result";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, View, type ColorValue } from "react-native";
@@ -34,8 +31,6 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import type { MessageResolver } from "../../i18n/messages";
 import { peerLinkEnvironment, useLinkableMachines } from "../../state/peerLinks";
-import { mintPairingCodeOn } from "../../state/peerPairingCode";
-import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SettingsSection } from "../settings/components/SettingsSection";
@@ -209,15 +204,12 @@ function LinkRequestSheet(props: {
   const [choice, setChoice] = useState<string | null>(null);
   const [address, setAddress] = useState(item.url ?? "");
   const [access, setAccess] = useState<AuthMcpClientAccess>(() => linkRequestDefaultAccess(item));
-  const [pairingCode, setPairingCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [mintFailed, setMintFailed] = useState<ReadonlySet<EnvironmentId>>(new Set());
   // Submit then a tap can both run before a re-render; this guard is synchronous.
   const inFlight = useRef(false);
   const answer = useAtomCommand(peerLinkEnvironment.answerRequest, {
     label: "answer link request",
-    // The failure cause holds the request, and with it the code; keep it out of the console.
     reportFailure: false,
     reportDefect: false,
   });
@@ -229,27 +221,13 @@ function LinkRequestSheet(props: {
       : item.url === undefined
         ? null
         : linkDestination(item.url);
-  const targetId = target.kind === "machine" ? target.environmentId : null;
-  const connected = usePreparedConnection(targetId);
-  const mayMint = useEnvironmentScope(targetId, AuthAccessWriteScope);
   const needsAddress =
     target.kind === "address" || (target.kind === "machine" && target.urls.length === 0);
-  // This phone mints a code there when it is connected with a session that may
-  // create pairing links, and only for its own addresses: anything can answer
-  // as that machine at one typed in, so that one gets a code the user fetched.
-  const canMint =
-    targetId !== null &&
-    !needsAddress &&
-    Option.isSome(connected) &&
-    mayMint &&
-    !mintFailed.has(targetId);
   const useExisting = target.kind === "machine" && target.linked;
   const ready =
-    target.kind !== "none" &&
-    (useExisting ||
-      ((!needsAddress || address.trim().length > 0) && (canMint || pairingCode.trim().length > 0)));
+    target.kind !== "none" && (useExisting || !needsAddress || address.trim().length > 0);
 
-  const prepareAnswer = async () => {
+  const prepareAnswer = () => {
     if (target.kind === "none") return null;
     if (target.kind === "machine" && target.linked) {
       return linkRequestAnswerInput(item, {
@@ -257,37 +235,25 @@ function LinkRequestSheet(props: {
         environmentId: target.environmentId,
       });
     }
-    let code = pairingCode;
-    if (canMint && targetId !== null) {
-      const minted = await mintPairingCodeOn(targetId, access);
-      if (Result.isFailure(minted)) {
-        setMintFailed((failed) => new Set(failed).add(targetId));
-        setError(linkRequestFailureMessage(minted.failure, m));
-        return null;
-      }
-      code = minted.success;
-    }
     return linkRequestAnswerInput(item, {
       type: "link",
       target: target.kind === "machine" && target.urls.length > 0 ? target : { url: address },
       access,
-      pairingCode: code,
     });
   };
 
   const submit = async () => {
-    if (inFlight.current || target.kind === "none") return;
+    if (inFlight.current || !ready) return;
     inFlight.current = true;
     setBusy(true);
     setError(null);
-    const input = await prepareAnswer();
+    const input = prepareAnswer();
     const result =
       input === null ? null : await answer({ environmentId: props.environmentId, input });
     inFlight.current = false;
     setBusy(false);
     if (result === null) return;
     if (result._tag === "Success") {
-      setPairingCode("");
       props.onClose();
     } else if (!isAtomCommandInterrupted(result)) {
       setError(linkRequestFailureMessage(squashAtomCommandFailure(result), m));
@@ -335,10 +301,7 @@ function LinkRequestSheet(props: {
               <T>Check this address</T>
             </Text>
             <Text className="font-sans text-xs leading-snug text-warning-foreground">
-              <T>
-                This app cannot confirm it is one of your machines. The pairing code you paste is
-                sent there.
-              </T>
+              <T>The linking environment will connect to this address.</T>
             </Text>
             <Text selectable className="font-sans text-xs leading-snug text-warning-foreground">
               {linkDestination(address)}
@@ -379,7 +342,7 @@ function LinkRequestSheet(props: {
           <View className="gap-2">
             <TextInput
               accessibilityLabel={gt("Address")}
-              placeholder="https://machine.tailnet.ts.net"
+              placeholder="http://host:3773"
               value={address}
               onChangeText={setAddress}
               editable={!busy}
@@ -407,35 +370,6 @@ function LinkRequestSheet(props: {
           </Text>
         ) : target.kind === "none" ? null : (
           <>
-            {canMint ? null : (
-              <View className="gap-2">
-                <TextInput
-                  accessibilityLabel={gt("Pairing code")}
-                  placeholder={gt("Paste the code")}
-                  value={pairingCode}
-                  onChangeText={setPairingCode}
-                  editable={!busy}
-                  autoCorrect={false}
-                  autoCapitalize="none"
-                  autoComplete="one-time-code"
-                  textContentType="oneTimeCode"
-                  spellCheck={false}
-                />
-                <Text className="font-sans text-xs text-foreground-muted">
-                  {targetName === null ? (
-                    <T>
-                      Create a link on a machine: Settings → Sharing & access → Authorized clients →
-                      Create link, then paste its code here.
-                    </T>
-                  ) : (
-                    <T>
-                      Create a link on <Var>{targetName}</Var>: Settings → Sharing & access →
-                      Authorized clients → Create link, then paste its code here.
-                    </T>
-                  )}
-                </Text>
-              </View>
-            )}
             <SettingsSection title={gt("What agents here may do there")}>
               {LINK_ACCESS_CHOICES.map((choice, index) => (
                 <SettingsChoiceRow

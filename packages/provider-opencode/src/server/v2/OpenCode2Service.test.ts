@@ -7,7 +7,11 @@ import * as Path from "effect/Path";
 import { expect, vi } from "vite-plus/test";
 
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
-import { replaceOutdatedService } from "./OpenCode2Service.ts";
+import {
+  replaceOutdatedService,
+  resolveNativeBinary,
+  startNativeService,
+} from "./OpenCode2Service.ts";
 
 const service = vi.hoisted(() => ({ discover: vi.fn(), stop: vi.fn(), ensure: vi.fn() }));
 vi.mock("@opencode/client/effect/service", () => ({ Service: service }));
@@ -16,6 +20,52 @@ const runtimeWithBinaryVersion = (stdout: string) =>
   ({
     runOpenCodeCommand: () => Effect.succeed({ stdout, stderr: "", code: 0 }),
   }) as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"];
+
+it.layer(NodeServices.layer)("native OpenCode service executable", (it) => {
+  it.effect.each(["1.15.10", "2.4.1"])(
+    "chooses between the home install and OpenCode %s on PATH",
+    (version) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped();
+        const homeBin = path.join(home, ".opencode", "bin");
+        const pathBin = path.join(home, "path-bin");
+        const windows = (yield* HostProcess.Platform) === "win32";
+        const homeBinary = path.join(homeBin, windows ? "opencode.exe" : "opencode");
+        const pathBinary = path.join(pathBin, windows ? "opencode.cmd" : "opencode");
+        for (const binary of [homeBinary, pathBinary]) {
+          yield* fs.makeDirectory(path.dirname(binary), { recursive: true });
+          yield* fs.writeFileString(binary, "");
+          if (!windows) yield* fs.chmod(binary, 0o755);
+        }
+
+        const resolve = (command: string, env: NodeJS.ProcessEnv) =>
+          resolveNativeBinary(command, env).pipe(
+            Effect.provideService(HostProcess.HomeDirectory, home),
+            Effect.provideService(
+              OpenCodeRuntime.OpenCodeRuntime,
+              runtimeWithBinaryVersion(`opencode v${version}`),
+            ),
+          );
+        expect(path.dirname(yield* resolve("opencode", { PATH: pathBin }))).toBe(
+          version === "2.4.1" ? pathBin : homeBin,
+        );
+        expect(yield* resolve("opencode", { PATH: "" })).toBe(homeBinary);
+        expect(yield* resolve("explicit", { PATH: pathBin })).toBe("explicit");
+      }),
+  );
+
+  it.effect("reports an incompatible CLI before invoking service start", () =>
+    Effect.gen(function* () {
+      const error = yield* startNativeService("old-opencode", {}).pipe(
+        Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtimeWithBinaryVersion("1.15.10")),
+        Effect.flip,
+      );
+      expect(error.detail).toContain("'old-opencode' reports 1.15.10");
+    }),
+  );
+});
 
 it.layer(NodeServices.layer)("replaceOutdatedService", (it) => {
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(

@@ -172,6 +172,9 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
         .link({ url: b.url, pairingCode: "not-a-code", access: "auto" })
         .pipe(Effect.flip);
       expect(refused.reason).toBe("pairing_rejected");
+      expect((yield* a.links.link({ url: b.url, access: "auto" }).pipe(Effect.flip)).reason).toBe(
+        "pairing_rejected",
+      );
       expect(yield* linkedSessions(b)).toEqual([]);
 
       const pairing = yield* b.auth.issuePairingCredential({
@@ -220,6 +223,54 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
         removed: true,
         endedThere: false,
       });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("links two anonymous environments directly with scoped, revocable sessions", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* servePeer(
+        box,
+        McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers),
+        Layer.empty,
+        true,
+      );
+      const a = yield* makeA(laptop);
+      const input = {
+        url: b.url,
+        expectedEnvironmentId: box.environmentId,
+        access: "read-only",
+      } as const;
+      const link = yield* a.links.link(input);
+      expect(link).toMatchObject({ environmentId: box.environmentId, access: "read-only" });
+      expect((yield* b.linkedSessions).map(({ client }) => client.label)).toEqual([
+        "T3 Code · Laptop",
+      ]);
+      expect(yield* probe(a)).toMatchObject({ caller: "T3 Code · Laptop" });
+
+      const server = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
+      const reversePeer = yield* servePeer(
+        laptop,
+        McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers),
+        Layer.empty,
+        true,
+      ).pipe(Effect.provideContext(server));
+      const reverse = yield* makeA(box);
+      expect(
+        yield* reverse.links.link({
+          url: reversePeer.url,
+          expectedEnvironmentId: laptop.environmentId,
+          access: "approval-required",
+        }),
+      ).toMatchObject({ environmentId: laptop.environmentId, access: "approval-required" });
+      expect((yield* reversePeer.linkedSessions).map(({ client }) => client.label)).toEqual([
+        "T3 Code · Box",
+      ]);
+
+      expect(yield* a.links.unlink(box.environmentId)).toEqual({ removed: true, endedThere: true });
+      expect(yield* b.linkedSessions).toEqual([]);
+      expect((yield* reversePeer.linkedSessions).length).toBe(1);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

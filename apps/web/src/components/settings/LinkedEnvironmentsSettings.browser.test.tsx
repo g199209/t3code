@@ -1,5 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { EnvironmentId, type PeerLinkSummary } from "@t3tools/contracts";
+import { EnvironmentId, type PeerLinkCreateInput, type PeerLinkSummary } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import "~/index.css";
 import { peerLinkEnvironment } from "~/state/peerLinks";
 import { render } from "../../../test/render";
-import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
+import { LinkEnvironmentDialog, LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
 
 const hostId = EnvironmentId.make("mac");
 const vmLink: PeerLinkSummary = {
@@ -28,6 +28,7 @@ const server = vi.hoisted(() => ({
   started: 0,
   interrupted: 0,
   answer: Promise.resolve(),
+  linkCalls: [] as Array<{ environmentId: EnvironmentId; input: PeerLinkCreateInput }>,
 }));
 
 function setup() {
@@ -35,7 +36,21 @@ function setup() {
   server.started = 0;
   server.interrupted = 0;
   server.answer = Promise.resolve();
+  server.linkCalls = [];
 }
+
+vi.mock(import("~/state/use-atom-command"), async (original) => ({
+  ...(await original()),
+  useAtomCommand: (() => async (call: (typeof server.linkCalls)[number]) => {
+    server.linkCalls.push(call);
+    return { _tag: "Success", value: vmLink };
+  }) as never,
+}));
+
+vi.mock(import("~/state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironment: (() => ({ label: "GMF-PC" })) as never,
+}));
 
 vi.mock(import("~/state/peerLinks"), async (original) => {
   const actual = await original();
@@ -58,6 +73,22 @@ vi.mock(import("~/state/peerLinks"), async (original) => {
   const denied = AtomModule.make(false);
   return {
     ...actual,
+    useLinkableMachines: () => [
+      {
+        environmentId: vmLink.environmentId,
+        label: "WSL",
+        machine: "linux" as const,
+        connected: true,
+        connectOnly: false,
+        linked: false,
+        urls: vmLink.urls,
+      },
+    ],
+    useLinkThroughRoutes: () => new Map(),
+    useLinkBackOffers: (() => ({
+      source: { environmentId: hostId, label: "GMF-PC", urls: ["http://gmf-pc:3773"] },
+      offerFor: () => ({ kind: "offered" }),
+    })) as never,
     peerLinkEnvironment: {
       ...actual.peerLinkEnvironment,
       list: (() => list) as never,
@@ -74,6 +105,43 @@ function ComposerReader() {
 }
 
 describe("LinkedEnvironmentsSettings", () => {
+  it("links the selected machine both ways without a pairing-code field or payload", async () => {
+    setup();
+    await using screen = await render(
+      <LinkEnvironmentDialog
+        open
+        environmentId={hostId}
+        onOpenChange={() => {}}
+        prefill={{ choice: vmLink.environmentId }}
+      />,
+    );
+    await expect.element(screen.getByText("Pairing code", { exact: true })).not.toBeInTheDocument();
+    await screen.getByRole("checkbox", { name: /Also link WSL back to GMF-PC/ }).click();
+    await screen.getByRole("button", { name: "Link", exact: true }).click();
+    await expect
+      .poll(() => server.linkCalls)
+      .toEqual([
+        {
+          environmentId: hostId,
+          input: {
+            url: vmLink.urls[0],
+            expectedEnvironmentId: vmLink.environmentId,
+            expectedLabel: "WSL",
+            access: "approval-required",
+          },
+        },
+        {
+          environmentId: vmLink.environmentId,
+          input: {
+            url: "http://gmf-pc:3773",
+            expectedEnvironmentId: hostId,
+            expectedLabel: "GMF-PC",
+            access: "approval-required",
+          },
+        },
+      ]);
+  });
+
   it("shows a link made elsewhere while the composer keeps the list loaded", async () => {
     setup();
     const registry = AtomRegistry.make();

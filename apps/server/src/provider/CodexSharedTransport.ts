@@ -2,7 +2,7 @@ import * as NodeWS from "@effect/platform-node/NodeWS";
 import { AcpRegistryOperationError } from "@t3tools/contracts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -14,6 +14,10 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as Socket from "effect/socket/Socket";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- ws needs a Node duplex for Codex's byte proxy.
+import * as NodeChildProcess from "node:child_process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Join the proxy's Node stdin and stdout directly.
+import * as NodeStream from "node:stream";
 import { buildCodexInitializeParams } from "./CodexProvider.ts";
 
 const QueuedInput = Schema.Struct({ id: Schema.String, clientUserMessageId: Schema.String });
@@ -91,6 +95,10 @@ const connect = Effect.fn("CodexSharedTransport.connect")(function* (endpoint: s
     url.protocol === "unix:" ? `ws+unix://${url.pathname}:/` : url.href,
     { openTimeout: "5 seconds" },
   ).pipe(Effect.provide(NodeWS.layerWebSocketConstructor));
+  return yield* clientOnSocket(socket);
+});
+
+const clientOnSocket = Effect.fnUntraced(function* (socket: Socket.Socket) {
   const reader = yield* socket.reader;
   const writer = yield* socket.writer;
   const encoder = new TextEncoder();
@@ -108,41 +116,89 @@ const connect = Effect.fn("CodexSharedTransport.connect")(function* (endpoint: s
   });
 });
 
+const connectWindowsSocket = Effect.fn("CodexSharedTransport.connectWindowsSocket")(function* (
+  binaryPath: string,
+  socketPath: string,
+  env: NodeJS.ProcessEnv,
+) {
+  const proxy = yield* resolveSpawnCommand(
+    binaryPath,
+    ["app-server", "proxy", "--sock", socketPath],
+    {
+      env,
+      bypassNpmShim: true,
+    },
+  );
+  const socket = yield* Socket.fromWebSocket(
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const child = NodeChildProcess.spawn(proxy.command, proxy.args, {
+          env,
+          shell: proxy.shell,
+          windowsHide: true,
+          stdio: ["pipe", "pipe", "ignore"],
+        });
+        const duplex = NodeStream.Duplex.from({ readable: child.stdout, writable: child.stdin });
+        child.on("error", (error) => duplex.destroy(error));
+        const ws = new NodeWS.WebSocket("ws://localhost/", {
+          createConnection: () => duplex,
+        });
+        return { child, ws };
+      }),
+      ({ child, ws }) =>
+        Effect.sync(() => {
+          ws.terminate();
+          child.kill();
+        }),
+    ).pipe(Effect.map(({ ws }) => ws)),
+    { openTimeout: "5 seconds" },
+  );
+  return yield* clientOnSocket(socket);
+});
+
 const decodeDaemon = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ socketPath: Schema.NonEmptyString })),
 );
-const decodeWindowsNode = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      endpoint: Schema.NonEmptyString,
-      codexHome: Schema.String,
-      codexPath: Schema.optionalKey(Schema.NonEmptyString),
-    }),
-  ),
-);
-
-export const readWindowsNode = Effect.fn("CodexSharedTransport.readWindowsNode")(function* (
+export const resolveNativeBinary = Effect.fn("CodexSharedTransport.resolveNativeBinary")(function* (
+  binaryPath: string,
   environment: NodeJS.ProcessEnv,
   codexHome: string,
 ) {
-  if ((yield* HostProcess.Platform) !== "win32" || !environment.LOCALAPPDATA) return undefined;
+  if (binaryPath !== "codex" || (yield* HostProcess.Platform) !== "win32") return binaryPath;
+  const pathBinary = yield* resolveCommandPath(binaryPath, { env: environment });
+  if (pathBinary !== null) return pathBinary;
+
   const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
-  const registration = yield* fs
-    .readFileString(path.join(environment.LOCALAPPDATA, "HAPI", "codex-node", "node.json"))
-    .pipe(
-      Effect.map((contents) => contents.replace(/^\uFEFF/, "")),
-      Effect.option,
-      Effect.map(Option.flatMap(decodeWindowsNode)),
-    );
-  if (
-    Option.isNone(registration) ||
-    path.resolve(registration.value.codexHome).toLowerCase() !==
-      path.resolve(codexHome).toLowerCase()
-  ) {
-    return undefined;
+  for (const install of ["standalone", "app-server-daemon"]) {
+    const executable = path.join(codexHome, "packages", install, "current", "bin", "codex.exe");
+    if (yield* fs.exists(executable).pipe(Effect.orElseSucceed(() => false))) return executable;
   }
-  return registration.value;
+
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const app = yield* spawner
+    .string(
+      ChildProcess.make(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1 -ExpandProperty InstallLocation",
+        ],
+        { env: environment },
+      ),
+    )
+    .pipe(
+      Effect.timeout("5 seconds"),
+      Effect.map((output) => output.trim()),
+      Effect.orElseSucceed(() => ""),
+    );
+  if (!path.isAbsolute(app)) return binaryPath;
+  const executable = path.join(app, "app", "resources", "codex.exe");
+  return (yield* fs.exists(executable).pipe(Effect.orElseSucceed(() => false)))
+    ? executable
+    : binaryPath;
 });
 
 function socketIsAbsent(cause: unknown, depth = 0): boolean {
@@ -171,40 +227,59 @@ export const openNative = Effect.fn("CodexSharedTransport.openNative")(function*
   const home = path.resolve(
     input.homePath || environment.CODEX_HOME || path.join(userHome, ".codex"),
   );
-  const configured =
-    environment.CODEX_APP_SERVER_WS_URL?.trim() ||
-    environment.HAPI_CODEX_APP_SERVER_ENDPOINT?.trim();
+  const configured = environment.CODEX_APP_SERVER_WS_URL?.trim();
   if (configured) return yield* connect(configured);
 
-  const node = yield* readWindowsNode(environment, home);
-  if (node !== undefined) return yield* connect(node.endpoint);
-
-  const control = path.join(home, "app-server-control");
-  for (const name of ["app-server-control.sock", "desktop-ssh-websocket-v0.sock"]) {
-    const socket = path.join(control, name);
-    if (!(yield* fileSystem.exists(socket))) continue;
-    const endpoint = yield* path.toFileUrl(socket);
-    const existing = yield* connect(endpoint.href.replace(/^file:/, "unix:")).pipe(
-      Effect.asSome,
-      Effect.catchIf(socketIsAbsent, () => Effect.succeedNone),
-    );
-    if (Option.isSome(existing)) return existing.value;
+  const windows = (yield* HostProcess.Platform) === "win32";
+  if (!windows) {
+    const control = path.join(home, "app-server-control");
+    for (const name of ["app-server-control.sock", "desktop-ssh-websocket-v0.sock"]) {
+      const socket = path.join(control, name);
+      if (!(yield* fileSystem.exists(socket))) continue;
+      const endpoint = yield* path.toFileUrl(socket);
+      const existing = yield* connect(endpoint.href.replace(/^file:/, "unix:")).pipe(
+        Effect.asSome,
+        Effect.catchIf(socketIsAbsent, () => Effect.succeedNone),
+      );
+      if (Option.isSome(existing)) return existing.value;
+    }
   }
 
   const env = { ...environment, CODEX_HOME: home };
+  const binaryPath = yield* resolveNativeBinary(input.binaryPath || "codex", env, home);
   const launch = yield* (yield* AgentScope).wrap({
-    command: input.binaryPath || "codex",
+    command: binaryPath,
     args: ["app-server", "daemon", "start"],
     env,
     name: "codex-daemon",
     shared: true,
     survivesRestart: true,
   });
-  const command = yield* resolveSpawnCommand(launch.command, launch.args, { env });
+  const command = yield* resolveSpawnCommand(launch.command, launch.args, {
+    env,
+    bypassNpmShim: true,
+  });
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const { socketPath } = yield* spawner
+  const start = spawner
     .string(ChildProcess.make(command.command, command.args, { env, shell: command.shell }))
     .pipe(Effect.timeout("15 seconds"), Effect.flatMap(decodeDaemon));
+  if (windows) {
+    // The native status command discovers the socket even when Windows will not allow a new daemon.
+    const status = yield* resolveSpawnCommand(binaryPath, ["app-server", "daemon", "version"], {
+      env,
+      bypassNpmShim: true,
+    });
+    const { socketPath } = yield* spawner
+      .string(ChildProcess.make(status.command, status.args, { env, shell: status.shell }))
+      .pipe(
+        Effect.timeout("5 seconds"),
+        Effect.flatMap(decodeDaemon),
+        Effect.catch(() => start),
+      );
+    // Node's local sockets use named pipes on Windows. The native proxy carries WebSocket bytes.
+    return yield* connectWindowsSocket(binaryPath, socketPath, env);
+  }
+  const { socketPath } = yield* start;
   const url = yield* path.toFileUrl(socketPath);
   return yield* connect(url.href.replace(/^file:/, "unix:"));
 });

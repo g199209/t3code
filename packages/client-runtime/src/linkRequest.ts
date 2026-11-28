@@ -338,8 +338,7 @@ export function linkRequestDisplay(
 }
 
 /**
- * Builds the RPC payload for an answer. A link with a blank code returns null,
- * since the server rejects it; callers keep Link disabled instead.
+ * Builds the RPC payload for an answer. A link needs a destination address.
  */
 export function linkRequestAnswerInput(
   item: Pick<LinkRequestItem, "id" | "threadId">,
@@ -351,20 +350,21 @@ export function linkRequestAnswerInput(
           | Pick<LinkableMachine, "environmentId" | "label" | "urls">
           | { readonly url: string };
         readonly access: AuthMcpClientAccess;
-        readonly pairingCode: string;
+        readonly pairingCode?: string;
       }
     | { readonly type: "use-existing"; readonly environmentId: EnvironmentId }
     | { readonly type: "decline" },
 ): PeerLinkRequestAnswerInput | null {
   const base = { threadId: item.threadId, turnItemId: item.id };
   if (answer.type !== "link") return { ...base, answer };
-  const pairingCode = answer.pairingCode.trim();
-  if (pairingCode.length === 0) return null;
+  const pairingCode = answer.pairingCode?.trim();
+  if (pairingCode === "") return null;
+  const credential = pairingCode === undefined ? {} : { pairingCode };
   const { target } = answer;
   if ("url" in target) {
     const url = target.url.trim();
     if (url.length === 0) return null;
-    return { ...base, answer: { type: "link", urls: [url], access: answer.access, pairingCode } };
+    return { ...base, answer: { type: "link", urls: [url], access: answer.access, ...credential } };
   }
   const [first, ...rest] = target.urls;
   if (first === undefined) return null;
@@ -376,7 +376,7 @@ export function linkRequestAnswerInput(
       label: target.label,
       urls: [first, ...rest],
       access: answer.access,
-      pairingCode,
+      ...credential,
     },
   };
 }

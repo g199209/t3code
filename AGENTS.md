@@ -10,7 +10,7 @@
 
 Android 保留由用户指定的 HomeLab Desktop 更新源。只有用户在 About 中点击检查或下载安装时才联系该地址。Desktop 发布随包提供的签名 APK，Android 按 APK 自己的 `versionCode` 判断更新，并验证 application ID 和签名。更新源与当前连接的 session host 及 Desktop 的版本独立。官方 Expo OTA 继续禁用。
 
-Codex 和 OpenCode 2.x 的普通 New Session 直接创建于原生 harness 使用的共享 runtime。T3 自动发现现有 runtime，缺失时通过原生 CLI 启动同一种共享 runtime。所有 T3 session 在原生 harness 里可见，原生创建的 session 可按需导入。禁止为 T3 session 启动独占 engine 或切换到独占 fallback。
+Codex 和 OpenCode 2.x 的普通 New Session 直接创建于原生 harness 使用的共享 runtime。T3 自动发现现有 runtime，缺失时通过原生 CLI 启动同一种共享 runtime。Discovery 使用原生 harness 的安装位置和 service 接口。禁止依赖 HAPI 的安装、环境变量或 registration。所有 T3 session 在原生 harness 里可见，原生创建的 session 可按需导入。禁止为 T3 session 启动独占 engine 或切换到独占 fallback。
 
 ## HomeLab upstream merge 原则
 
@@ -22,7 +22,7 @@ Codex 和 OpenCode 2.x 的普通 New Session 直接创建于原生 harness 使�
 
 同一次发布的 Windows Desktop、Android 和随包分发的 Server/CLI 默认统一使用 `<upstream MAJOR.MINOR.PATCH>-homelab.<revision>`，例如 `0.1.12-homelab.5`。Android 可以独立发布，Desktop 可分发不同版本的 Android APK。沿用同一 upstream base 时递增 revision。upstream base 任一段更新时，revision 从 `1` 重新开始，例如 `0.1.12-homelab.5` → `0.1.13-homelab.1`。
 
-`scripts/lib/tagged-source-version.ts` 的 `homeLabRelease` 记录当前 base 和 revision，同步到新 base 时默认解析为 `homelab.1`。如需显式指定构建版本，Desktop 和 Web/Server 使用同一个 `APP_VERSION`，CLI archive 的 `--version` 也传同一个值。Android 用 `versionName` 展示自己的版本号，发布时用 `T3CODE_ANDROID_VERSION_CODE` 设置持续递增的整数构建编号。
+`scripts/lib/tagged-source-version.ts` 的 `homeLabRelease` 记录当前 base、revision 和 Android `versionCode`。同步到新 base 时默认解析为 `homelab.1`，发布新的 APK 时继续递增 `androidVersionCode`。运行 `bash scripts/release-homelab.sh` 会从这份 metadata 读取版本，为 Desktop、Web/Server 和 CLI archive 设置同一个版本，并将 APK 内嵌到 Windows 安装包。
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 

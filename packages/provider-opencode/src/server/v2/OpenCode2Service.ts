@@ -1,4 +1,5 @@
 import { Service } from "@opencode/client/effect/service";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -18,21 +19,59 @@ const decodeServiceConfig = Schema.decodeUnknownOption(
   ),
 );
 
+export const resolveNativeBinary = Effect.fn("OpenCode2Service.resolveNativeBinary")(function* (
+  configuredBinary: string,
+  environment: NodeJS.ProcessEnv,
+) {
+  const home = yield* HostProcess.HomeDirectory;
+  if (configuredBinary !== "opencode") return expandHomePath(configuredBinary, home);
+
+  const path = yield* Path.Path;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const homeBinary = path.join(
+    home,
+    ".opencode",
+    "bin",
+    (yield* HostProcess.Platform) === "win32" ? "opencode.exe" : "opencode",
+  );
+  const pathBinary = yield* resolveCommandPath("opencode", { env: environment });
+  if (pathBinary === homeBinary) return homeBinary;
+  if (!(yield* fileSystem.exists(homeBinary).pipe(Effect.orElseSucceed(() => false)))) {
+    return pathBinary ?? configuredBinary;
+  }
+  if (pathBinary === null) return homeBinary;
+
+  // A prior installer may have left a 1.x executable in the home directory.
+  const installed = yield* probeOpenCodeBinary(pathBinary, environment).pipe(Effect.option);
+  return Option.getOrUndefined(installed)?.generation === "v2" ? pathBinary : homeBinary;
+});
+
 /** The native CLI serializes service startup and publishes the credentials in its registration. */
 export const startNativeService = Effect.fn("OpenCode2Service.startNativeService")(function* (
   binaryPath: string,
   environment: NodeJS.ProcessEnv,
 ) {
   const { ELECTRON_RUN_AS_NODE: _electron, ...env } = environment;
+  const executable = binaryPath || "opencode";
+  const installed = yield* probeOpenCodeBinary(executable, env);
+  if (installed.generation !== "v2") {
+    return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
+      operation: "server.info",
+      detail: `OpenCode 2.x is required to start the native service. '${executable}' reports ${installed.version}.`,
+    });
+  }
   const launch = yield* (yield* AgentScope).wrap({
-    command: binaryPath || "opencode",
+    command: executable,
     args: ["service", "start"],
     env,
     name: "opencode-service",
     shared: true,
     survivesRestart: true,
   });
-  const command = yield* resolveSpawnCommand(launch.command, launch.args, { env });
+  const command = yield* resolveSpawnCommand(launch.command, launch.args, {
+    env,
+    bypassNpmShim: true,
+  });
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   yield* spawner
     .exitCode(
@@ -45,20 +84,20 @@ export const startNativeService = Effect.fn("OpenCode2Service.startNativeService
     )
     .pipe(
       Effect.timeout("30 seconds"),
-      Effect.filterOrFail(
-        (code) => Number(code) === 0,
-        () =>
-          new OpenCodeRuntime.OpenCodeRuntimeError({
-            operation: "server.info",
-            detail: "The native OpenCode 2 service could not be started.",
-          }),
-      ),
       Effect.mapError(
         (cause) =>
           new OpenCodeRuntime.OpenCodeRuntimeError({
             operation: "server.info",
-            detail: "The native OpenCode 2 service could not be started.",
+            detail: `Could not start the native OpenCode 2 service using '${executable}'.`,
             cause,
+          }),
+      ),
+      Effect.filterOrFail(
+        (code) => Number(code) === 0,
+        (code) =>
+          new OpenCodeRuntime.OpenCodeRuntimeError({
+            operation: "server.info",
+            detail: `OpenCode 2 service startup using '${executable}' exited with code ${code}.`,
           }),
       ),
     );

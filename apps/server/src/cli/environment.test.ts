@@ -11,6 +11,7 @@ import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 
@@ -30,10 +31,12 @@ const reports = TestConsole.logLines.pipe(
 );
 
 /** A machine of the fleet, on a socket of its own. */
-const serveMachine = (descriptor: ExecutionEnvironmentDescriptor) =>
+const serveMachine = (descriptor: ExecutionEnvironmentDescriptor, anonymous = false) =>
   Layer.build(Layer.fresh(NodeHttpServer.layerTest)).pipe(
     Effect.flatMap((server) =>
-      servePeer(descriptor, Layer.empty).pipe(Effect.provideContext(server)),
+      servePeer(descriptor, Layer.empty, Layer.empty, anonymous).pipe(
+        Effect.provideContext(server),
+      ),
     ),
   );
 
@@ -48,18 +51,17 @@ it.effect("links a file of environments, reports each line, and fails when one d
 
       const one = yield* serveMachine(descriptorOf("environment-vm-1", "VM 1"));
       const two = yield* serveMachine(descriptorOf("environment-vm-2", "VM 2"));
-      const three = yield* serveMachine(descriptorOf("environment-vm-3", "VM 3"));
+      const three = yield* serveMachine(descriptorOf("environment-vm-3", "VM 3"), true);
       const codeFor = (machine: typeof one) =>
         machine.auth
           .issuePairingCredential({ access: "auto", purpose: "peer-link" })
           .pipe(Effect.map((pairing) => pairing.credential));
       const firstCode = yield* codeFor(one);
-      const thirdCode = yield* codeFor(three);
 
       const file = NodePath.join(baseDir, "fleet.txt");
       yield* fs.writeFileString(
         file,
-        `# fleet\n${one.url} ${firstCode}\n\n${two.url} not-a-code\n${three.url} ${thirdCode}\n`,
+        `# fleet\n${one.url} ${firstCode}\n\n${two.url} not-a-code\n${three.url}\n`,
       );
       const link = (from: string) =>
         runCli(["environment", "link", "--from", from, "--access", "auto", "--base-dir", baseDir]);
@@ -124,20 +126,23 @@ it.effect("links a file of environments, reports each line, and fails when one d
           search: "?token=s3cret",
         }).href;
       const secrets = NodePath.join(baseDir, "secrets.txt");
+      const net = yield* NetService.NetService;
+      const port = yield* net.reserveLoopbackPort("127.0.0.1");
+      const unreachable = `http://127.0.0.1:${port}`;
       yield* fs.writeFileString(
         secrets,
         [
           `${withSecrets(one.url)} ${firstCode}`,
-          `${withSecrets("http://192.168.1.20:3773")} some-code`,
+          `${withSecrets(unreachable)} some-code`,
           `ftp://alice:hunter2@files.example/?token=s3cret some-code`,
         ].join("\n"),
       );
       yield* link(secrets).pipe(Effect.flip);
       const redacted = (yield* reports).at(-1) ?? "";
       expect(redacted).toContain(`${new URL(one.url).origin}: already linked as VM 1`);
-      expect(redacted).toContain("http://192.168.1.20:3773: unreachable: ");
+      expect(redacted).toContain(`${unreachable}: unreachable: `);
       expect(redacted).toContain("line 3: unreachable: ");
       expect(redacted).not.toMatch(/alice|hunter2|s3cret/);
     }),
-  ).pipe(Effect.provide(Layer.mergeAll(layerCliRuntime, TestConsole.layer))),
+  ).pipe(TestClock.withLive, Effect.provide(Layer.mergeAll(layerCliRuntime, TestConsole.layer))),
 );

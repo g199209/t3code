@@ -47,8 +47,8 @@ export const PeerLinkCreateInput = Schema.Struct({
   url: TrimmedNonEmptyString,
   /** More addresses for the same peer, tried after `url`. */
   alternateUrls: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
-  /** A pairing code from the peer (`t3 pair` there, or its Connections settings). */
-  pairingCode: TrimmedNonEmptyString,
+  /** An explicit credential for a peer that requires authentication. */
+  pairingCode: Schema.optionalKey(TrimmedNonEmptyString),
   access: AuthMcpClientAccess,
   /**
    * The environment the user means. Addresses that answer as another one are
@@ -248,7 +248,7 @@ export const PeerLinkRequestAnswerInput = Schema.Struct({
       /** The addresses the client knows for that machine, most preferred first. */
       urls: Schema.NonEmptyArray(TrimmedNonEmptyString),
       access: AuthMcpClientAccess,
-      pairingCode: TrimmedNonEmptyString,
+      pairingCode: Schema.optionalKey(TrimmedNonEmptyString),
     }),
     /** Answers with a machine this environment is already linked to, as it is. */
     Schema.Struct({ type: Schema.Literal("use-existing"), environmentId: EnvironmentId }),

@@ -191,17 +191,14 @@ export const CodexDriver: ProviderDriver<
       homePath: config.homePath.trim() || processEnv.CODEX_HOME || "",
     };
     const homeLayout = yield* resolveCodexHomeLayout(homeConfig);
-    const windowsNode =
-      config.binaryPath.trim() === "codex"
-        ? yield* CodexSharedTransport.readWindowsNode(processEnv, homeLayout.sharedHomePath).pipe(
-            Effect.provideService(Path.Path, pathService),
-            Effect.provideService(FileSystem.FileSystem, fileSystem),
-          )
-        : undefined;
-    const nativeConfig =
-      windowsNode?.codexPath === undefined
-        ? homeConfig
-        : { ...homeConfig, binaryPath: windowsNode.codexPath };
+    const nativeConfig = {
+      ...homeConfig,
+      binaryPath: yield* CodexSharedTransport.resolveNativeBinary(
+        homeConfig.binaryPath,
+        processEnv,
+        homeLayout.sharedHomePath,
+      ),
+    };
     const continuationIdentity = codexContinuationIdentity(homeLayout);
     const stampIdentity = withInstanceIdentity({
       instanceId,

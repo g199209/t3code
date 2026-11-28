@@ -16,8 +16,7 @@ import type { LinkableMachine } from "./linkRequest.ts";
 const LINK_BATCH_CONCURRENCY = 4;
 
 /**
- * Why a batch cannot link a machine: the client mints each pairing code there
- * with its own session, and sends it only to addresses it already has for it.
+ * Why a machine is ineligible for batch linking.
  */
 export type LinkBatchBlock =
   | "links_unknown"
@@ -40,7 +39,7 @@ export interface LinkBatchCandidate {
 }
 
 /**
- * `writable` holds the machines where this client's session may create pairing codes.
+ * `writable` holds the machines where this client can manage access.
  * Until `links` has loaded, no machine's `linked` is known, and linking one that is
  * already linked would replace its working token, so none is offered.
  */
@@ -77,7 +76,7 @@ export const linkBatchBlockLabel = (
     case "not_connected":
       return resolve(msg("This app is not connected to it"));
     case "no_access":
-      return resolve(msg("Your session there cannot create pairing codes"));
+      return resolve(msg("Your session there cannot manage access"));
     case "no_address":
       return resolve(msg("No address another machine can reach"));
   }
@@ -101,8 +100,7 @@ export type LinkBackOffer =
 
 /**
  * Whether linking `source` to `target` can also link `target` back with no pasted code. The
- * reverse is an ordinary link made on the target: the client creates it there and mints its
- * pairing code on the source, each with its own session, at an address it has for the source.
+ * reverse is an ordinary link made on the target, at an address the client knows for the source.
  */
 export const linkBackOffer = (input: {
   /** Null for a machine the client has not saved, such as a typed address. */
@@ -118,7 +116,7 @@ export const linkBackOffer = (input: {
   readonly source: {
     readonly environmentId: EnvironmentId;
     readonly connected: boolean;
-    /** The client's session there may create pairing codes: `access:write`. */
+    /** The client can manage access on the source: `access:write`. */
     readonly writable: boolean;
     readonly urls: ReadonlyArray<string>;
   };
@@ -161,7 +159,7 @@ export const linkBackBlockLabel = (
       );
     case "source_no_access":
       return resolve(
-        msg("{target} cannot link back: your session on {source} cannot create pairing codes.", {
+        msg("{target} cannot link back: your session on {source} cannot manage access.", {
           source: names.source,
           target: names.target,
         }),
@@ -195,11 +193,11 @@ export const linkBatchFailureLabel = (
     case "unreachable":
       return resolve(msg("Unreachable"));
     case "code_refused":
-      return resolve(msg("Pairing code refused"));
+      return resolve(msg("Link was refused"));
     case "wrong_environment":
       return resolve(msg("Another environment answered"));
     case "no_code":
-      return resolve(msg("Could not get a pairing code there"));
+      return resolve(msg("Could not authorize the link"));
     case "other":
       return resolve(msg("Could not link"));
   }
@@ -233,27 +231,28 @@ type MintPairingCode = (
 ) => Promise<Result.Result<string, unknown>>;
 
 /**
- * One link to `machine`: a one-use code minted there with the client's session, handed to
- * `link` with the addresses the client has for it. The code stays in this call.
+ * Links to a known machine at its saved addresses.
  */
-export async function linkWithMintedCode(input: {
+export async function linkKnownMachine(input: {
   readonly machine: BatchMachine;
   readonly access: AuthMcpClientAccess;
-  readonly mint: MintPairingCode;
+  readonly mint?: MintPairingCode | undefined;
   readonly link: (input: PeerLinkCreateInput) => Promise<Result.Result<unknown, unknown>>;
 }): Promise<LinkAttemptOutcome> {
   const { machine } = input;
   const [url, ...alternateUrls] = machine.urls;
   if (url === undefined) return { kind: "failed", failure: "unreachable", detail: null };
   try {
-    const minted = await input.mint(machine.environmentId, input.access);
-    if (Result.isFailure(minted)) return { kind: "failed", failure: "no_code", detail: null };
+    const minted = await input.mint?.(machine.environmentId, input.access);
+    if (minted !== undefined && Result.isFailure(minted)) {
+      return { kind: "failed", failure: "no_code", detail: null };
+    }
     const linked = await input.link({
       url,
       ...(alternateUrls.length > 0 ? { alternateUrls } : {}),
       expectedEnvironmentId: machine.environmentId,
       expectedLabel: machine.label,
-      pairingCode: minted.success,
+      ...(minted === undefined ? {} : { pairingCode: minted.success }),
       access: input.access,
     });
     return Result.isSuccess(linked) ? { kind: "linked" } : linkFailure(linked.failure);
@@ -263,15 +262,12 @@ export async function linkWithMintedCode(input: {
 }
 
 /**
- * Links each machine as a single link is made: a one-use code minted on that
- * machine with the client's session there, then handed to the linking
- * environment with the addresses the client has for it. A failure stops only
- * its own machine. Codes stay in this call and are never reported.
+ * Links each machine independently, with bounded concurrency.
  */
 export async function runLinkBatch(input: {
   readonly machines: ReadonlyArray<BatchMachine>;
   readonly access: AuthMcpClientAccess;
-  readonly mint: MintPairingCode;
+  readonly mint?: MintPairingCode;
   readonly link: (input: PeerLinkCreateInput) => Promise<Result.Result<unknown, unknown>>;
   /**
    * Also links each of `targets` back to `source` once its own link is made. `link` creates
@@ -292,11 +288,11 @@ export async function runLinkBatch(input: {
   const outcomes = new Map<EnvironmentId, LinkBatchOutcome>();
   const { access, mint, back } = input;
   const linkOne = async (machine: BatchMachine): Promise<LinkBatchOutcome> => {
-    const outcome = await linkWithMintedCode({ machine, access, mint, link: input.link });
+    const outcome = await linkKnownMachine({ machine, access, mint, link: input.link });
     if (outcome.kind !== "linked" || !back?.targets.has(machine.environmentId)) return outcome;
     return {
       kind: "linked",
-      back: await linkWithMintedCode({
+      back: await linkKnownMachine({
         machine: back.source,
         access,
         mint,

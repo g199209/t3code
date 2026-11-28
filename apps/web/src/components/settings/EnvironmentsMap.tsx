@@ -1249,7 +1249,7 @@ function linkName(
 
 /**
  * Says in place why a drop cannot be linked in one go, and offers what works: one machine at
- * a time, with a pairing code from it.
+ * a time using its address.
  */
 function CodeOnlyNotice({
   graph,
@@ -1273,14 +1273,14 @@ function CodeOnlyNotice({
       className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border/60 bg-background/50 px-3 py-2 text-xs"
     >
       <p className="min-w-0 flex-1 basis-64 text-muted-foreground">
-        {needsCodeText(machines.length, gt)}
+        {linkIndividuallyText(machines.length, gt)}
       </p>
       {/* Linking through an environment that already reaches these machines would be offered here. */}
       <Menu>
         <MenuTrigger
           render={
             <Button size="xs" variant="outline">
-              {gt("Link one with a code…")}
+              {gt("Link one…")}
             </Button>
           }
         />
@@ -1299,15 +1299,14 @@ function CodeOnlyNotice({
   );
 }
 
-const needsCodeText = (count: number, gt: GT) =>
-  gt(
-    "{count, plural, one {# machine needs a pairing code} other {# machines each need a pairing code}}",
-    { count },
-  );
+const linkIndividuallyText = (count: number, gt: GT) =>
+  gt("{count, plural, one {Link # machine individually} other {Link # machines individually}}", {
+    count,
+  });
 
 function actionText(action: FleetLinkAction | null, target: string, gt: GT): string {
   if (action === null) return gt("Cannot link to this");
-  if (action.kind === "code-only") return needsCodeText(action.machineIds.length, gt);
+  if (action.kind === "code-only") return linkIndividuallyText(action.machineIds.length, gt);
   if (action.kind === "batch") {
     return gt("{count, plural, one {Link to # machine} other {Link to # machines}}", {
       count: action.environmentIds.length,
@@ -1315,19 +1314,9 @@ function actionText(action: FleetLinkAction | null, target: string, gt: GT): str
   }
   const { offer } = action;
   if (offer === null) return gt("Cannot link to this");
-  if (offer.path === "code-less") {
-    return offer.renews
-      ? gt("Renew link to {target}", { target })
-      : gt("Link to {target}", { target });
-  }
-  if (offer.path === "through-link") {
-    return offer.renews
-      ? gt("Renew link to {target}", { target })
-      : gt("Link to {target}", { target });
-  }
   return offer.renews
-    ? gt("Renew link to {target} with a pairing code", { target })
-    : gt("Link to {target} with a pairing code", { target });
+    ? gt("Renew link to {target}", { target })
+    : gt("Link to {target}", { target });
 }
 
 function foldGroupLabel(group: FleetFoldGroup, gt: GT): string {

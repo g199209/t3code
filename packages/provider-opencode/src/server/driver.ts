@@ -29,14 +29,13 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as OpenCode2TextGeneration from "./v2/textGeneration.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as OpenCode2AdapterV2 from "./v2/adapter.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { startNativeService } from "./v2/OpenCode2Service.ts";
+import { resolveNativeBinary, startNativeService } from "./v2/OpenCode2Service.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
 import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
@@ -212,29 +211,15 @@ export const OpenCodeDriver: ProviderDriver<
     const home = yield* HostProcess.HomeDirectory;
     const registrationPath =
       processEnv.OPENCODE_SERVICE_FILE ??
-      processEnv.HAPI_OPENCODE_SERVICE_FILE ??
       pathService.join(
         processEnv.XDG_STATE_HOME || pathService.join(home, ".local", "state"),
         "opencode",
         "service.json",
       );
-    const nativeBinary = pathService.join(
-      home,
-      ".opencode",
-      "bin",
-      (yield* HostProcess.Platform) === "win32" ? "opencode.exe" : "opencode",
-    );
-    const binary =
-      config.binaryPath === "opencode"
-        ? processEnv.HAPI_OPENCODE_PATH ||
-          ((yield* fileSystem.exists(nativeBinary).pipe(Effect.orElseSucceed(() => false)))
-            ? nativeBinary
-            : config.binaryPath)
-        : config.binaryPath;
     const effectiveConfig: OpenCodeSettings = {
       ...config,
       enabled,
-      binaryPath: expandHomePath(binary, home),
+      binaryPath: yield* resolveNativeBinary(config.binaryPath, processEnv),
       serverUrl: "",
       serverPassword: "",
     };
@@ -244,6 +229,7 @@ export const OpenCodeDriver: ProviderDriver<
     const startService = startNativeService(effectiveConfig.binaryPath, processEnv).pipe(
       Effect.provideService(AgentScope, agentScope),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
     );
     const registration = fileSystem.exists(registrationPath).pipe(
       Effect.mapError(

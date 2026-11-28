@@ -30,7 +30,6 @@ import { Sheet } from "../../components/ui/Sheet";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { peerLinkEnvironment, useLinkableMachines } from "../../state/peerLinks";
-import { mintPairingCodeOn } from "../../state/peerPairingCode";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -67,10 +66,6 @@ export function LinkSeveralEnvironmentsAction(props: {
   );
 }
 
-/**
- * Each pairing code is minted on its machine and passed straight to the linking
- * environment; none is ever held in state, shown, or logged.
- */
 function LinkSeveralSheet(props: {
   readonly environmentId: EnvironmentId;
   readonly onClose: () => void;
@@ -128,7 +123,6 @@ function LinkSeveralSheet(props: {
     const results = await runLinkBatch({
       machines: chosen,
       access,
-      mint: mintPairingCodeOn,
       link: async (input) => {
         const result = await link({ environmentId: props.environmentId, input });
         return result._tag === "Success"
