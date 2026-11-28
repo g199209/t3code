@@ -3,6 +3,7 @@
 # Parse the full workflow before executing it so edits can't shift Bash's read position mid-build.
 {
 set -euo pipefail
+release_started=$SECONDS
 
 if [[ ${1:-} == --help && $# == 1 ]]; then
   cat <<'HELP'
@@ -15,7 +16,8 @@ dependencies, Linux Android SDK, JDK, Rust cross-build tools, and Windows Node.j
 Output: Windows Desktop and ../artifacts/t3code/<release-version>.
 The Android APK is delivered inside the Windows installer.
 Build and verification output is streamed to stdout and saved in stage logs.
-Android reuses the generated project and Gradle outputs when native inputs match.
+Android reuses the generated project, Gradle outputs, and Metro transform cache.
+Desktop and WSL runtime preparation run in parallel with Android compilation.
 
 Optional environment overrides:
   T3_RELEASE_DESKTOP_DIR    WSL path to the Windows Desktop
@@ -32,7 +34,8 @@ if (( $# != 0 )); then
 fi
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
-repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# Keep prebuild fingerprints identical when the checkout is reached through a symlink.
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$repo"
 [[ $(uname -m) == x86_64 ]] || die "This release builds Windows and WSL x64 packages."
 if ! command -v vp >/dev/null && [[ -r "$HOME/.config/vite-plus/env" ]]; then
@@ -175,26 +178,75 @@ run_logged() {
   printf '%s finished in %ss\n' "$log_name" "$((SECONDS - started))"
 }
 windows_stage=
+android_build_pid=
+desktop_build_pid=
 cleanup() {
+  local build_pid
+  for build_pid in "$android_build_pid" "$desktop_build_pid"; do
+    if [[ -n $build_pid ]]; then kill -TERM -- "-$build_pid" 2>/dev/null || true; fi
+  done
+  for build_pid in "$android_build_pid" "$desktop_build_pid"; do
+    if [[ -n $build_pid ]]; then wait "$build_pid" 2>/dev/null || true; fi
+  done
   if [[ -n $windows_stage ]]; then
     python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$windows_stage"
   fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap 'printf "Build failed. Logs and staging files are in %s\n" "$stage" >&2' ERR
 printf 'Building %s, Android versionCode %s. Logs in %s\n' \
   "$APP_VERSION" "$T3CODE_ANDROID_VERSION_CODE" "$stage"
 mkdir -p "$stage/windows" "$stage/cli" "$stage/monitor"
 
-printf 'Building Android ARM64\n'
-build_android() (
+prepare_release_android() (
   cd "$repo/apps/mobile"
   export APP_VARIANT=preview EXPO_OFFLINE=1 EXPO_NO_TELEMETRY=1 EXPO_NO_GIT_STATUS=1
   prepare_android
-  cd android
-  pinned ./gradlew --build-cache --console=plain --max-workers=4 :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 )
-run_logged android.log build_android
+build_android() (
+  cd "$repo/apps/mobile/android"
+  export APP_VARIANT=preview EXPO_OFFLINE=1 EXPO_NO_TELEMETRY=1 EXPO_NO_GIT_STATUS=1
+  local metro_cache=${EXPO_METRO_CACHE_OUTPUT_DIR:-"${XDG_CACHE_HOME:-$HOME/.cache}/t3code/metro-release"}
+  # Expo export:embed ignores React Native's forced --reset-cache in CI mode.
+  CI=1 EXPO_METRO_CACHE_OUTPUT_DIR="$metro_cache" \
+    pinned ./gradlew --build-cache --console=plain --max-workers=4 :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+)
+
+runtime_archive="$stage/cli/t3-$APP_VERSION-linux-x64.tar.gz"
+build_desktop_runtime() (
+  local monitor_manifest=native/resource-monitor/Cargo.toml
+  local monitor_output=native/resource-monitor/target
+  run_logged monitor-linux.log cargo build --locked --release --manifest-path "$monitor_manifest" --target "$linux_target"
+  run_logged monitor-windows.log cargo xwin build --locked --release --manifest-path "$monitor_manifest" --target "$windows_target"
+  cp "$monitor_output/$linux_target/release/t3-resource-monitor" "$stage/monitor/"
+  run_logged bundle.log pinned vp run build:desktop:bundle
+  run_logged build-exe.log pinned node apps/server/scripts/cli.ts build-exe --verbose
+  run_logged archive.log pinned node scripts/build-cli-archive.ts --platform linux --arch x64 --version "$APP_VERSION" \
+    --resource-monitor-dir "$stage/monitor" --output-dir "$stage/cli"
+  run_logged wsl-smoke.log pinned node scripts/smoke-cli-archive.ts \
+    --archive "$runtime_archive" --expect-version "$APP_VERSION"
+)
+
+run_logged android-prebuild.log prepare_release_android
+printf 'Building Android ARM64 and preparing Desktop and WSL runtime in parallel\n'
+# Give each job a process group so cancellation reaches its Gradle or Node launcher.
+set -m
+(set +m; run_logged android.log build_android) </dev/null &
+android_build_pid=$!
+(set +m; build_desktop_runtime) </dev/null &
+desktop_build_pid=$!
+android_status=0
+wait "$android_build_pid" || android_status=$?
+android_build_pid=
+desktop_status=0
+wait "$desktop_build_pid" || desktop_status=$?
+desktop_build_pid=
+set +m
+(( android_status == 0 && desktop_status == 0 )) ||
+  die "Build failed (Android $android_status, Desktop/WSL $desktop_status). Logs are in $stage."
+
 apk="$stage/t3-code.apk"
 cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk "$apk"
 run_logged apk-badging.log "$sdk_tools/aapt2" dump badging "$apk"
@@ -209,19 +261,7 @@ run_logged apk-signature.log "$sdk_tools/apksigner" verify --print-certs "$apk"
 grep -F "certificate SHA-256 digest: $android_cert" "$stage/apk-signature.log" >/dev/null ||
   die "The APK signer differs from the Android update signing certificate. See $stage/apk-signature.log."
 
-printf 'Building Desktop and its WSL runtime\n'
-monitor_manifest=native/resource-monitor/Cargo.toml
-monitor_output=native/resource-monitor/target
-run_logged monitor-linux.log cargo build --locked --release --manifest-path "$monitor_manifest" --target "$linux_target"
-run_logged monitor-windows.log cargo xwin build --locked --release --manifest-path "$monitor_manifest" --target "$windows_target"
-cp "$monitor_output/$linux_target/release/t3-resource-monitor" "$stage/monitor/"
-run_logged bundle.log pinned vp run build:desktop:bundle
-run_logged build-exe.log pinned node apps/server/scripts/cli.ts build-exe --verbose
-run_logged archive.log pinned node scripts/build-cli-archive.ts --platform linux --arch x64 --version "$APP_VERSION" \
-  --resource-monitor-dir "$stage/monitor" --output-dir "$stage/cli"
-runtime_archive="$stage/cli/t3-$APP_VERSION-linux-x64.tar.gz"
-run_logged wsl-smoke.log pinned node scripts/smoke-cli-archive.ts \
-  --archive "$runtime_archive" --expect-version "$APP_VERSION"
+printf 'Packaging Desktop with the Android update and WSL runtime\n'
 export T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR=1 T3CODE_DESKTOP_SIGNED=false T3CODE_DESKTOP_MOCK_UPDATES=false
 run_logged packaging.log pinned node scripts/build-desktop-artifact.ts --platform win --target nsis --arch x64 \
   --build-version "$APP_VERSION" --skip-build --wsl-runtime "$runtime_archive" --android-apk "$apk" \
@@ -345,6 +385,7 @@ finally:
         temporary.unlink(missing_ok=True)
 print("SHA-256", checksum)
 PY
-printf 'Published %s. Android can update from the running Desktop app.\n' "$APP_VERSION"
+printf 'Published %s in %ss. Android can update from the running Desktop app.\n' \
+  "$APP_VERSION" "$((SECONDS - release_started))"
 exit 0
 }
