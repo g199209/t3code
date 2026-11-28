@@ -8,6 +8,7 @@ import {
   type ServerProvider,
   type ServerProviderModel,
   type ServerProviderSlashCommand,
+  type ServerProviderUsageLimits,
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
@@ -189,6 +190,7 @@ function isMissingInstallation(
 interface AntigravityProviderState {
   readonly draft: ServerProviderDraft;
   readonly authRevision: number;
+  readonly usageAccountRevision: number;
 }
 
 export class AntigravityProbeIncompatibility extends Schema.TaggedError<AntigravityProbeIncompatibility>()(
@@ -204,6 +206,7 @@ interface AntigravityProviderOptions {
     EffectAcpErrors.AcpError | ProviderSetupError | AntigravityProbeIncompatibility
   >;
   readonly supportsTextGeneration: Effect.Effect<boolean>;
+  readonly probeUsageLimits?: Effect.Effect<ServerProviderUsageLimits>;
   readonly maintenanceCapabilities?: ProviderMaintenanceCapabilities;
   readonly auth?: { readonly type: string; readonly label: string };
   /** Modes the last session advertised, saved because initialize alone does not report them. */
@@ -269,6 +272,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const metadata = yield* SubscriptionRef.make<AntigravityProviderState>({
     draft: initialDraft,
     authRevision: 0,
+    usageAccountRevision: 0,
   });
   // Skills from the registry's last scan of each folder. A folder without them stays pending so it is scanned.
   const discoveredSkills = new Map<string, ServerProvider["skills"]>();
@@ -304,6 +308,27 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   });
   const getSnapshot = SubscriptionRef.get(metadata).pipe(
     Effect.flatMap((state) => options.stampIdentity(state.draft)),
+  );
+
+  const readUsageLimits = Effect.fn("AntigravityProvider.readUsageLimits")(function* () {
+    const before = yield* SubscriptionRef.get(metadata);
+    if (
+      !settings.enabled ||
+      !options.probeUsageLimits ||
+      before.draft.auth.status === "unauthenticated"
+    ) {
+      return;
+    }
+    const usageLimits = yield* options.probeUsageLimits;
+    yield* SubscriptionRef.update(metadata, (state) =>
+      state.usageAccountRevision === before.usageAccountRevision
+        ? { ...state, draft: { ...state.draft, usageLimits } }
+        : state,
+    );
+  });
+  // Share simultaneous clicks without caching away a subsequent explicit refresh.
+  const [refreshManualUsageLimits, invalidateUsageRefresh] = yield* readUsageLimits().pipe(
+    Effect.cachedInvalidateWithTTL(0),
   );
 
   const checkProvider = Effect.fn("checkAntigravityProvider")(function* () {
@@ -399,6 +424,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     haveSettingsChanged: () => false,
     initialSnapshot: () => getSnapshot,
     checkProvider: checkProvider(),
+    enrichmentOwnsUsageLimits: true,
     enrichSnapshot: ({ publishSnapshot }) =>
       SubscriptionRef.changes(metadata).pipe(
         Stream.runForEach((state) =>
@@ -435,6 +461,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const workspace = cwd ? workspaces.find((entry) => entry.cwd === cwd) : undefined;
       const skills = cwd ? discoveredSkills.get(cwd) : undefined;
       const next = {
+        ...state,
         authRevision: state.authRevision + 1,
         draft: {
           ...draft,
@@ -538,8 +565,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       state.draft.supportedRuntimeModes,
       {
         authRevision: state.authRevision + 1,
+        usageAccountRevision: state.usageAccountRevision + 1,
         draft: {
           ...state.draft,
+          usageLimits: undefined,
           auth: {
             status: "unauthenticated",
             ...(usesCredentials ? options.auth : {}),
@@ -556,6 +585,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         },
       } satisfies AntigravityProviderState,
     ]);
+    yield* invalidateUsageRefresh;
     yield* rememberRuntimeModes(previousModes, RUNTIME_MODES_WITHOUT_AUTO);
     discoveredSkills.clear();
     workspaceCommands.clear();
@@ -596,6 +626,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
 
   return {
     snapshot: { ...managed, getSnapshot },
+    refreshManualUsageLimits,
+    onSignedIn: SubscriptionRef.update(metadata, (state) => ({
+      ...state,
+      usageAccountRevision: state.usageAccountRevision + 1,
+      draft: { ...state.draft, usageLimits: undefined },
+    })).pipe(Effect.andThen(invalidateUsageRefresh)),
     onSessionStarted,
     onConfigOptionsUpdated,
     onAvailableCommands,

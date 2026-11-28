@@ -35,7 +35,10 @@ export function resetCreditFailureText(
 }
 
 const limitsRefreshAfter = new Map<EnvironmentId, number>();
-const limitsRefreshes = new Map<EnvironmentId, Promise<unknown>>();
+const limitsRefreshes = new Map<
+  EnvironmentId,
+  { readonly automatic: boolean; readonly result: Promise<unknown> }
+>();
 
 export async function refreshUsageLimits<A>(
   environmentId: EnvironmentId,
@@ -43,20 +46,21 @@ export async function refreshUsageLimits<A>(
   automatic = false,
 ): Promise<A | undefined> {
   const pending = limitsRefreshes.get(environmentId);
-  if (pending !== undefined) {
-    return automatic ? undefined : ((await pending) as A);
-  }
+  if (pending && automatic) return;
+  if (pending && !pending.automatic) return (await pending.result) as A;
   const refreshAfter = limitsRefreshAfter.get(environmentId) ?? 0;
   // @effect-diagnostics-next-line globalDate:off
   if (automatic && Date.now() < refreshAfter) return;
-  const current = Promise.resolve()
+  // A manual click during the automatic pass still needs to fetch manual-only quotas.
+  const current = (pending?.result.catch(() => undefined) ?? Promise.resolve())
     .then(refresh)
     .finally(() => {
+      if (limitsRefreshes.get(environmentId)?.result !== current) return;
       limitsRefreshes.delete(environmentId);
       // @effect-diagnostics-next-line globalDate:off
       limitsRefreshAfter.set(environmentId, Date.now() + 5 * 60_000);
     });
-  limitsRefreshes.set(environmentId, current);
+  limitsRefreshes.set(environmentId, { automatic, result: current });
   return await current;
 }
 

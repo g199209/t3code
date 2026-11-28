@@ -72,6 +72,10 @@ export class ProviderRegistry extends Context.Service<
       instanceId: ProviderInstanceId,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
+    readonly refreshManualUsageLimits: (
+      instanceId?: ProviderInstanceId,
+    ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+
     /** Re-reads secret-backed environments first, so a fixed secret applies without a restart. */
     readonly reloadSecretsAndRefresh: (
       instanceId?: ProviderInstanceId,
@@ -888,6 +892,34 @@ export const layer = Layer.effect(
       return yield* instanceId === undefined ? refresh() : refreshInstance(instanceId);
     });
 
+    const refreshManualUsageLimits = Effect.fn("ProviderRegistry.refreshManualUsageLimits")(
+      function* (instanceId?: ProviderInstanceId) {
+        yield* syncLiveSourcesAndContinue;
+        const instances = yield* Ref.get(liveSubsRef);
+        yield* Effect.forEach(
+          instances.values(),
+          Effect.fnUntraced(function* (instance) {
+            if (
+              !instance.enabled ||
+              !instance.refreshManualUsageLimits ||
+              (instanceId !== undefined && instance.instanceId !== instanceId)
+            )
+              return;
+            yield* instance.refreshManualUsageLimits;
+            const source = buildSnapshotSource(instance);
+            const snapshot = yield* source.getSnapshot;
+            if (yield* isCurrentInstance(instance)) {
+              yield* correlateSnapshotWithSource(source, snapshot).pipe(
+                Effect.flatMap(syncProvider),
+              );
+            }
+          }),
+          { concurrency: "unbounded", discard: true },
+        );
+        return yield* Ref.get(providersRef);
+      },
+    );
+
     // Only instances whose CLI was not found are rebuilt; installed ones may have live sessions.
     const rebuildMissingAndRefresh = Effect.fn("rebuildMissingAndRefresh")(function* () {
       const instances = yield* instanceRegistry.listInstances;
@@ -1437,6 +1469,8 @@ export const layer = Layer.effect(
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
         refreshInstance(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
+      refreshManualUsageLimits: (instanceId) =>
+        refreshManualUsageLimits(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
       reloadSecretsAndRefresh: (instanceId?: ProviderInstanceId) =>
         reloadSecretsAndRefresh(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
       rebuildMissingAndRefresh: rebuildMissingAndRefresh().pipe(

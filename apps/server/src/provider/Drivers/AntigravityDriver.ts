@@ -76,6 +76,7 @@ import {
   AntigravityProbeIncompatibility,
   makeAntigravityProvider,
 } from "../AntigravityProvider.ts";
+import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -578,7 +579,10 @@ export const AntigravityDriver: ProviderDriver<
     const authFlow: AntigravityAuth = yield* makeAntigravityAuth({
       instanceId,
       makeRuntime: makeDisposableRuntime,
-      onAuthenticated: publishCatalog,
+      onAuthenticated: (started, runtime) =>
+        Effect.suspend(() => provider.onSignedIn).pipe(
+          Effect.andThen(publishCatalog(started, runtime)),
+        ),
       onSignedOut: Effect.suspend(() => provider.onSignedOut),
       usesBrowser: antigravityAuthUsesBrowser(auth.authMethod),
       codeLogin,
@@ -650,10 +654,17 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
+    const probeUsageLimits = yield* makeAntigravityUsageProbe({
+      authMethod: auth.authMethod,
+      baseEnv: processEnvironment,
+      profileDirectory,
+      acquireExecutable: installation.acquire(settings.binaryPath, processEnvironment),
+    });
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
       stampIdentity: classifyModels,
       probe,
+      probeUsageLimits,
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
       ...(rememberedRuntimeModes ? { rememberedRuntimeModes } : {}),
       rememberRuntimeModes: (modes) =>
@@ -786,6 +797,7 @@ export const AntigravityDriver: ProviderDriver<
       accentColor,
       enabled,
       snapshot: provider.snapshot,
+      refreshManualUsageLimits: provider.refreshManualUsageLimits,
       snapshotForCwd: (cwd) =>
         !enabled
           ? provider.snapshot.getSnapshot

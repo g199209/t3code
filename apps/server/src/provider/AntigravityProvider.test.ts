@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   ProviderSetupError,
   type RuntimeMode,
+  type ServerProviderUsageLimits,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -139,6 +140,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly auth?: { readonly type: string; readonly label: string };
     readonly enabled?: boolean;
     readonly safe?: boolean;
+    readonly probeUsageLimits?: Effect.Effect<ServerProviderUsageLimits>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   } = {},
 ) {
@@ -155,6 +157,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     {
       stampIdentity: (snapshot) => Effect.succeed({ ...snapshot, instanceId, driver }),
       ...(options.auth ? { auth: options.auth } : {}),
+      ...(options.probeUsageLimits ? { probeUsageLimits: options.probeUsageLimits } : {}),
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
         : {}),
@@ -1033,6 +1036,45 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
 });
 
 it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
+  it.effect("reads quota only on manual refresh and clears it when the account changes", () =>
+    Effect.gen(function* () {
+      const reads = yield* Ref.make(0);
+      const limits: ServerProviderUsageLimits = {
+        checkedAt: "2026-11-28T00:00:00.000Z",
+        windows: [{ id: "gemini-5h", label: "Gemini · 5-hour", kind: "session", usedPercent: 27 }],
+      };
+      const harness = yield* makeHarness({
+        probeUsageLimits: Ref.update(reads, (count) => count + 1).pipe(Effect.as(limits)),
+      });
+      const { provider } = harness;
+      yield* harness.initialize;
+      yield* provider.onSessionStarted(started, "/workspace");
+      yield* provider.snapshot.refresh;
+      expect(yield* Ref.get(reads)).toBe(0);
+
+      const quotaUpdate = yield* harness.nextPublish(
+        (snapshot) => snapshot.usageLimits !== undefined,
+      );
+      yield* provider.refreshManualUsageLimits;
+      expect((yield* quotaUpdate)?.usageLimits).toEqual(limits);
+      expect((yield* provider.snapshot.refresh).usageLimits).toEqual(limits);
+      if (provider.snapshot.refreshUsage) yield* provider.snapshot.refreshUsage;
+      const healthChecks = yield* Ref.get(harness.probeCalls);
+      yield* TestClock.adjust("15 minutes");
+      expect(yield* Ref.get(harness.probeCalls)).toBeGreaterThan(healthChecks);
+      expect(yield* Ref.get(reads)).toBe(1);
+
+      yield* provider.onSignedOut;
+      expect((yield* provider.snapshot.refresh).usageLimits).toBeUndefined();
+      yield* provider.refreshManualUsageLimits;
+      yield* provider.onSignedIn;
+      yield* provider.onSessionStarted(started, "/workspace");
+      expect(yield* Ref.get(reads)).toBe(1);
+      yield* provider.refreshManualUsageLimits;
+      expect(yield* Ref.get(reads)).toBe(2);
+    }),
+  );
+
   it.effect("rechecks a ready provider after one failed periodic check before publishing it", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();

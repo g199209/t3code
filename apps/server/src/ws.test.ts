@@ -1451,6 +1451,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       ],
     };
     let scansCwd = true;
+    let manualUsageReads = 0;
     let registryProviders: ReadonlyArray<ServerProvider> = [provider];
     const providerChanges = yield* Queue.unbounded<ReadonlyArray<ServerProvider>>();
     const pulled = yield* Queue.unbounded<void>();
@@ -1467,6 +1468,11 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
           Stream.tap(() => Queue.offer(pulled, undefined)),
         ),
         refresh: () => Effect.sync(() => registryProviders),
+        refreshManualUsageLimits: () =>
+          Effect.sync(() => {
+            manualUsageReads += 1;
+            return registryProviders;
+          }),
         refreshWorkspaceSnapshot: () => Effect.sync(() => registryProviders),
       }),
       Layer.mock(ProjectService.ProjectService)({
@@ -1551,6 +1557,17 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
         ).pipe(Layer.provide(configRpcServices)),
       ),
     );
+    for (const manual of [false, true]) {
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId(manual ? "manual-limits" : "automatic-limits"),
+        tag: WS_METHODS.serverRefreshProviders,
+        payload: manual ? { refreshManualUsageLimits: true } : {},
+        headers: Headers.empty,
+      });
+      yield* Queue.take(responses);
+      assert.equal(manualUsageReads, manual ? 1 : 0);
+    }
     const configRequest = RpcMessage.RequestId("config");
     yield* server.write(0, {
       _tag: "Request",

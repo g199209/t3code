@@ -7,7 +7,7 @@ import { expect, it, vi } from "vite-plus/test";
 type RefreshResult = AsyncResult.AsyncResult<void, string>;
 
 const state = vi.hoisted(() => ({
-  refresh: (_environmentId: string): Promise<RefreshResult> => {
+  refresh: (_environmentId: string, _manual?: boolean): Promise<RefreshResult> => {
     throw new Error("refresh not set up");
   },
 }));
@@ -17,8 +17,16 @@ vi.mock("../../state/server", async () => {
     serverEnvironment: {
       refreshProviders: {
         label: "refresh providers",
-        run: (_registry: unknown, input: { readonly environmentId: string }) =>
-          Effect.promise(() => state.refresh(input.environmentId)).pipe(
+        run: (
+          _registry: unknown,
+          input: {
+            readonly environmentId: string;
+            readonly input: { readonly refreshManualUsageLimits?: boolean };
+          },
+        ) =>
+          Effect.promise(() =>
+            state.refresh(input.environmentId, input.input.refreshManualUsageLimits),
+          ).pipe(
             Effect.flatMap((result) =>
               result._tag === "Failure" ? Effect.failCause(result.cause) : Effect.void,
             ),
@@ -37,7 +45,7 @@ import {
 const success: RefreshResult = AsyncResult.success(undefined);
 const failure: RefreshResult = AsyncResult.failure(Cause.fail("offline"));
 
-function setup(refresh: (environmentId: string) => Promise<RefreshResult>) {
+function setup(refresh: typeof state.refresh) {
   state.refresh = refresh;
   const registry = AtomRegistry.make();
   return {
@@ -54,9 +62,10 @@ it("keeps a newer environment failure when an older refresh finishes", async () 
   const a = EnvironmentId.make("mobile-limits-a");
   const b = EnvironmentId.make("mobile-limits-b");
   const pending = Promise.withResolvers<RefreshResult>();
-  const { registry, failures } = setup((environmentId) =>
-    environmentId === a ? pending.promise : Promise.resolve(failure),
-  );
+  const { registry, failures } = setup((environmentId, manual) => {
+    expect(manual).toBe(environmentId === a ? true : undefined);
+    return environmentId === a ? pending.promise : Promise.resolve(failure);
+  });
   failures([a, b]);
   const first = refreshEnvironmentLimits(registry, a);
   await refreshEnvironmentLimits(registry, b, { automatic: true });

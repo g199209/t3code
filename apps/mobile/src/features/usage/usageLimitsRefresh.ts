@@ -18,15 +18,13 @@ export async function refreshEnvironmentLimits(
   environmentId: EnvironmentId,
   options: { readonly automatic?: boolean } = {},
 ): Promise<void> {
-  // One refresh runs per environment at a time, so results land in the order
-  // they were started and the newest outcome always wins.
   const result = await refreshUsageLimits(
     environmentId,
     () =>
       runAtomCommand(
         registry,
         serverEnvironment.refreshProviders,
-        { environmentId, input: {} },
+        { environmentId, input: options.automatic ? {} : { refreshManualUsageLimits: true } },
         { reportFailure: false },
       ),
     options.automatic,
