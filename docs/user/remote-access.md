@@ -29,6 +29,8 @@ In Desktop, open **Settings → Environments → Add environment → SSH** and e
 
 Windows Desktop uploads its bundled Linux runtime when the host architecture matches and the corresponding release is absent. The host checks SHA-256, then caches the archive contents by version under `~/.t3/runtime/versions/`. For other hosts, install the matching HomeLab `t3` on the remote `PATH` or configure your own fork release mirror with `T3CODE_RELEASE_BASE_URL` on Desktop.
 
+When a WSL distro is available, Desktop uses its native SSH client to upload the archive. The distro needs a working SSH key and an SSH route to the same host, user, and port. The WSL alias can have a different name. Desktop continues to use the configured Windows SSH route for the regular connection and forwarding.
+
 Provider CLIs need to be on the remote non-interactive login shell's `PATH`. Check with `ssh user@example.com 'sh -lc "command -v codex opencode"'`. On macOS and Linux, a host that requires Duo or another interactive second factor can use an existing SSH ControlMaster connection. Configure `ControlMaster auto` and `ControlPath ~/.ssh/cm-%C` for the alias, and open a terminal SSH session before connecting in Desktop.
 
 Desktop publishes a LAN address for each WSL and saved SSH environment in **Settings → Environments**. Add that address once on your other device. Each environment keeps its Desktop port across restarts. Keep Desktop running to serve these addresses.

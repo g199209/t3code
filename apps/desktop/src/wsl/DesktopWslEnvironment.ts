@@ -179,7 +179,7 @@ const buildWslNodeEnvPreamble = (
 ensure_remote_node_path || true
 `;
 
-const runWslProcess = (
+export const runWslProcess = (
   args: ReadonlyArray<string>,
   stdin: Stream.Stream<Uint8Array, PlatformError.PlatformError>,
   timeout: Duration.Duration,
@@ -238,7 +238,7 @@ const runWslProcess = (
 };
 
 // wsl.exe re-escaping mangles quotes inside bash -lc scripts.
-const runWslShell = (
+export const runWslShell = (
   distro: string | null,
   bashScript: string,
   timeout: Duration.Duration,

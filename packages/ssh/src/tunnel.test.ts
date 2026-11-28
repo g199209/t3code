@@ -621,6 +621,51 @@ describe("ssh tunnel scripts", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.effect("uses the alternate transport only for the requested archive upload", () =>
+    Effect.gen(function* () {
+      const steps: string[] = [];
+      const target = { alias: "windows-alias", hostname: "devbox", username: "test", port: 22 };
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.sync(() => {
+          assert.strictEqual(command._tag, "StandardCommand");
+          if (command._tag === "StandardCommand") {
+            assert.isFalse(command.args.includes("--install-bundled-ssh-runtime"));
+          }
+          steps.push("launch");
+          return steps.length === 1
+            ? {
+                ...makeSuccessfulProcess(""),
+                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(75)),
+                stderr: Stream.make(new TextEncoder().encode("T3_SSH_BUNDLED_RUNTIME_REQUIRED\n")),
+              }
+            : makeSuccessfulProcess('{"remotePort":3773,"serverKind":"managed"}\n');
+        }),
+      );
+      const result = yield* SshTunnel.launchOrReuseRemoteServer(
+        target,
+        {},
+        {
+          ...ARCHIVE,
+          bundledArchive: {
+            path: "runtime.tar.gz",
+            platform: "linux-x64",
+            sha256: "a".repeat(64),
+            upload: ({ target: actual, archivePath, remoteCommandArgs }) =>
+              Effect.sync(() => {
+                assert.deepEqual(actual, target);
+                assert.equal(archivePath, "runtime.tar.gz");
+                assert.include(remoteCommandArgs, "--install-bundled-ssh-runtime");
+                steps.push("alternate upload");
+                return true;
+              }),
+          },
+        },
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+      assert.deepEqual(steps, ["launch", "alternate upload", "launch"]);
+      assert.equal(result.remotePort, 3773);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect("accepts launch JSON after remote shell startup noise", () => {
     const target = {
       alias: "devbox",

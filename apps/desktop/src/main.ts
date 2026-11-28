@@ -63,6 +63,7 @@ import * as DesktopPreReadyFileSystem from "./app/DesktopPreReadyFileSystem.ts";
 import * as DesktopPreReadyPlatform from "./app/DesktopPreReadyPlatform.ts";
 import * as DesktopShellEnvironment from "./shell/DesktopShellEnvironment.ts";
 import * as DesktopSshEnvironment from "./ssh/DesktopSshEnvironment.ts";
+import { makeWslBundledRuntimeUpload } from "./ssh/DesktopWslSshUpload.ts";
 import * as DesktopSshPasswordPrompts from "./ssh/DesktopSshPasswordPrompts.ts";
 import * as DesktopState from "./app/DesktopState.ts";
 import * as DesktopLegacyLocalStorage from "./app/DesktopLegacyLocalStorage.ts";
@@ -114,15 +115,25 @@ const layerDesktopSshEnvironment = Layer.unwrap(
   Effect.gen(function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const env = yield* HostProcess.Environment;
+    const wsl = yield* DesktopWslEnvironment.DesktopWslEnvironment;
     const bundledRuntime =
       environment.platform === "win32"
         ? yield* DesktopBackendConfiguration.readBundledWslRuntimeArchive(environment)
         : null;
     return DesktopSshEnvironment.layer({
       // Per connect: the login shell's environment is installed after this layer is built.
-      resolveCliRunner: Effect.sync(() =>
-        DesktopSshEnvironment.resolveDesktopSshCliRunner(environment, env, bundledRuntime),
-      ),
+      resolveCliRunner: Effect.sync(() => {
+        const runner = DesktopSshEnvironment.resolveDesktopSshCliRunner(
+          environment,
+          env,
+          bundledRuntime,
+        );
+        if (runner.bundledArchive === undefined) return runner;
+        return {
+          ...runner,
+          bundledArchive: { ...runner.bundledArchive, upload: makeWslBundledRuntimeUpload(wsl) },
+        };
+      }),
       resolveLauncherId: yield* Effect.cached(
         DesktopSshEnvironment.readOrCreateLauncherId(
           environment.path.join(environment.stateDir, "ssh-launcher-id"),

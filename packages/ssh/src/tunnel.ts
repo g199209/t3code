@@ -120,8 +120,21 @@ export interface RemoteT3RunnerOptions {
     readonly platform: "linux-x64" | "linux-arm64";
     readonly path: string;
     readonly sha256: string;
+    readonly upload?: BundledRuntimeUpload;
   };
 }
+
+/** Return false when this transport is unavailable and the usual SSH upload should run. */
+export type BundledRuntimeUpload = (input: {
+  readonly target: DesktopSshEnvironmentTarget;
+  readonly archivePath: string;
+  readonly remoteCommandArgs: ReadonlyArray<string>;
+  readonly timeoutMs: number;
+}) => Effect.Effect<
+  boolean,
+  SshCommandError,
+  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+>;
 
 export interface SshEnvironmentManagerOptions {
   readonly resolveCliRunner?: Effect.Effect<RemoteT3RunnerOptions>;
@@ -1363,18 +1376,29 @@ export const launchOrReuseRemoteServer = Effect.fn("ssh/tunnel.launchOrReuseRemo
                   ...sshRunnerLogFields(runner),
                   platform: bundled.platform,
                 });
-                yield* runSshCommand(target, {
-                  ...auth,
-                  remoteCommandArgs: [
-                    "sh",
-                    "-c",
-                    shellSingleQuote(buildRemoteT3RunnerScript(runner)),
-                    "sh",
-                    BUNDLED_RUNTIME_INSTALL_ARGUMENT,
-                  ],
-                  stdin: fileSystem.stream(bundled.path),
-                  timeoutMs: REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS,
-                });
+                const remoteCommandArgs = [
+                  "sh",
+                  "-c",
+                  shellSingleQuote(buildRemoteT3RunnerScript(runner)),
+                  "sh",
+                  BUNDLED_RUNTIME_INSTALL_ARGUMENT,
+                ];
+                const upload = yield* (
+                  bundled.upload?.({
+                    target,
+                    archivePath: bundled.path,
+                    remoteCommandArgs,
+                    timeoutMs: REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS,
+                  }) ?? Effect.succeed(false)
+                );
+                if (!upload) {
+                  yield* runSshCommand(target, {
+                    ...auth,
+                    remoteCommandArgs,
+                    stdin: fileSystem.stream(bundled.path),
+                    timeoutMs: REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS,
+                  });
+                }
                 return yield* launch;
               }),
           ),
