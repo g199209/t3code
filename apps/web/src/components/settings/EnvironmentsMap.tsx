@@ -56,6 +56,7 @@ import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { useDesktopLanForwards } from "~/state/desktopLanForwards";
 import {
   type EnvironmentPresentation,
   useEnvironments,
@@ -271,6 +272,7 @@ function useFleetGraph() {
   const gt = useGT();
   const m = useMessages();
   const { environments } = useEnvironments();
+  const desktopLanForwards = useDesktopLanForwards();
   const hosts = usePeerLinkHosts();
   const nowMinute = useNowMinute();
   const hostsKey = environmentIdsKey(hosts.map((host) => host.environmentId));
@@ -300,6 +302,7 @@ function useFleetGraph() {
     threadEnvironmentId: null,
     links: [],
     connect,
+    desktopLanForwards,
   });
   const machineById = new Map(machines.map((machine) => [machine.environmentId, machine]));
   const listByHost = new Map(hosts.map((host, index) => [host.environmentId, lists[index]]));

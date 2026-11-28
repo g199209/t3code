@@ -1,6 +1,7 @@
 import { errorDisplayMessage } from "./errors/translatable.ts";
 import {
   type AuthMcpClientAccess,
+  type DesktopLanForward,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type OrchestrationV2TurnItem,
@@ -87,10 +88,9 @@ export interface LinkableMachine {
   /** Whether the thread's environment already has a link to it. */
   readonly linked: boolean;
   /**
-   * Where the client knows it answers, most preferred first: the addresses it
-   * reports, then its saved routes, then its T3 Connect address. The server
-   * keeps only those that answer as this machine. Empty for a machine reached
-   * only over SSH or loopback, which name this client's device.
+   * The Desktop Hub address when published. Otherwise, the machine's reported
+   * addresses, saved routes and T3 Connect address, in that order. The server
+   * keeps only those that answer as this machine.
    */
   readonly urls: ReadonlyArray<string>;
 }
@@ -115,9 +115,13 @@ export function linkableMachines(input: {
   readonly threadEnvironmentId: EnvironmentId | null;
   readonly links: ReadonlyArray<Pick<PeerLinkSummary, "environmentId" | "status">>;
   readonly connect: ReadonlyMap<string, RelayDiscoveredEnvironment>;
+  readonly desktopLanForwards?: ReadonlyArray<DesktopLanForward>;
 }): ReadonlyArray<LinkableMachine> {
   const linkedIds = new Set(
     input.links.flatMap((link) => (link.status === "expired" ? [] : [link.environmentId])),
+  );
+  const forwarded = new Map(
+    input.desktopLanForwards?.map(({ environmentId, url }) => [environmentId, url]),
   );
   const saved = input.environments
     .filter((environment) => environment.environmentId !== input.threadEnvironmentId)
@@ -130,6 +134,7 @@ export function linkableMachines(input: {
         return url === null ? [] : [url];
       });
       const connect = input.connect.get(environment.environmentId)?.environment.endpoint;
+      const hubUrl = forwarded.get(environment.environmentId);
       return {
         environmentId: environment.environmentId,
         label: environment.entry.target.label,
@@ -137,13 +142,16 @@ export function linkableMachines(input: {
         connected: environment.connection.phase === "connected",
         connectOnly: false,
         linked: linkedIds.has(environment.environmentId),
-        urls: [
-          ...new Set([
-            ...reported,
-            ...routes,
-            ...(connect === undefined ? [] : [connect.httpBaseUrl]),
-          ]),
-        ].filter((url) => !isLoopbackUrl(url)),
+        urls:
+          hubUrl === undefined
+            ? [
+                ...new Set([
+                  ...reported,
+                  ...routes,
+                  ...(connect === undefined ? [] : [connect.httpBaseUrl]),
+                ]),
+              ].filter((url) => !isLoopbackUrl(url))
+            : [hubUrl],
       };
     });
   const savedIds = new Set<string>(saved.map((machine) => machine.environmentId));

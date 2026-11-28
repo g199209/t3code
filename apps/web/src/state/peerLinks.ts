@@ -16,6 +16,7 @@ import { useContext, useEffect, useEffectEvent } from "react";
 
 import { useNowMinute } from "../hooks/useNowMinute";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { useDesktopLanForwards } from "./desktopLanForwards";
 import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";
 import { useEnvironmentIdentities, useEnvironments } from "./environments";
 import { environmentPresentations } from "./presentation";
@@ -90,6 +91,7 @@ export function usePeerLinkHosts() {
  */
 export function useLinkableMachines(environmentId: EnvironmentId, enabled: boolean) {
   const { environments } = useEnvironments();
+  const desktopLanForwards = useDesktopLanForwards();
   const discovery = useAtomValue(relayEnvironmentDiscovery.stateValueAtom);
   const refreshDiscovery = useAtomCommand(relayEnvironmentDiscovery.refresh, {
     reportFailure: false,
@@ -110,6 +112,7 @@ export function useLinkableMachines(environmentId: EnvironmentId, enabled: boole
     threadEnvironmentId: environmentId,
     links: links.data?.links ?? [],
     connect: discovery.environments,
+    desktopLanForwards,
   });
 }
 
@@ -156,6 +159,7 @@ export function useLinkBackOffers(
   enabled: boolean,
 ) {
   const { environments } = useEnvironments();
+  const desktopLanForwards = useDesktopLanForwards();
   const discovery = useAtomValue(relayEnvironmentDiscovery.stateValueAtom);
   const writable = useEnvironmentsWithScope(environments, AuthAccessWriteScope);
   const source = linkableMachines({
@@ -163,6 +167,7 @@ export function useLinkBackOffers(
     threadEnvironmentId: null,
     links: [],
     connect: discovery.environments,
+    desktopLanForwards,
   }).find((machine) => machine.environmentId === sourceId);
   const wanted = new Set(targetIds);
   const targets = environments.filter((environment) => wanted.has(environment.environmentId));

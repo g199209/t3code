@@ -189,6 +189,26 @@ const discovered = (
 });
 
 describe("linkableMachines", () => {
+  it("uses the Desktop Hub for both sides of a WSL and SSH link", () => {
+    const wsl = presentation("environment-wsl", "WSL", {
+      reported: ["http://172.26.56.18:3774"],
+      saved: ["http://172.26.48.1:3774", "http://127.0.0.1:3774"],
+    });
+    const ssh = presentation("environment-ssh", "quantlab2");
+    const desktopLanForwards = [
+      { environmentId: wsl.environmentId, url: "http://10.42.10.1:3774" },
+      { environmentId: ssh.environmentId, url: "http://10.42.10.1:3775" },
+    ];
+    const options = { environments: [wsl, ssh], links: [], connect: new Map(), desktopLanForwards };
+
+    expect(
+      linkableMachines({ ...options, threadEnvironmentId: ssh.environmentId })[0]?.urls,
+    ).toEqual([desktopLanForwards[0]!.url]);
+    expect(
+      linkableMachines({ ...options, threadEnvironmentId: wsl.environmentId })[0]?.urls,
+    ).toEqual([desktopLanForwards[1]!.url]);
+  });
+
   it("lists the other machines with reported addresses before saved ones, once each", () => {
     const here = presentation("environment-here", "Here", { saved: ["http://localhost:3773"] });
     // A loopback address would name the linking server itself, so it is no address of the VPS.
