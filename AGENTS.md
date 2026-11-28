@@ -24,6 +24,8 @@ Codex 和 OpenCode 2.x 的普通 New Session 直接创建于原生 harness 使�
 
 `scripts/lib/tagged-source-version.ts` 的 `homeLabRelease` 记录当前 base、revision 和 Android `versionCode`。同步到新 base 时默认解析为 `homelab.1`，发布新的 APK 时继续递增 `androidVersionCode`。运行 `bash scripts/release-homelab.sh` 会从这份 metadata 读取版本，为 Desktop、Web/Server 和 CLI archive 设置同一个版本，并将 APK 内嵌到 Windows 安装包。
 
+用户要求 commit 且本次包含影响发布产物运行行为的实质代码修改时，提交前更新 `homeLabRelease`，并将 metadata 纳入同一次 commit。沿用同一 upstream base 时将 `revision` 加 1，upstream base 变化时更新 `baseVersion` 并将 `revision` 设为 1。每次将 `androidVersionCode` 加 1，跨 upstream base 继续递增。仅文档、格式或构建流程调整沿用当前 metadata。commit 到更新 metadata 为止，`scripts/release-homelab.sh` 由用户自行运行。
+
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 
 You can think of T3 Code as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.
