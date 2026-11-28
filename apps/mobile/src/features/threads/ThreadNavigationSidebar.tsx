@@ -276,32 +276,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const projectRefs = selectedProjectScope?.projectRefs ?? null;
-  const androidList = useAndroidChatList({
-    enabled: grouped,
-    visible: props.visible,
-    projects,
-    threads: launchingThreads,
-    pendingTasks,
-    environmentId: options.selectedEnvironmentId,
-    projectRefs,
-    environmentLabels: new Map(
-      environments.map(({ environmentId, label }) => [environmentId, label]),
-    ),
-    now,
-    settlementEnvironmentIds,
-    snoozeEnvironmentIds,
-    queuedThreadKeys,
-    pendingOrder,
-    pinReorderEnvironmentIds,
-  });
   const {
     layout: threadListV2Layout,
-    items: threadListV2Items,
+    items: flatItems,
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    threads: grouped ? [] : launchingThreads,
-    pendingTasks: grouped ? [] : pendingTasks,
+    threads: launchingThreads,
+    pendingTasks: pendingTasks,
     environmentId: options.selectedEnvironmentId,
     projectRefs,
     searchQuery: props.searchQuery,
@@ -312,20 +294,21 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     activeReorderEnvironmentIds,
     queuedThreadKeys,
     settledLimit: settledVisibleCount,
+    prioritizePins: grouped,
     now,
     pendingOrder,
     shelfPreferencesLoaded,
     workingShelfEnabled: !androidChats && workingShelfEnabled,
     workingShelfExpanded,
-    snoozedShelfExpanded,
-    settledShelfExpanded: !grouped && settledShelfExpanded,
+    snoozedShelfExpanded: grouped || snoozedShelfExpanded,
+    settledShelfExpanded,
     selectedThreadKey,
   });
-  const listItems: readonly SidebarListItem[] = grouped
-    ? androidList.items
-    : settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
+  const androidList = useAndroidChatList({ enabled: grouped, items: flatItems, projectScopes });
+  const listItems: readonly SidebarListItem[] =
+    settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
       ? [
-          ...threadListV2Items,
+          ...androidList.items,
           {
             type: "v2-show-more",
             key: "v2-show-more",
@@ -337,7 +320,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 : {}),
           },
         ]
-      : threadListV2Items;
+      : androidList.items;
 
   const handleSwipeableWillOpen = (methods: SwipeableMethods) => {
     if (openSwipeableRef.current !== methods) {
@@ -403,10 +386,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     if (previous.type === "v2-show-more" && item.type === "v2-show-more") {
       return previous.hiddenCount === item.hiddenCount && previous.state === item.state;
     }
-    if (
-      (item.type === "android-chat-group" || item.type === "android-chat-older") &&
-      previous.type !== "v2-show-more"
-    ) {
+    if (item.type === "android-chat-group" && previous.type !== "v2-show-more") {
       return androidChatListItemsAreEqual(previous, item);
     }
     return false;
@@ -414,15 +394,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const renderListItem = ({ item }: { readonly item: SidebarListItem }) => {
     switch (item.type) {
       case "android-chat-group":
-      case "android-chat-older":
-        return (
-          <AndroidChatGroupRow
-            item={item}
-            pane="sidebar"
-            onToggle={androidList.toggle}
-            onShowMore={androidList.showMore}
-          />
-        );
+        return <AndroidChatGroupRow item={item} pane="sidebar" onToggle={androidList.toggle} />;
       case "v2-pending": {
         const pendingScopeKey = scopedProjectKey(
           item.pendingTask.environmentId,
@@ -456,7 +428,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             simultaneousSwipeGesture={sidebarScrollGesture}
           />
         );
-        return grouped ? <View className="ms-6">{row}</View> : row;
+        return grouped ? <View className="ms-3">{row}</View> : row;
       }
       case "v2-thread": {
         const thread = item.item.thread;
@@ -537,7 +509,13 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             simultaneousSwipeGesture={sidebarScrollGesture}
           />
         );
-        return grouped && !item.item.pinned ? <View className="ms-6">{row}</View> : row;
+        return grouped &&
+          !item.item.pinned &&
+          (item.item.variant === "card" || item.item.snoozed) ? (
+          <View className="ms-3">{row}</View>
+        ) : (
+          row
+        );
       }
       case "v2-working-shelf":
         return (

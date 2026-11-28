@@ -419,32 +419,14 @@ export function HomeScreen(props: HomeScreenProps) {
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const projectRefs = v2ScopedProjectGroup?.projectRefs ?? null;
-  const androidList = useAndroidChatList({
-    enabled: grouped,
-    visible: props.visible,
-    projects,
-    threads: props.threads,
-    pendingTasks: props.pendingTasks,
-    environmentId: props.selectedEnvironmentId,
-    projectRefs,
-    environmentLabels: new Map(
-      props.environments.map(({ environmentId, label }) => [environmentId, label]),
-    ),
-    now,
-    settlementEnvironmentIds,
-    snoozeEnvironmentIds,
-    queuedThreadKeys,
-    pendingOrder,
-    pinReorderEnvironmentIds,
-  });
   const {
     layout: threadListV2Layout,
     items: flatItems,
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    threads: grouped ? [] : props.threads,
-    pendingTasks: grouped ? [] : props.pendingTasks,
+    threads: props.threads,
+    pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs,
     searchQuery: props.searchQuery,
@@ -455,16 +437,18 @@ export function HomeScreen(props: HomeScreenProps) {
     activeReorderEnvironmentIds,
     queuedThreadKeys,
     settledLimit: settledVisibleCount,
+    prioritizePins: grouped,
     now,
     pendingOrder,
     shelfPreferencesLoaded,
     workingShelfEnabled: !androidChats && workingShelfEnabled,
     workingShelfExpanded,
-    snoozedShelfExpanded,
-    settledShelfExpanded: !grouped && settledShelfExpanded,
+    snoozedShelfExpanded: grouped || snoozedShelfExpanded,
+    settledShelfExpanded,
     selectedThreadKey,
   });
-  const threadListV2Items = grouped ? androidList.items : flatItems;
+  const androidList = useAndroidChatList({ enabled: grouped, items: flatItems, projectScopes });
+  const threadListV2Items = androidList.items;
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
   const { onSelectThread } = props;
@@ -491,13 +475,12 @@ export function HomeScreen(props: HomeScreenProps) {
   }, [activateVisibleRows, swipeEnabled, threadListV2Items]);
 
   const renderV2Item = ({ item }: { readonly item: ChatsListItem }) => {
-    if (item.type === "android-chat-group" || item.type === "android-chat-older") {
+    if (item.type === "android-chat-group") {
       return (
         <AndroidChatGroupRow
           item={item}
           pane={sidebarSurface ? "sidebar" : "screen"}
           onToggle={androidList.toggle}
-          onShowMore={androidList.showMore}
         />
       );
     }
@@ -535,7 +518,7 @@ export function HomeScreen(props: HomeScreenProps) {
           activationKey={item.key}
         />
       );
-      return grouped ? <View className="ms-6">{row}</View> : row;
+      return grouped ? <View className="ms-3">{row}</View> : row;
     }
     if (item.type === "v2-working-shelf") {
       return (
@@ -640,7 +623,11 @@ export function HomeScreen(props: HomeScreenProps) {
         activationKey={item.key}
       />
     );
-    return grouped && !item.item.pinned ? <View className="ms-6">{row}</View> : row;
+    return grouped && !item.item.pinned && (item.item.variant === "card" || item.item.snoozed) ? (
+      <View className="ms-3">{row}</View>
+    ) : (
+      row
+    );
   };
   const v2KeyExtractor = (item: ChatsListItem) => item.key;
 
@@ -840,7 +827,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 // Lifted above the rows so an iOS filter menu's dismissal morph is not covered.
                 ListHeaderComponentStyle={{ zIndex: 1 }}
                 ListFooterComponent={
-                  !grouped && settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0 ? (
+                  settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0 ? (
                     <ThreadListV2ShowMoreRow
                       hiddenCount={threadListV2Layout.hiddenSettledCount}
                       {...(olderSettledShelf.loading

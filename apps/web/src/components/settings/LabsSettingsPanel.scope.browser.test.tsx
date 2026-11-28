@@ -110,7 +110,7 @@ const [group] = buildSidebarProjectSnapshots({
   resolveEnvironmentLabel: () => "Desk",
 });
 
-it("keeps obsolete sidebar layout controls hidden even with saved settings", async () => {
+it("shows Boring sidebar device preferences read-only while a project is selected", async () => {
   await ensureClientSettingsHydrated();
   await persistClientSettingsPatch(
     { boringSidebarEnabled: true, boringSidebarMultilineRows: false },
@@ -124,6 +124,6 @@ it("keeps obsolete sidebar layout controls hidden even with saved settings", asy
   );
 
   for (const name of ["Boring sidebar (group by project)", "Two-line folder rows"]) {
-    await expect.element(screen.getByRole("switch", { name })).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name }).element().closest("[inert]")).not.toBeNull();
   }
 });

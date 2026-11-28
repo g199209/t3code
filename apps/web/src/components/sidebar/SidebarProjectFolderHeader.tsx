@@ -39,7 +39,6 @@ export function sidebarFolderRowId(projectKey: string) {
  * closed folder still says when a hidden thread needs you.
  */
 export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHeader(props: {
-  parentRow?: string;
   group: SidebarProjectSnapshot;
   collapsed: boolean;
   hiddenThreads: readonly EnvironmentThreadShell[];
@@ -73,15 +72,11 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   return (
     <li
       data-testid="sidebar-project-folder"
-      className={cn(
-        "group/project-folder relative mt-2 list-none first:mt-0",
-        props.parentRow && "ms-3",
-      )}
+      className="group/project-folder relative mt-2 list-none first:mt-0"
     >
       <button
         type="button"
         data-sidebar-row={rowId}
-        data-sidebar-parent={props.parentRow}
         aria-expanded={!collapsed}
         onClick={() => props.onToggle(group)}
         onContextMenu={(event) => {

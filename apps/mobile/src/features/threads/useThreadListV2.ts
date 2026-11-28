@@ -58,6 +58,7 @@ export function useThreadListV2(input: {
   readonly activeReorderEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly queuedThreadKeys: ReadonlySet<string>;
   readonly settledLimit: number;
+  readonly prioritizePins?: boolean;
   readonly now: string;
   readonly pendingOrder: LayoutInput["pendingOrder"];
   readonly shelfPreferencesLoaded: boolean;
@@ -93,6 +94,7 @@ export function useThreadListV2(input: {
         ordered: getThreadListV2OrderedSection({
           threads,
           section,
+          prioritizePins: input.prioritizePins === true,
           pendingOrder: input.pendingOrder,
           now: layoutTime,
           settlementEnvironmentIds: input.settlementEnvironmentIds,
@@ -107,6 +109,7 @@ export function useThreadListV2(input: {
   }, [
     threads,
     input.pendingOrder,
+    input.prioritizePins,
     input.pinReorderEnvironmentIds,
     input.activeReorderEnvironmentIds,
     layoutTime,
@@ -145,6 +148,7 @@ export function useThreadListV2(input: {
         snoozeEnvironmentIds: input.snoozeEnvironmentIds,
         queuedThreadKeys: input.queuedThreadKeys,
         settledLimit: input.settledLimit,
+        prioritizePins: input.prioritizePins === true,
         now: layoutTime,
         workingShelfEnabled,
         workingShelfExpanded: input.workingShelfExpanded,
@@ -177,6 +181,7 @@ export function useThreadListV2(input: {
       input.snoozeEnvironmentIds,
       input.queuedThreadKeys,
       input.settledLimit,
+      input.prioritizePins,
       layoutTime,
       workingShelfEnabled,
       input.workingShelfExpanded,

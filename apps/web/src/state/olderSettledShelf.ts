@@ -5,6 +5,7 @@ import {
   settledShelfFrontier,
   sortOlderSettledScopes,
   unloadedOlderSettledCount,
+  wantedOlderSettledPages,
   type OlderSettledScope,
 } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
@@ -15,27 +16,11 @@ import { olderSettledThreads, threadFamilies } from "./threads";
 
 const NO_PAGES: ReadonlyMap<EnvironmentId, number> = new Map();
 
-/** Mounts requested page rows while their project is visible. */
-export function useOlderSettledPageRows(
-  scopes: ReadonlyArray<{ readonly scope: OlderSettledScope; readonly pages: number }>,
-) {
-  const key = JSON.stringify(scopes.filter(({ pages }) => pages > 0));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mounts the requested older settled pages into the thread family registry while shown
-  useEffect(() => {
-    const release = (JSON.parse(key) as typeof scopes).map(({ scope, pages }) =>
-      threadFamilies.mountRows(
-        appAtomRegistry,
-        scope.environmentId,
-        olderSettledThreads.rowsKey(scope, pages),
-        olderSettledThreads.pageRowsAtom(scope, pages),
-      ),
-    );
-    return () => {
-      for (const close of release) close();
-    };
-  }, [key]);
-}
-
+/**
+ * The Settled shelf for one scope when shells leave older settled threads out: which rows it may
+ * list, how many threads it holds in all, and the pages read below each environment's cut, whose
+ * rows merge into the thread list. `useOlderSettledShelfGrowth` reads the next pages.
+ */
 export function useOlderSettledShelf(input: {
   readonly scopes: ReadonlyArray<OlderSettledScope>;
   /** A collapsed shelf mounts no pages, so a reconnect reads none; expanding restores them. */
@@ -51,8 +36,26 @@ export function useOlderSettledShelf(input: {
     scope,
     pages: pages.get(scope.environmentId) ?? 0,
   }));
+  const shelfKey = JSON.stringify(shelfScopes);
   const shelf = useAtomValue(olderSettledThreads.shelfAtom(shelfScopes));
-  useOlderSettledPageRows(shelfScopes);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mounts the requested older settled pages into the thread family registry while shown
+  useEffect(() => {
+    const releases = (JSON.parse(shelfKey) as typeof shelfScopes).flatMap(({ scope, pages }) =>
+      pages === 0
+        ? []
+        : [
+            threadFamilies.mountRows(
+              appAtomRegistry,
+              scope.environmentId,
+              olderSettledThreads.rowsKey(scope, pages),
+              olderSettledThreads.pageRowsAtom(scope, pages),
+            ),
+          ],
+    );
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [shelfKey]);
 
   const olderOf = (environmentId: EnvironmentId) => shelf.get(environmentId)?.older ?? null;
   const pagesOf = (environmentId: EnvironmentId) => shelf.get(environmentId)?.pages;
@@ -75,6 +78,24 @@ export function useOlderSettledShelf(input: {
       }
     },
   };
+}
+
+/** Reads the next pages while the shelf lists fewer rows than it shows. */
+export function useOlderSettledShelfGrowth(
+  shelf: ReturnType<typeof useOlderSettledShelf>,
+  listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>,
+) {
+  const wanted = wantedOlderSettledPages({
+    requested: shelf.pages,
+    environments: shelf.environments,
+    listedCount: listedSettledThreads.length,
+    visibleCount: shelf.visibleCount,
+  });
+  const { grow, pages } = shelf;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests more older settled pages when the listed threads cannot fill the visible count
+  useEffect(() => {
+    if (wanted !== pages) grow(wanted);
+  }, [wanted, pages, grow]);
 }
 
 /**

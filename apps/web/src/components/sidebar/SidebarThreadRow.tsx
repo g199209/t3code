@@ -811,17 +811,13 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     wokeAtDate !== null &&
     (lastVisitedDate === null || lastVisitedDate < wokeAtDate) &&
     thread.settledOverride !== "settled";
-  const shouldRecede =
-    status !== "preparing" &&
-    status !== "working" &&
-    status !== "waiting" &&
-    shouldRecedeSidebarThread({
-      status,
-      isUnread,
-      isWoke,
-      isActive: props.isActive,
-      isSelected,
-    });
+  const shouldRecede = shouldRecedeSidebarThread({
+    status,
+    isUnread,
+    isWoke,
+    isActive: props.isActive,
+    isSelected,
+  });
   const topStatus =
     status === "preparing" || status === "working"
       ? {
@@ -1345,7 +1341,6 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         {...(fileDropHandlers ?? {})}
         className={cn(
           "list-none [content-visibility:auto] [contain-intrinsic-size:auto_--spacing(9)]",
-          props.navigationParent?.startsWith("folder:") && (inFolder ? "ms-3" : "ms-6"),
           metaLine !== null && multiline && "[contain-intrinsic-size:auto_--spacing(13.5)]",
           sortable?.isDragging && "relative z-20",
         )}

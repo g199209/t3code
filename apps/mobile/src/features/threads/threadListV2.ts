@@ -726,6 +726,7 @@ export function buildThreadListV2Items(input: {
   readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly snoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly settledLimit?: number;
+  readonly prioritizePins?: boolean;
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
   readonly workingShelfExpanded?: boolean;
@@ -796,6 +797,10 @@ export function buildThreadListV2Items(input: {
       });
       if (input.matchedThreadKeys?.has(key) !== true) continue;
       contentOnlyThreadKeys.add(key);
+    }
+    if (input.prioritizePins === true && thread.pinnedAt != null) {
+      pinned.push(thread);
+      continue;
     }
     const supportsSettlement = input.settlementEnvironmentIds?.has(thread.environmentId) ?? true;
     const supportsSnooze = input.snoozeEnvironmentIds?.has(thread.environmentId) ?? true;
@@ -915,12 +920,21 @@ export function buildThreadListV2Items(input: {
     "pinned",
     pending,
   )) {
+    const snoozedPin =
+      input.prioritizePins === true &&
+      (input.snoozeEnvironmentIds?.has(thread.environmentId) ?? true) &&
+      effectiveSnoozed(thread, { now });
+    const settledPin =
+      input.prioritizePins === true &&
+      (input.settlementEnvironmentIds?.has(thread.environmentId) ?? true) &&
+      thread.settledOverride === "settled" &&
+      queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true;
     items.push({
       thread,
-      variant: "card",
-      snoozed: false,
+      variant: snoozedPin || settledPin ? "slim" : "card",
+      snoozed: snoozedPin,
       pinned: true,
-      wokeAt: resolveThreadListV2WokeAt(thread, { now }),
+      wokeAt: snoozedPin || settledPin ? null : resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
     });
   }

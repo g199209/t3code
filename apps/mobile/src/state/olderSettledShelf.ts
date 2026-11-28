@@ -19,7 +19,7 @@ import { olderSettledThreads, threadFamilies } from "./threads";
 const NO_PAGES: ReadonlyMap<EnvironmentId, number> = new Map();
 const NO_OLDER_SETTLED: Atom.Atom<OlderSettled | null> = Atom.make(null);
 
-export function useOlderSettledPageRows(
+function useOlderSettledPageRows(
   scopes: ReadonlyArray<{
     readonly scope: OlderSettledScope;
     readonly pages: number;
