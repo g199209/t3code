@@ -956,13 +956,18 @@ function withReplayRequestId(
     : entry;
 }
 
-it.effect("attaches an external Codex turn to its T3 run without sending a new native turn", () =>
+const sharedQueueScenarios = ["auto-drained", "interrupted", "already queued"] as const;
+const testSharedCodexQueue = (scenario: (typeof sharedQueueScenarios)[number]) =>
   Effect.gen(function* () {
-    const scenario = "shared-native-turn";
+    const nativeStatus = scenario === "auto-drained" ? "completed" : "interrupted";
     const nativeThreadId = "codex-native-thread";
     const nativeTurnId = "codex-native-turn";
     const queuedTurnId = "codex-queued-turn";
     const queuedMessageId = MessageId.make("shared-queue-message");
+    const queuedSubmission = {
+      id: "shared-queue-submission",
+      clientUserMessageId: `t3-code:${queuedMessageId}`,
+    };
     const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
     const emit = (frame: unknown) =>
       Queue.offer(input, new TextEncoder().encode(JSON.stringify(frame) + "\n"));
@@ -976,7 +981,7 @@ it.effect("attaches an external Codex turn to its T3 run without sending a new n
       { id: "legacy-turn", text: "Already shown in T3" },
       { id: nativeTurnId, text: "From Codex App" },
     ].map(({ id, text }) => ({
-      ...makeCodexReplayTurn({ id, status: "completed" }),
+      ...makeCodexReplayTurn({ id, status: id === nativeTurnId ? nativeStatus : "completed" }),
       itemsView: "full",
       items: [
         {
@@ -1000,16 +1005,32 @@ it.effect("attaches an external Codex turn to its T3 run without sending a new n
             };
             requests.push(frame.method);
             if (frame.method === "thread/queue/list") {
-              yield* emit({ id: frame.id, result: { data: [], nextCursor: null } });
+              yield* emit({
+                id: frame.id,
+                result: {
+                  data: scenario === "already queued" ? [queuedSubmission] : [],
+                  nextCursor: null,
+                },
+              });
               return;
             }
             if (frame.method === "thread/queue/add") {
-              const turn = makeCodexReplayTurn({ id: queuedTurnId, status: "inProgress" });
               assert.deepEqual(frame.params, {
                 threadId: nativeThreadId,
-                clientUserMessageId: `t3-code:${queuedMessageId}`,
+                clientUserMessageId: queuedSubmission.clientUserMessageId,
                 input: [{ type: "text", text: "From T3" }],
               });
+              if (scenario !== "auto-drained") {
+                yield* emit({ id: frame.id, result: { queuedSubmission } });
+                return;
+              }
+            }
+            if (frame.method === "thread/queue/start") {
+              // Without a submission ID, Codex starts from the FIFO head.
+              assert.deepEqual(frame.params, { threadId: nativeThreadId });
+            }
+            if (frame.method === "thread/queue/add" || frame.method === "thread/queue/start") {
+              const turn = makeCodexReplayTurn({ id: queuedTurnId, status: "inProgress" });
               yield* emit({ method: "turn/started", params: { threadId: nativeThreadId, turn } });
               yield* emit({
                 method: "item/started",
@@ -1032,11 +1053,15 @@ it.effect("attaches an external Codex turn to its T3 run without sending a new n
                   turn: makeCodexReplayTurn({ id: queuedTurnId, status: "completed" }),
                 },
               });
-              // The native turn already executed even though its enqueue request returned an error.
-              yield* emit({
-                id: frame.id,
-                error: { code: -32000, message: "Reply lost after acceptance" },
-              });
+              if (frame.method === "thread/queue/add") {
+                // Codex executed the turn before the enqueue reply was lost.
+                yield* emit({
+                  id: frame.id,
+                  error: { code: -32000, message: "Reply lost after acceptance" },
+                });
+              } else {
+                yield* emit({ id: frame.id, result: { queuedSubmission, turn } });
+              }
               return;
             }
             const response = preamble.find(
@@ -1117,7 +1142,7 @@ it.effect("attaches an external Codex turn to its T3 run without sending a new n
       method: "turn/completed",
       params: {
         threadId: nativeThreadId,
-        turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+        turn: makeCodexReplayTurn({ id: nativeTurnId, status: nativeStatus }),
       },
     });
     const request = yield* Deferred.await(offered);
@@ -1170,7 +1195,11 @@ it.effect("attaches an external Codex turn to its T3 run without sending a new n
     );
     assert.lengthOf(
       requests.filter((method) => method === "thread/queue/add"),
-      1,
+      scenario === "already queued" ? 0 : 1,
+    );
+    assert.lengthOf(
+      requests.filter((method) => method === "thread/queue/start"),
+      scenario === "auto-drained" ? 0 : 1,
     );
     assert.notInclude(requests, "turn/start");
   }).pipe(
@@ -1182,7 +1211,11 @@ it.effect("attaches an external Codex turn to its T3 run without sending a new n
         McpProviderSessions.layer,
       ),
     ),
-  ),
+  );
+
+it.effect.each(sharedQueueScenarios)(
+  "attaches a native Codex turn and sends T3 input through the shared queue (%s)",
+  testSharedCodexQueue,
 );
 
 describe("CodexAdapterV2 process exit", () => {

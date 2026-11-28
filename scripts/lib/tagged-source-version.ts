@@ -8,7 +8,7 @@ export const releasePackageFiles = [
   "packages/contracts/package.json",
 ] as const;
 
-const homeLabRelease = { baseVersion: "0.1.13", revision: 1 } as const;
+const homeLabRelease = { baseVersion: "0.1.13", revision: 5 } as const;
 
 export function resolveHomeLabSourceVersion(repoRoot: string, manifestVersion: string): string {
   const version = resolveTaggedSourceVersion(repoRoot, manifestVersion);

@@ -8564,14 +8564,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           appThreadByNativeThread.set(threadId, turnInput.threadId);
           queuedSharedInputs.set(messageId, turnInput);
 
+          let interrupted: boolean | undefined;
           const recover = Effect.gen(function* () {
             const queued = yield* CodexSharedTransport.findQueuedInput(
               client.raw,
               threadId,
               clientUserMessageId,
             ).pipe(withAppServerDeadline("thread/queue/list"));
-            if (queued !== undefined || !queuedSharedInputs.has(messageId)) return true;
+            if (queued !== undefined) {
+              interrupted = undefined;
+              return true;
+            }
+            if (!queuedSharedInputs.has(messageId)) return true;
             const turns = yield* readSharedTurns(threadId);
+            interrupted = turns.at(-1)?.status === "interrupted";
             if (!queuedSharedInputs.has(messageId)) return true;
             const nativeTurn = turns.find((turn) =>
               turn.items.some(
@@ -8633,6 +8639,38 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }),
             ),
           );
+
+          // Interrupt leaves the native queue paused. An explicit new send
+          // resumes it from the head after Codex has accepted the message.
+          if (queuedSharedInputs.get(messageId) === turnInput) {
+            yield* Effect.gen(function* () {
+              const shouldResume =
+                interrupted ??
+                (yield* readSharedTurns(threadId, true)).at(-1)?.status === "interrupted";
+              if (shouldResume && queuedSharedInputs.get(messageId) === turnInput) {
+                yield* client.raw
+                  .request("thread/queue/start", { threadId })
+                  .pipe(withAppServerDeadline("thread/queue/start"));
+              }
+            }).pipe(
+              Effect.catch((cause) => {
+                if (
+                  isCodexAppServerRequestError(cause) &&
+                  cause.code === -32600 &&
+                  (cause.errorMessage === "thread already has an active or pending turn" ||
+                    cause.errorMessage === "queue is empty")
+                ) {
+                  return Effect.void;
+                }
+                // The message is already queued and may still run from a native client.
+                return Effect.logWarning("orchestration-v2.codex-queue-resume-failed", {
+                  threadId,
+                  messageId,
+                  cause,
+                });
+              }),
+            );
+          }
         });
 
         /** Starts a turn and then activates its paused goal; Stop cancels activation. */
