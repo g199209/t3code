@@ -125,11 +125,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
     }),
   );
   it.effect.each([
-    { desktopAppUpdate: false, advertised: undefined },
-    { desktopAppUpdate: true, advertised: true },
-  ])(
-    "advertises desktop app updates only when the desktop can install them ($desktopAppUpdate)",
-    ({ desktopAppUpdate, advertised }) =>
+    { platform: "linux", desktopAppUpdate: false, advertised: undefined, local: undefined },
+    { platform: "linux", desktopAppUpdate: true, advertised: true, local: undefined },
+    { platform: "win32", desktopAppUpdate: true, advertised: true, local: true },
+  ] as const)(
+    "advertises desktop updates supported by $platform ($desktopAppUpdate)",
+    ({ platform, desktopAppUpdate, advertised, local }) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const baseDir = yield* fs.makeTempDirectoryScoped();
@@ -153,17 +154,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
             ),
           ),
           Effect.provideService(HostProcess.Environment, {}),
+          Effect.provideService(HostProcess.Platform, platform),
         );
         const capabilities = descriptor.capabilities;
         expect({
           serverSelfUpdate: capabilities.serverSelfUpdate,
           desktopAppUpdate: capabilities.desktopAppUpdate,
+          desktopLocalUpdate: capabilities.desktopLocalUpdate,
           desktopAppChannelSwitch: capabilities.desktopAppChannelSwitch,
           serverSelfUpdateProgress: capabilities.serverSelfUpdateProgress,
         }).toEqual({
           serverSelfUpdate: "desktop-managed",
           desktopAppUpdate: advertised,
-          desktopAppChannelSwitch: advertised,
+          desktopLocalUpdate: local,
+          desktopAppChannelSwitch: local ? undefined : advertised,
           serverSelfUpdateProgress: advertised,
         });
       }),

@@ -14,13 +14,19 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopRemoteUpdates from "./DesktopRemoteUpdates.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
+import { startHomeLabDesktopInstaller } from "./HomeLabDesktopInstaller.ts";
 import { makeHarness } from "./updatesTestHarness.ts";
+
+vi.mock("./HomeLabDesktopInstaller.ts", () => ({
+  startHomeLabDesktopInstaller: vi.fn(() => Effect.void),
+}));
 
 // Updater runPromise handlers need real microtasks between test-runtime fiber yields.
 const settle = Effect.gen(function* () {
@@ -82,6 +88,48 @@ function terminalReports(reports: DesktopUpdateStatusReport[]): DesktopUpdateSta
 }
 
 describe("DesktopRemoteUpdates", () => {
+  it.effect("hands the approved local installer off only after the phone commits", () => {
+    const version = "0.1.13-homelab.11";
+    const installerPath = `/publish/T3-Code-${version}-x64.exe`;
+    const harness = makeHarness({
+      platform: "win32",
+      appVersion: "0.1.13-homelab.10",
+      localRelease: { version, installerPath },
+      policy: {
+        mode: "off",
+        feedUrl: undefined,
+        allowNightly: false,
+        localInstaller: true,
+        message: "Upstream updates are disabled.",
+      },
+    });
+    const installer = vi.mocked(startHomeLabDesktopInstaller);
+    installer.mockClear();
+
+    return runRemoteUpdatesTest(harness, ({ reports, requests, commits }) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("5 hours");
+        yield* Queue.offer(requests, { ...request("wrong"), targetVersion: "0.1.13-homelab.12" });
+        yield* settle;
+        assert.equal(terminalReports(reports).at(-1)?.outcome, "failed");
+        yield* Queue.offer(requests, { ...request("local"), targetVersion: version });
+        yield* settle;
+        assert.equal(terminalReports(reports).at(-1)?.outcome, "ready-to-install");
+        assert.equal(installer.mock.calls.length, 0);
+        yield* Queue.offer(commits, {
+          version: 1,
+          type: "commitDesktopUpdate",
+          requestId: "local",
+        });
+        yield* settle;
+        assert.deepEqual(installer.mock.calls, [[installerPath]]);
+        assert.equal(harness.checkCount(), 0);
+        assert.equal(harness.downloadCount(), 0);
+        assert.equal(harness.quitAndInstalls(), 0);
+      }),
+    );
+  });
+
   it.effect("drives check, download, and install with no local confirmation", () => {
     const harness = makeHarness();
 

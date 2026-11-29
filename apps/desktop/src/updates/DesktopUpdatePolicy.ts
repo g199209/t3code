@@ -7,6 +7,7 @@ export interface UpdatePolicy {
   readonly mode: ManagedUpdatesMode;
   readonly feedUrl: string | undefined;
   readonly allowNightly: boolean;
+  readonly localInstaller?: boolean;
   /** Why the updater is restricted, shown in place of update actions; `null` when unmanaged. */
   readonly message: string | null;
 }
@@ -26,6 +27,7 @@ export const layer = Layer.succeed(DesktopUpdatePolicy, {
   mode: "off",
   feedUrl: undefined,
   allowNightly: false,
+  localInstaller: true,
   message: "Updates are disabled in this HomeLab build.",
 });
 

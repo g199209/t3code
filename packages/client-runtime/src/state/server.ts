@@ -1523,6 +1523,10 @@ export function createServerEnvironmentAtoms<R, E>(
 
   return {
     configValueAtom,
+    getLocalDesktopUpdate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:local-desktop-update",
+      tag: WS_METHODS.serverGetLocalDesktopUpdate,
+    }),
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:run-storage-cleanup",
       tag: WS_METHODS.serverRunStorageCleanup,

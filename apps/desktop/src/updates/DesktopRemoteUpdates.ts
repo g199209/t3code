@@ -254,6 +254,21 @@ export const listen: Effect.Effect<
             return;
           }
         }
+        const localTarget = request.channel === undefined ? request.targetVersion : undefined;
+        if (localTarget !== undefined) {
+          const { checked, state } = yield* updates.check("home-lab-remote-update");
+          if (!checked || state.downloadedVersion !== localTarget) {
+            yield* publishReport(
+              state,
+              {
+                outcome: "failed",
+                reason: "The requested HomeLab desktop installer is unavailable.",
+              },
+              request.requestId,
+            );
+            return;
+          }
+        }
         const { latest, changes } = yield* updates.subscribe;
         const disabledReason = Option.getOrNull(yield* updates.disabledReason);
         let attempts: RemoteDesktopUpdateAttempts = { checks: 0, downloads: 0 };
@@ -309,7 +324,10 @@ export const listen: Effect.Effect<
                 yield* retryLater(state);
                 return false;
               }
-              if (state.downloadedVersion === null) {
+              if (
+                state.downloadedVersion === null ||
+                (localTarget !== undefined && state.downloadedVersion !== localTarget)
+              ) {
                 yield* publishReport(
                   state,
                   {

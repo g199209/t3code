@@ -43,7 +43,11 @@ import {
   canUpdateEnvironmentProvider,
   supportsEnvironmentUpdate,
 } from "./environment-maintenance";
-import { environmentReleaseCheckAtom, releaseCheckValue } from "./environmentUpdateCheck";
+import {
+  environmentReleaseCheckAtom,
+  releaseCheckValue,
+  type EnvironmentReleaseCheck,
+} from "./environmentUpdateCheck";
 
 export function SettingsEnvironmentDetailRouteScreen({
   route,
@@ -75,6 +79,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
     useAtomValue(environmentPresentations.presentationAtom(environmentId))?.entry
       .serverUpdateRequired === true;
   const updateServer = useAtomCommand(serverEnvironment.updateServer);
+  const getLocalDesktopUpdate = useAtomCommand(serverEnvironment.getLocalDesktopUpdate);
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders);
   const [connectionExpanded, setConnectionExpanded] = useState(false);
@@ -86,6 +91,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
     mode: "promiseExit",
   });
   const release = releaseCheckValue(releaseCheck);
+  const [localRelease, setLocalRelease] = useState<EnvironmentReleaseCheck | null>(null);
 
   const connected = environment?.isEnabled === true && environment.connectionState === "connected";
   const allowed =
@@ -101,12 +107,15 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const busy = !connected || pending !== null || running || providerBusy;
   const disabled = !allowed || busy;
   const version = config?.environment.serverVersion;
-  const checkedRelease = release?.fromVersion === version ? release : null;
   const capabilities = config?.environment.capabilities;
+  const localDesktop = capabilities?.desktopLocalUpdate === true;
+  const releaseOffer = localDesktop ? localRelease : release;
+  const checkedRelease = releaseOffer?.fromVersion === version ? releaseOffer : null;
   const managedPolicy = config?.managedPolicy;
   const supportUrl = managedPolicy?.supportUrl;
   // The server refuses checks and installs; say so instead of offering them.
   const updatesDenial = managedUpdatesDenial(managedPolicy, messages);
+  const showUpdates = localDesktop || (SHOW_UPSTREAM_SERVICES && !updatesDenial);
 
   async function run(label: string, action: () => Promise<void>) {
     if (pendingRef.current) return;
@@ -162,7 +171,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                 return;
               const result = await updateServer({
                 environmentId,
-                input: { targetVersion },
+                input: { targetVersion, ...(localDesktop ? { localDesktop: true } : {}) },
               });
               if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
               setNotice(gt("Updated to {version}.", { version: result.value.targetVersion }));
@@ -272,18 +281,18 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     {SHOW_UPSTREAM_SERVICES && updatesDenial ? (
                       <Text className="text-sm text-foreground-muted">{updatesDenial}</Text>
                     ) : null}
-                    {SHOW_UPSTREAM_SERVICES && running ? (
+                    {showUpdates && running ? (
                       <Text className="text-sm text-foreground-muted">
-                        {updateState.stage === "resuming"
+                        {localDesktop || updateState.stage === "resuming"
                           ? gt("Restarting and reconnecting…")
                           : gt("Downloading update…")}
                       </Text>
-                    ) : SHOW_UPSTREAM_SERVICES && updateState.status === "failed" ? (
+                    ) : showUpdates && updateState.status === "failed" ? (
                       <Text selectable className="text-sm text-danger-foreground">
                         {serverUpdateFailureText(updateState, messages)}
                       </Text>
                     ) : null}
-                    {SHOW_UPSTREAM_SERVICES && checkedRelease && !updatesDenial ? (
+                    {showUpdates && checkedRelease ? (
                       <Text className="text-sm text-foreground-muted">
                         {checkedRelease.targetVersion
                           ? gt("Version {version} is available.", {
@@ -314,7 +323,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       onPress={() => void tryOpenExternalUrl(supportUrl)}
                     />
                   ) : null}
-                  {!SHOW_UPSTREAM_SERVICES || updatesDenial ? null : (
+                  {!showUpdates ? null : (
                     <SettingsActionRow
                       icon="arrow.clockwise"
                       label={gt("Check for updates")}
@@ -324,6 +333,17 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                         if (disabled) return;
                         const fromVersion = config.environment.serverVersion;
                         void run("check", async () => {
+                          if (localDesktop) {
+                            setLocalRelease(null);
+                            const result = await getLocalDesktopUpdate({
+                              environmentId,
+                              input: {},
+                            });
+                            if (AsyncResult.isFailure(result))
+                              throw squashAtomCommandFailure(result);
+                            setLocalRelease({ fromVersion, targetVersion: result.value });
+                            return;
+                          }
                           const exit = await checkRelease(async () => fromVersion);
                           // `run` owns the error message, so a failed lookup rethrows to it.
                           if (Exit.isFailure(exit)) throw Cause.squash(exit.cause);
@@ -331,9 +351,8 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       }}
                     />
                   )}
-                  {SHOW_UPSTREAM_SERVICES &&
+                  {showUpdates &&
                   checkedRelease?.targetVersion &&
-                  !updatesDenial &&
                   supportsEnvironmentUpdate(config.environment.capabilities) ? (
                     <SettingsActionRow
                       icon="arrow.up.circle"

@@ -59,6 +59,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.providerInstallSubscribe]: "provider",
   [WS_METHODS.providerInstallRemove]: "provider",
   [WS_METHODS.serverUpdateServer]: "server",
+  [WS_METHODS.serverGetLocalDesktopUpdate]: "server",
   [WS_METHODS.serverUpdateServerWithProgress]: "server",
   [WS_METHODS.serverCommitDesktopUpdate]: "server",
   [WS_METHODS.serverUpsertKeybinding]: "server",

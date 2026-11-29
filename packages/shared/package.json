@@ -7,6 +7,10 @@
       "types": "./src/androidUpdate.ts",
       "import": "./src/androidUpdate.ts"
     },
+    "./homeLabDesktopUpdate": {
+      "types": "./src/homeLabDesktopUpdate.ts",
+      "import": "./src/homeLabDesktopUpdate.ts"
+    },
     "./forkFeatures": {
       "types": "./src/forkFeatures.ts",
       "import": "./src/forkFeatures.ts"

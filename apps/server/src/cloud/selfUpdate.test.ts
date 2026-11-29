@@ -25,6 +25,7 @@ import * as ServerSelfUpdate from "./selfUpdate.ts";
 
 interface HarnessOptions {
   readonly mode?: "web" | "desktop";
+  readonly localDesktopVersion?: string;
   readonly managed?: boolean;
   readonly launcherProtocol?: 3 | typeof SERVICE_LAUNCHER_PROTOCOL;
   readonly preflight?: "ready" | "blocked";
@@ -150,6 +151,16 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
   const config = yield* ServerConfig.ServerConfig.pipe(
     Effect.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
   );
+  if (options.localDesktopVersion !== undefined) {
+    const version = options.localDesktopVersion;
+    const installerPath = path.join(baseDir, `T3-Code-${version}-x64.exe`);
+    yield* fs.makeDirectory(path.join(baseDir, ".t3"));
+    yield* fs.writeFileString(installerPath, "installer fixture");
+    yield* fs.writeFileString(
+      path.join(baseDir, ".t3", "homelab-desktop-update.json"),
+      JSON.stringify({ version, installerPath }),
+    );
+  }
   const selfUpdate = yield* ServerSelfUpdate.make().pipe(
     Effect.provideService(ProcessRunner.ProcessRunner, runner),
     Effect.provideService(ServiceLauncherClient.ServiceLauncherClient, launcher),
@@ -158,17 +169,23 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
       options.desktopAppUpdate ?? {
         available: false,
         run: () => Effect.die("unexpected desktop app update run"),
+        commit: () => Effect.die("unexpected desktop app update commit"),
       },
     ),
     Effect.provideService(
       HttpClient.HttpClient,
       options.httpClient ?? releaseHttpClient(order, urls, options.beforeDownload),
     ),
-    Effect.provideService(HostProcess.Platform, "linux"),
+    Effect.provideService(HostProcess.Platform, options.localDesktopVersion ? "win32" : "linux"),
+    Effect.provideService(HostProcess.HomeDirectory, baseDir),
     Effect.provideService(HostProcess.Architecture, "x64"),
     Effect.provide(
       Layer.merge(
-        ServerConfig.layer({ ...config, mode: options.mode ?? "web" }),
+        ServerConfig.layer({
+          ...config,
+          mode: options.mode ?? "web",
+          desktopAppUpdate: options.localDesktopVersion !== undefined,
+        }),
         ManagedPolicy.layerTest(options.policy),
       ),
     ),
@@ -334,6 +351,41 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       expect(result).toEqual({ targetVersion: "1.2.0", method: "desktop-app" });
       expect(stages).toEqual(["downloading", "installing"]);
       expect(order).toEqual([]);
+    }),
+  );
+
+  it.effect("prepares only the requested local Windows installer with upstream updates off", () =>
+    Effect.gen(function* () {
+      const version = "1.2.3-homelab.1";
+      const selections: Array<string | undefined> = [];
+      const { selfUpdate, urls } = yield* makeHarness({
+        mode: "desktop",
+        managed: false,
+        localDesktopVersion: version,
+        policy: { schemaVersion: 1, organization: "HomeLab", limits: { updates: { mode: "off" } } },
+        desktopAppUpdate: {
+          available: true,
+          run: (_reportProgress, selection) =>
+            Effect.sync(() => {
+              selections.push(selection?.targetVersion);
+              return { targetVersion: version, method: "desktop-app", desktopUpdateToken: "local" };
+            }),
+          commit: () => Effect.never,
+        },
+      });
+      expect(yield* selfUpdate.localDesktopVersion).toBe(version);
+      expect(
+        (yield* selfUpdate.update({ targetVersion: "1.2.3", localDesktop: true }).pipe(Effect.flip))
+          .reason,
+      ).toContain("unavailable");
+      expect(yield* selfUpdate.update({ targetVersion: version }).pipe(Effect.flip)).toBeDefined();
+      expect(yield* selfUpdate.update({ targetVersion: version, localDesktop: true })).toEqual({
+        targetVersion: version,
+        method: "desktop-app",
+        desktopUpdateToken: "local",
+      });
+      expect(selections).toEqual([version]);
+      expect(urls).toEqual([]);
     }),
   );
 

@@ -10,6 +10,7 @@ import {
   type DesktopUpdateState,
 } from "@t3tools/contracts";
 import { errorTag } from "@t3tools/shared/observability";
+import { readHomeLabDesktopRelease } from "@t3tools/shared/homeLabDesktopUpdate";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -19,6 +20,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -33,12 +35,14 @@ import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
+import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
+import { startHomeLabDesktopInstaller } from "./HomeLabDesktopInstaller.ts";
 import {
   normalizeDesktopUpdateReleaseNotes,
   releaseNotesOfOfferedVersion,
@@ -394,8 +398,16 @@ export const make = Effect.gen(function* () {
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const policy = yield* DesktopUpdatePolicy.DesktopUpdatePolicy;
+  const electronApp = yield* ElectronApp.ElectronApp;
+  const localInstaller =
+    policy.localInstaller === true &&
+    environment.platform === "win32" &&
+    environment.runtimeInfo.appArch === "x64" &&
+    environment.isPackaged &&
+    !config.disableAutoUpdate;
   // Any user can set the mock flag, so it never replaces an administrator's update source.
   const mockUpdates = config.mockUpdates && policy.message === null;
 
@@ -485,6 +497,7 @@ export const make = Effect.gen(function* () {
   );
 
   const resolveDisabledReason = Effect.gen(function* () {
+    if (localInstaller) return Option.none<string>();
     const hasFeedConfig = yield* hasUpdateFeedConfig;
     return Option.fromNullishOr(
       getAutoUpdateDisabledReason({
@@ -624,6 +637,26 @@ export const make = Effect.gen(function* () {
     if (actionReservation === "acquire" && !(yield* tryStartUpdateAction("check"))) return false;
 
     const check = Effect.gen(function* () {
+      if (localInstaller) {
+        const release = yield* readHomeLabDesktopRelease(
+          environment.homeDirectory,
+          environment.appVersion,
+        ).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+        const checkedAt = yield* currentIsoTimestamp;
+        yield* Ref.set(downloadedFileRef, Option.fromNullishOr(release?.installerPath));
+        yield* setState(
+          release === null
+            ? reduceDesktopUpdateStateOnNoUpdate(state, checkedAt)
+            : reduceDesktopUpdateStateOnDownloadComplete(
+                reduceDesktopUpdateStateOnUpdateAvailable(state, release.version, checkedAt),
+                release.version,
+              ),
+        );
+        return true;
+      }
       // An offer stays on screen while re-checking, so finding it again changes nothing.
       if (!isOffered(state)) {
         yield* setState(reduceDesktopUpdateStateOnCheckStart(state, yield* currentIsoTimestamp));
@@ -663,6 +696,7 @@ export const make = Effect.gen(function* () {
   const downloadAvailableUpdate = Effect.fn("desktop.updates.downloadAvailableUpdate")(function* (
     refresh: boolean,
   ) {
+    if (localInstaller) return { accepted: false, completed: false };
     const admission = yield* Effect.scoped(
       admitAfterCheck(
         Effect.gen(function* () {
@@ -960,10 +994,26 @@ export const make = Effect.gen(function* () {
             ],
             { concurrency: "unbounded" },
           );
-          yield* electronUpdater.quitAndInstall({
-            isSilent: true,
-            isForceRunAfter: true,
-          });
+          if (localInstaller) {
+            const installer = yield* Ref.get(downloadedFileRef);
+            if (Option.isNone(installer)) {
+              return yield* new ElectronUpdater.ElectronUpdaterQuitAndInstallError({
+                channel: null,
+                isSilent: true,
+                isForceRunAfter: true,
+                cause: new Error("The prepared HomeLab installer is unavailable."),
+              });
+            }
+            yield* startHomeLabDesktopInstaller(installer.value).pipe(
+              Effect.provideService(Path.Path, path),
+            );
+            yield* electronApp.quit;
+          } else {
+            yield* electronUpdater.quitAndInstall({
+              isSilent: true,
+              isForceRunAfter: true,
+            });
+          }
           return { accepted: true, completed: false, failed: false };
         }).pipe(
           Effect.catchTags({
@@ -1024,6 +1074,10 @@ export const make = Effect.gen(function* () {
         failed: false,
         state: yield* Ref.get(updateStateRef),
       };
+    }
+    if (localInstaller) {
+      const result = yield* installDownloadedUpdate(expectedVersion);
+      return { ...result, state: yield* Ref.get(updateStateRef) };
     }
     let installVersion = expectedVersion;
     const retained = yield* Ref.get(updateStateRef);
@@ -1340,6 +1394,13 @@ export const make = Effect.gen(function* () {
         });
       }
 
+      if (localInstaller) {
+        yield* setState(yield* baseUpdateState("latest", Option.none()));
+        yield* Ref.set(updaterConfiguredRef, true);
+        yield* Ref.set(desktopState.canInstallUpdates, true);
+        return;
+      }
+
       if (mockUpdates) {
         yield* electronUpdater.setFeedURL({
           provider: "generic",
@@ -1411,7 +1472,7 @@ export const make = Effect.gen(function* () {
       options?: { readonly minimumVersion?: string | undefined },
     ) {
       yield* Effect.annotateCurrentSpan({ channel: nextChannel });
-      if (Option.isSome(channelBlockedReason(nextChannel))) {
+      if (localInstaller || Option.isSome(channelBlockedReason(nextChannel))) {
         return yield* new DesktopUpdateChannelManagedError({
           channel: nextChannel,
           policyMessage: policy.message ?? "Your administrator manages T3 Code updates.",

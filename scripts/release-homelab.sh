@@ -224,14 +224,19 @@ run_logged packaging.log pinned node scripts/build-desktop-artifact.ts --platfor
   awk '!/^LangString[[:space:]]/ { print; fflush() }'
 installer="$stage/windows/$installer_name"
 
-python3 - "$installer" "$artifacts_dir/$APP_VERSION" "$desktop_dir" <<'PY'
+update_manifest="$(windows_path "[Environment]::GetFolderPath('UserProfile')")/.t3/homelab-desktop-update.json"
+python3 - "$installer" "$artifacts_dir/$APP_VERSION" "$desktop_dir" "$update_manifest" \
+  "$APP_VERSION" "$(wslpath -w "$desktop_dir/$installer_name")" <<'PY'
+import json
 import os
 import sys
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-installer, *destinations = map(Path, sys.argv[1:])
+installer, archive, desktop, update_manifest = map(Path, sys.argv[1:5])
+version, windows_installer = sys.argv[5:]
+destinations = (archive, desktop)
 
 staged = []
 try:
@@ -253,6 +258,18 @@ try:
         print(target)
 finally:
     for temporary, _ in staged:
+        temporary.unlink(missing_ok=True)
+
+update_manifest.parent.mkdir(parents=True, exist_ok=True)
+with tempfile.NamedTemporaryFile(
+    mode="w", encoding="utf-8", dir=update_manifest.parent, delete=False
+) as pending:
+    temporary = Path(pending.name)
+    try:
+        json.dump({"version": version, "installerPath": windows_installer}, pending)
+        pending.close()
+        os.replace(temporary, update_manifest)
+    finally:
         temporary.unlink(missing_ok=True)
 PY
 printf 'Published %s in %ss. Android can update from the running Desktop app.\n' \

@@ -8,6 +8,7 @@ import {
   type ServerSelfUpdateResult,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { readHomeLabDesktopRelease } from "@t3tools/shared/homeLabDesktopUpdate";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -56,6 +57,7 @@ export function resolveServerSelfUpdateCapability(input: {
 export class ServerSelfUpdate extends Context.Service<
   ServerSelfUpdate,
   {
+    readonly localDesktopVersion: Effect.Effect<string | null>;
     readonly update: (
       input: ServerSelfUpdateInput,
       reportProgress?: (
@@ -143,6 +145,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const arch = yield* HostProcess.Architecture;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
   const httpClient = yield* HttpClient.HttpClient;
   const mirror = managedUpdateMirror(policy.document);
   const releaseBaseUrl =
@@ -156,6 +159,14 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
 
   const capability: ServerSelfUpdateCapability | null =
     serverConfig.mode === "desktop" ? "desktop-managed" : launcher.managed ? "boot-service" : null;
+  const localDesktopVersion =
+    platform === "win32" && serverConfig.desktopAppUpdate === true && desktopAppUpdate.available
+      ? readHomeLabDesktopRelease(homeDirectory, packageJson.version).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+          Effect.map((release) => release?.version ?? null),
+        )
+      : Effect.succeed(null);
   const failWith = (reason: string, cause?: unknown) =>
     cause === undefined
       ? new ServerSelfUpdateError({ reason })
@@ -172,6 +183,13 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const update: ServerSelfUpdate["Service"]["update"] = Effect.fn(
     "cloud.server_self_update.update",
   )(function* (input, reportProgress = () => Effect.void, onHandoffAccepted = () => Effect.void) {
+    if (input.localDesktop === true) {
+      const version = yield* localDesktopVersion;
+      if (version === null || version !== input.targetVersion || input.channel !== undefined) {
+        return yield* failWith("The requested HomeLab desktop installer is unavailable.");
+      }
+      return yield* desktopAppUpdate.run(reportProgress, { targetVersion: version });
+    }
     const policyRefusal = managedUpdateRefusal(
       policy.document,
       capability === "boot-service" ? cliReleaseChannelOf(input.targetVersion.trim()) : undefined,
@@ -293,6 +311,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   });
 
   return ServerSelfUpdate.of({
+    localDesktopVersion,
     update,
     commitDesktopUpdate: Effect.fn("ServerSelfUpdate.commitDesktopUpdate")(
       function (requestId, onHandoffAccepted) {
