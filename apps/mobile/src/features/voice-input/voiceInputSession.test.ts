@@ -361,11 +361,14 @@ describe("global voice input", () => {
       expect(keepAwake).toHaveBeenCalledTimes(1);
       // Silence on a silent history publishes nothing.
       expect(publishAudioLevels).not.toHaveBeenCalled();
+      expect(session.getSnapshot().levelRange).toEqual({ min: -100, max: -100 });
 
       sample = { durationMillis: 2_400, metering: 0 };
       vi.advanceTimersByTime(80);
       expect(session.getSnapshot().elapsedSeconds).toBe(2);
       expect(publishAudioLevels).toHaveBeenLastCalledWith(expect.arrayContaining([1]));
+      vi.advanceTimersByTime(480);
+      expect(session.getSnapshot().levelRange).toEqual({ min: -100, max: 0 });
 
       await session.controller.stop();
       expect(releaseKeepAwake).toHaveBeenCalledTimes(1);
@@ -382,6 +385,7 @@ describe("global voice input", () => {
         createVoiceInputTarget("first", () => "first", vi.fn(), { start: 5, end: 5 }),
       );
       expect(session.getSnapshot().elapsedSeconds).toBe(0);
+      expect(session.getSnapshot().levelRange).toEqual({ min: -100, max: -100 });
       expect(publishAudioLevels).toHaveBeenLastCalledWith(expect.not.arrayContaining([1]));
       expect(keepAwake).toHaveBeenCalledTimes(2);
       session.dispose();

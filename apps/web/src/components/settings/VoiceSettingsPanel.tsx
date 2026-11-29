@@ -1249,6 +1249,7 @@ function TranscriptionTest(props: {
               state={speech.state}
               progress={null}
               level={speech.level}
+              levelRange={speech.levelRange}
               onStart={() => void speech.start()}
               onStop={() => void speech.stop()}
               onCancel={() => speech.cancel()}

@@ -1,4 +1,8 @@
-import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
+import {
+  formatVoiceInputLevelRange,
+  type VoiceInputLevelRange,
+  type VoiceInputState,
+} from "@t3tools/client-runtime/voice-input";
 import { speechModelDownloadPercent } from "@t3tools/shared/speech";
 import { msg, useGT, useMessages } from "gt-react";
 import { CheckIcon, MicIcon, XIcon } from "lucide-react";
@@ -59,11 +63,13 @@ function formatElapsed(seconds: number) {
 
 function RecordingStatus(props: {
   level: number;
+  levelRange: VoiceInputLevelRange | null;
   preparing: boolean;
   recordingStartedAt?: number | null | undefined;
   recordingLimitSeconds?: number | undefined;
 }) {
   const { preparing, recordingStartedAt } = props;
+  const gt = useGT();
   const [elapsedSeconds, setElapsedSeconds] = useState(() =>
     recordingStartedAt ? Math.max(0, Math.floor((Date.now() - recordingStartedAt) / 1_000)) : 0,
   );
@@ -94,6 +100,13 @@ function RecordingStatus(props: {
           ? ` / ${formatElapsed(props.recordingLimitSeconds)}`
           : ""}
       </span>
+      <output
+        className="min-w-[13ch] shrink-0 rounded-md bg-foreground/5 px-1.5 py-0.5 text-center font-mono text-3xs text-muted-foreground tabular-nums"
+        aria-label={gt("Microphone input level")}
+        aria-live="off"
+      >
+        {formatVoiceInputLevelRange(props.levelRange)}
+      </output>
       <div className="me-1.5 flex w-16 min-w-0 shrink grow">
         <VoiceWaveform level={props.level} />
       </div>
@@ -157,6 +170,7 @@ export function ComposerSpeechRecordingPill(props: {
   finishShortcutLabel?: string | null;
   cancelShortcutLabel?: string | null;
   level: number;
+  levelRange: VoiceInputLevelRange | null;
   recordingStartedAt?: number | null | undefined;
   recordingLimitSeconds?: number | undefined;
   /** Compact matches the `xs` buttons beside text-field editors. */
@@ -222,6 +236,7 @@ export function ComposerSpeechRecordingPill(props: {
             <RecordingStatus
               preparing={starting}
               level={starting ? 0 : props.level}
+              levelRange={starting ? null : props.levelRange}
               recordingStartedAt={props.recordingStartedAt}
               recordingLimitSeconds={props.recordingLimitSeconds}
             />

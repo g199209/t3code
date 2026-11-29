@@ -18,7 +18,7 @@ export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean
   const session = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
   const { state, target, recordingStartedAt } = useVoiceInputSessionSnapshot(session);
   const presented = useVoiceOwnerPresented(target?.ownerKey ?? null);
-  const { level } = useVoiceInputSessionActivity(
+  const { level, levelRange } = useVoiceInputSessionActivity(
     hidden || presented ? null : session,
     target?.ownerKey ?? null,
   );
@@ -41,6 +41,7 @@ export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean
           state={state}
           progress={null}
           level={level}
+          levelRange={levelRange}
           recordingStartedAt={recordingStartedAt}
           onStart={() => void session.start(target)}
           onStop={() => void session.stop()}

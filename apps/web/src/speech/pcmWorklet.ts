@@ -6,6 +6,8 @@ declare class AudioWorkletProcessor {
 }
 declare function registerProcessor(name: string, processor: typeof AudioWorkletProcessor): void;
 
+export type PcmMeterReading = { readonly level: number; readonly decibels: number };
+
 class PcmCaptureProcessor extends AudioWorkletProcessor {
   private readonly resampler = new PcmResampler(sampleRate);
   private chunk = new Float32Array(8_000);
@@ -15,6 +17,7 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
   private samples = 0;
   private levelSamples = 0;
   private levelEnergy = 0;
+  private levelPeak = 0;
   private level = 0;
   private readonly meterOnly: boolean;
 
@@ -64,6 +67,7 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
     // Metering must not wait for the half-second transcription chunks.
     for (const sample of mono) {
       this.levelEnergy += sample * sample;
+      this.levelPeak = Math.max(this.levelPeak, Math.abs(sample));
       this.levelSamples++;
       if (this.levelSamples >= sampleRate / 20) {
         const target = Math.min(1, Math.sqrt(this.levelEnergy / this.levelSamples) * 4);
@@ -71,8 +75,13 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
         const timeConstant = target > this.level ? 0.075 : 0.2;
         const decay = Math.exp(-this.levelSamples / sampleRate / timeConstant);
         this.level = target + (this.level - target) * decay;
-        this.port.postMessage(this.level, []);
+        const reading: PcmMeterReading = {
+          level: this.level,
+          decibels: Math.max(-160, 20 * Math.log10(Math.min(this.levelPeak, 1))),
+        };
+        this.port.postMessage(reading, []);
         this.levelEnergy = 0;
+        this.levelPeak = 0;
         this.levelSamples = 0;
       }
     }

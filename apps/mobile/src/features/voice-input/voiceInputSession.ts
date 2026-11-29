@@ -1,9 +1,11 @@
 import {
   VOICE_RECORDING_LIMIT_SECONDS,
   VoiceInputController,
+  VoiceInputLevelMeter,
   voiceInputBlocksSubmission,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
+  type VoiceInputLevelRange,
   type VoiceInputPhase,
   type VoiceInputState,
 } from "@t3tools/client-runtime/voice-input";
@@ -27,6 +29,7 @@ export type VoiceInputSnapshot = {
   readonly ownerKey: string | null;
   readonly label: string | null;
   readonly elapsedSeconds: number;
+  readonly levelRange: VoiceInputLevelRange | null;
   readonly focusedOwners: ReadonlySet<string>;
 };
 
@@ -77,10 +80,12 @@ export class VoiceInputSession {
     ownerKey: null,
     label: null,
     elapsedSeconds: 0,
+    levelRange: null,
     focusedOwners: new Set(),
   };
   private readonly listeners = new Set<() => void>();
   private audioLevels = SILENT_LEVELS;
+  private readonly levelMeter = new VoiceInputLevelMeter();
   private releaseKeepAwake: (() => void) | null = null;
   private meteringInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -146,11 +151,14 @@ export class VoiceInputSession {
   private handleStateChange(state: VoiceInputState): void {
     const previousPhase = this.snapshot.state.phase;
     let elapsedSeconds = this.snapshot.elapsedSeconds;
+    let levelRange = this.snapshot.levelRange;
     if (state.phase !== previousPhase) {
       if (previousPhase === "recording") this.stopRecordingActivity();
       if (capturesAudio(state.phase)) {
         if (this.audioLevels.some((level) => level !== 0)) this.setAudioLevels(SILENT_LEVELS);
+        this.levelMeter.reset();
         elapsedSeconds = 0;
+        levelRange = null;
       }
     }
     this.publish({
@@ -159,6 +167,7 @@ export class VoiceInputSession {
       ownerKey: this.ownerKey,
       label: this.label,
       elapsedSeconds,
+      levelRange,
     });
     if (state.phase === "recording" && previousPhase !== "recording") {
       this.startRecordingActivity();
@@ -192,8 +201,12 @@ export class VoiceInputSession {
       VOICE_RECORDING_LIMIT_SECONDS,
       Math.max(0, Math.floor(sample.durationMillis / 1_000)),
     );
-    if (elapsedSeconds !== this.snapshot.elapsedSeconds) {
-      this.publish({ ...this.snapshot, elapsedSeconds });
+    const levelRange = this.levelMeter.sample(sample.metering, performance.now());
+    if (
+      elapsedSeconds !== this.snapshot.elapsedSeconds ||
+      levelRange !== this.snapshot.levelRange
+    ) {
+      this.publish({ ...this.snapshot, elapsedSeconds, levelRange });
     }
   }
 

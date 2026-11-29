@@ -1108,6 +1108,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 />
                 <ComposerDictationStatus
                   audioLevels={voiceInput.audioLevels}
+                  levelRange={voiceInput.levelRange}
                   elapsedSeconds={voiceInput.elapsedSeconds}
                   phase={voiceInput.state.phase}
                   presentation={voicePresentation}

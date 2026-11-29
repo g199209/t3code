@@ -19,7 +19,11 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { cn } from "../../lib/cn";
-import { CompactVoiceWaveform, DictationElapsedTime } from "./ComposerDictationControl";
+import {
+  CompactVoiceWaveform,
+  DictationElapsedTime,
+  DictationLevelReadout,
+} from "./ComposerDictationControl";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
@@ -195,6 +199,7 @@ function EdgeDictationPill(props: {
             {phase === "recording" ? (
               <>
                 <CompactVoiceWaveform audioLevels={voice.audioLevels} />
+                <DictationLevelReadout range={voice.levelRange} />
                 <DictationElapsedTime
                   className="text-foreground-muted"
                   seconds={voice.elapsedSeconds}

@@ -1,10 +1,12 @@
 import {
   postProcessEnvironmentTranscript,
   VoiceInputController,
+  VoiceInputLevelMeter,
   voiceInputBlocksSubmission,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceInputErrorCode,
+  type VoiceInputLevelRange,
   type VoiceInputState,
 } from "@t3tools/client-runtime/voice-input";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
@@ -75,6 +77,7 @@ export type VoiceInputSessionSnapshot = {
 
 export type VoiceInputSessionActivity = {
   readonly level: number;
+  readonly levelRange: VoiceInputLevelRange | null;
   readonly preview: SpeechStreamText | null;
 };
 
@@ -86,7 +89,7 @@ type SessionKey = {
   readonly cloudModel: CloudSpeechModelId | undefined;
 };
 
-const SILENT_ACTIVITY: VoiceInputSessionActivity = { level: 0, preview: null };
+const SILENT_ACTIVITY: VoiceInputSessionActivity = { level: 0, levelRange: null, preview: null };
 
 function cleanupContext({ text, selection }: DraftInput): DraftInput {
   const limit = 1_024;
@@ -119,6 +122,7 @@ export class VoiceInputSession {
     recordingStartedAt: null,
   };
   private activity = SILENT_ACTIVITY;
+  private readonly levelMeter = new VoiceInputLevelMeter();
   private readonly listeners = new Set<() => void>();
   private readonly activityListeners = new Set<() => void>();
   private disposed = false;
@@ -174,7 +178,12 @@ export class VoiceInputSession {
         };
       },
       getMicrophoneId: chooseRecordingMicrophone,
-      onLevel: (level: number) => this.publishActivity({ ...this.activity, level }),
+      onLevel: (level: number, decibels?: number) => {
+        if (decibels === undefined) this.levelMeter.reset();
+        const levelRange =
+          decibels === undefined ? null : this.levelMeter.sample(decibels, performance.now());
+        this.publishActivity({ ...this.activity, level, levelRange });
+      },
       onDurationLimit: () => void this.controller.stop(),
       onError: (message: string, code?: VoiceInputErrorCode) => {
         if (!this.disposed) void this.controller.interruptRecording(message, null, code);
@@ -304,6 +313,7 @@ export class VoiceInputSession {
     this.pendingSubmission = null;
     this.target = target;
     this.onSpeechStatus = onSpeechStatus;
+    this.levelMeter.reset();
     this.publishActivity(SILENT_ACTIVITY);
     this.publish({ ...this.snapshot, target });
     return this.controller.start();
@@ -367,7 +377,11 @@ export class VoiceInputSession {
   }
 
   private publishActivity(activity: VoiceInputSessionActivity): void {
-    if (activity.level === this.activity.level && activity.preview === this.activity.preview)
+    if (
+      activity.level === this.activity.level &&
+      activity.levelRange === this.activity.levelRange &&
+      activity.preview === this.activity.preview
+    )
       return;
     this.activity = activity;
     for (const listener of this.activityListeners) listener();

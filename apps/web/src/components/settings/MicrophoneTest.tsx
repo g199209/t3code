@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { requestMicrophone } from "../../speech/requestMicrophone";
+import type { PcmMeterReading } from "../../speech/pcmWorklet";
 import workletUrl from "../../speech/pcmWorklet.ts?worker&url";
 import { VoiceWaveform } from "../chat/VoiceInputPill";
 import { cn } from "../../lib/utils";
@@ -157,8 +158,8 @@ export function MicrophoneTest({
         processorOptions: { meterOnly: true },
       });
       current.worklet = worklet;
-      worklet.port.onmessage = ({ data }: MessageEvent<number | "stopped">) => {
-        if (capture.current === current && typeof data === "number") setLevel(data);
+      worklet.port.onmessage = ({ data }: MessageEvent<PcmMeterReading | "stopped">) => {
+        if (capture.current === current && data !== "stopped") setLevel(data.level);
       };
       worklet.onprocessorerror = onRecordingError;
       context.createMediaStreamSource(stream).connect(worklet);

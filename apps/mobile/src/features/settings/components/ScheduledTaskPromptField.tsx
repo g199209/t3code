@@ -69,6 +69,7 @@ export function ScheduledTaskPromptField(props: {
             <ComposerDictationCancelAction presentation={presentation} onCancel={voice.cancel} />
             <ComposerDictationStatus
               audioLevels={voice.audioLevels}
+              levelRange={voice.levelRange}
               elapsedSeconds={voice.elapsedSeconds}
               phase={voice.state.phase}
               presentation={presentation}

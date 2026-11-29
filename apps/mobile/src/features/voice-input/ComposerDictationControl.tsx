@@ -1,4 +1,9 @@
-import type { VoiceInputPhase, VoiceInputState } from "@t3tools/client-runtime/voice-input";
+import {
+  formatVoiceInputLevelRange,
+  type VoiceInputLevelRange,
+  type VoiceInputPhase,
+  type VoiceInputState,
+} from "@t3tools/client-runtime/voice-input";
 import { useGT } from "gt-react-native";
 import { memo, useState, type ReactNode } from "react";
 import { Linking, Pressable, Text as SystemText, View, type LayoutChangeEvent } from "react-native";
@@ -251,6 +256,18 @@ export function DictationElapsedTime(props: {
   );
 }
 
+export function DictationLevelReadout(props: { readonly range: VoiceInputLevelRange | null }) {
+  return (
+    <SystemText
+      className="min-w-[78px] shrink-0 rounded-md bg-foreground/5 px-1.5 py-0.5 text-center text-[10px] text-muted-foreground"
+      numberOfLines={1}
+      style={{ fontVariant: ["tabular-nums"] }}
+    >
+      {formatVoiceInputLevelRange(props.range)}
+    </SystemText>
+  );
+}
+
 function VoiceActionButton(props: {
   readonly size?: "regular" | "large";
   readonly accessibilityLabel: string;
@@ -352,6 +369,7 @@ export function ComposerDictationError(props: {
 export function ComposerDictationStatus(props: {
   readonly audioLevels: SharedValue<ReadonlyArray<number>>;
   readonly elapsedSeconds: number;
+  readonly levelRange: VoiceInputLevelRange | null;
   readonly phase: VoiceInputPhase;
   readonly presentation: VoiceComposerPresentation;
 }) {
@@ -368,7 +386,11 @@ export function ComposerDictationStatus(props: {
     <View className="relative h-11 min-w-0 flex-1 justify-center">
       <View
         accessible
-        accessibilityLabel={props.presentation.statusLabel}
+        accessibilityLabel={
+          recording
+            ? `${props.presentation.statusLabel} · ${formatVoiceInputLevelRange(props.levelRange)}`
+            : props.presentation.statusLabel
+        }
         accessibilityLiveRegion={props.phase === "recording" ? "none" : "polite"}
         className="h-11"
       >
@@ -377,6 +399,7 @@ export function ComposerDictationStatus(props: {
           style={waveformStyle}
         >
           <VoiceWaveform audioLevels={props.audioLevels} />
+          <DictationLevelReadout range={props.levelRange} />
           <DictationElapsedTime className="text-foreground-muted" seconds={props.elapsedSeconds} />
         </Animated.View>
         <Animated.View className="absolute inset-0 justify-center px-2" style={labelStyle}>

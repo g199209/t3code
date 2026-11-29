@@ -15,6 +15,7 @@ import {
   createAppleSpeechVoiceInputPlatform,
   createBrowserVoiceInputPlatform,
 } from "./browserVoiceInput";
+import type { PcmMeterReading } from "./pcmWorklet";
 
 vi.mock("../connection/runtime", async () => {
   const [{ Atom }, { layerRemoteHttpClient }] = await Promise.all([
@@ -29,7 +30,7 @@ vi.mock("../connection/runtime", async () => {
 });
 
 function capture() {
-  let receive: ((event: { data: Float32Array | "stopped" }) => void) | undefined;
+  let receive: ((event: { data: Float32Array | PcmMeterReading | "stopped" }) => void) | undefined;
   const stopTrack = vi.fn();
   const resources = new DisposableStack();
   resources.use(
@@ -69,7 +70,7 @@ function capture() {
     } as unknown as MediaStream),
   );
   return {
-    feed: (data: Float32Array) => receive?.({ data }),
+    feed: (data: Float32Array | PcmMeterReading) => receive?.({ data }),
     stopTrack,
     [Symbol.dispose]: () => resources.dispose(),
   };
@@ -257,11 +258,12 @@ it("streams the opening audio in order when the destination becomes ready during
   using microphone = capture();
   const feed = vi.fn();
   const finish = vi.fn(async () => "hello");
+  const onLevel = vi.fn();
   const ready = Promise.withResolvers<void>();
   const platform = createBrowserPcmCapture(
     {
       getMicrophoneId: () => "",
-      onLevel() {},
+      onLevel,
       onDurationLimit() {},
       onError() {},
     },
@@ -282,6 +284,8 @@ it("streams the opening audio in order when the destination becomes ready during
   platform.recorder.record({ forDuration: 1 });
   const opening = new Float32Array([0.1]);
   const continuing = new Float32Array([0.2]);
+  microphone.feed({ level: 0.4, decibels: -21 });
+  expect(onLevel).toHaveBeenCalledWith(0.4, -21);
   microphone.feed(opening);
   expect(feed).not.toHaveBeenCalled();
   ready.resolve();

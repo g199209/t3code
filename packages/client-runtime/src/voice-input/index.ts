@@ -34,6 +34,11 @@ export {
 } from "./environment.ts";
 export { openSpeechStream } from "./stream.ts";
 export {
+  formatVoiceInputLevelRange,
+  VoiceInputLevelMeter,
+  type VoiceInputLevelRange,
+} from "./levelMeter.ts";
+export {
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,
   type PreparedVoiceTranscription,

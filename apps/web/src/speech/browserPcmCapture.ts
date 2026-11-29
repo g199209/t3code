@@ -8,6 +8,7 @@ import {
 } from "@t3tools/client-runtime/voice-input";
 import * as Schema from "effect/Schema";
 import { requestMicrophone } from "./requestMicrophone";
+import type { PcmMeterReading } from "./pcmWorklet";
 import workletUrl from "./pcmWorklet.ts?worker&url";
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
@@ -21,7 +22,7 @@ type PreparedBrowserTranscription = PreparedVoiceTranscription & {
 export function createBrowserPcmCapture(
   input: {
     readonly getMicrophoneId: () => string | Promise<string>;
-    readonly onLevel: (level: number) => void;
+    readonly onLevel: (level: number, decibels?: number) => void;
     readonly onDurationLimit: () => void;
     readonly onError: (message: string, code?: VoiceInputErrorCode) => void;
   },
@@ -105,7 +106,7 @@ export function createBrowserPcmCapture(
         worklet = node;
         node.port.onmessage = ({
           data,
-        }: MessageEvent<Float32Array<ArrayBuffer> | number | "stopped" | "limit">) => {
+        }: MessageEvent<Float32Array<ArrayBuffer> | PcmMeterReading | "stopped" | "limit">) => {
           if (captureSignal.aborted) return;
           if (data === "stopped") {
             stopped?.resolve();
@@ -115,8 +116,8 @@ export function createBrowserPcmCapture(
             input.onDurationLimit();
             return;
           }
-          if (typeof data === "number") {
-            input.onLevel(data);
+          if (!(data instanceof Float32Array)) {
+            input.onLevel(data.level, data.decibels);
             return;
           }
           if (feed) feed(data);
