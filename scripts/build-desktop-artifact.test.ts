@@ -556,6 +556,23 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("stores the HomeLab Windows installer without differential compression", () =>
+    Effect.gen(function* () {
+      const config = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.1.13-homelab.9",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+
+      assert.equal(config.compression, "store");
+      assert.nestedPropertyVal(config, "nsis.differentialPackage", false);
+    }),
+  );
+
   it.effect("names the Electron window class in the Linux desktop entry", () =>
     Effect.gen(function* () {
       const linux = yield* createBuildConfig(

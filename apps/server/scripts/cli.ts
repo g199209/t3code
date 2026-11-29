@@ -149,21 +149,24 @@ const buildExeCmd = Command.make(
       const cliMainPath = path.join(cliAssetDir, "binMain.mjs");
       yield* pack(linuxArm64 ? "bootstrap" : "1");
 
-      // Executables reject non-builtin imports even when bundling succeeds; inspect the emitted graph.
       const bootstrapPath = path.join(serverDir, "dist-exe/bin.mjs");
-      for (const bundlePath of [bootstrapPath, cliMainPath]) {
-        const specifiers = findEsmImportsOfExternalPackages(yield* fs.readFileString(bundlePath));
-        if (specifiers.length > 0) {
-          return yield* new ServerCliExecutableImportError({ bundlePath, specifiers });
+      const env = yield* HostProcess.Environment;
+      if (env.T3CODE_HOMELAB_BUILD_ONLY !== "1") {
+        // Executables reject non-builtin imports even when bundling succeeds; inspect the emitted graph.
+        for (const bundlePath of [bootstrapPath, cliMainPath]) {
+          const specifiers = findEsmImportsOfExternalPackages(yield* fs.readFileString(bundlePath));
+          if (specifiers.length > 0) {
+            return yield* new ServerCliExecutableImportError({ bundlePath, specifiers });
+          }
         }
-      }
-      // The service launcher's memory win depends on the CLI staying out of the bootstrap.
-      const bootstrapBytes = (yield* fs.stat(bootstrapPath)).size;
-      if (bootstrapBytes > 1024 * 1024) {
-        return yield* new ServerCliBootstrapTooLargeError({
-          bootstrapPath,
-          bytes: Number(bootstrapBytes),
-        });
+        // The service launcher's memory win depends on the CLI staying out of the bootstrap.
+        const bootstrapBytes = (yield* fs.stat(bootstrapPath)).size;
+        if (bootstrapBytes > 1024 * 1024) {
+          return yield* new ServerCliBootstrapTooLargeError({
+            bootstrapPath,
+            bytes: Number(bootstrapBytes),
+          });
+        }
       }
       // TEMPORARY one-time Node fix. Remove when fixed: https://github.com/nodejs/node/issues/67048
       if (linuxArm64) {

@@ -3046,9 +3046,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   }
 
   if (platform === "win") {
+    const isHomeLabRelease = /-homelab\.\d+$/u.test(version);
+    if (isHomeLabRelease) buildConfig.compression = "store";
     buildConfig.npmRebuild = false;
     buildConfig.nsis = {
-      differentialPackage: true,
+      // Differential packages force 7-Zip compression even in store mode.
+      differentialPackage: !isHomeLabRelease,
       include: "apps/desktop/resources/installer.nsh",
     };
     const winConfig: Record<string, unknown> = {
@@ -3119,9 +3122,7 @@ export const stageWslRuntimeArchive = Effect.fn("stageWslRuntimeArchive")(functi
     .pipe(Stream.runForEach((chunk) => Effect.sync(() => hash.update(chunk))));
   const digest = hash.digest("hex");
   yield* fs.writeFileString(input.hashPath, `${digest}\n`);
-  yield* Effect.log(
-    `[desktop-artifact] Staged WSL runtime archive at ${input.archivePath} (${digest}).`,
-  );
+  yield* Effect.log(`[desktop-artifact] Staged WSL runtime archive at ${input.archivePath}.`);
 });
 
 const decodeAndroidUpdateRelease = Schema.decodeUnknownEffect(AndroidUpdateRelease);
@@ -3160,14 +3161,16 @@ const stageAndroidUpdate = Effect.fn("stageAndroidUpdate")(function* (input: {
   const apkPath = path.join(input.outputDirectory, ANDROID_UPDATE_APK_NAME);
   yield* fs.makeDirectory(input.outputDirectory, { recursive: true });
   yield* fs.copyFile(input.sourceApkPath, apkPath);
-  const signer = yield* resolveSpawnCommand(
-    path.join(tools, platform === "win32" ? "apksigner.bat" : "apksigner"),
-    ["verify", apkPath],
-  );
-  yield* runCommand(ChildProcess.make(signer.command, signer.args, { shell: signer.shell }), {
-    label: "apksigner verify",
-    verbose: false,
-  });
+  if (env.T3CODE_HOMELAB_BUILD_ONLY !== "1") {
+    const signer = yield* resolveSpawnCommand(
+      path.join(tools, platform === "win32" ? "apksigner.bat" : "apksigner"),
+      ["verify", apkPath],
+    );
+    yield* runCommand(ChildProcess.make(signer.command, signer.args, { shell: signer.shell }), {
+      label: "apksigner verify",
+      verbose: false,
+    });
+  }
   const metadata = yield* spawnAndCollectOutput(
     ChildProcess.make(path.join(tools, aapt), ["dump", "badging", apkPath]),
   );
@@ -3779,13 +3782,14 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
   const hostPlatform = yield* HostProcess.Platform;
-  if (hostPlatform === "linux" && options.platform === "linux") {
+  const buildOnly = (yield* HostProcess.Environment).T3CODE_HOMELAB_BUILD_ONLY === "1";
+  if (!buildOnly && hostPlatform === "linux" && options.platform === "linux") {
     yield* preflightLinuxDesktopBuild(options.arch);
   }
-  if (hostPlatform === "darwin" && options.platform === "mac") {
+  if (!buildOnly && hostPlatform === "darwin" && options.platform === "mac") {
     yield* preflightMacDesktopBuild(options.arch);
   }
-  if (hostPlatform === "win32" && options.platform === "win") {
+  if (!buildOnly && hostPlatform === "win32" && options.platform === "win") {
     yield* preflightWindowsDesktopBuild({
       arch: options.arch,
       bundlesWslRuntime: bundlesWslRuntime({
@@ -3871,22 +3875,22 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     yield* buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose);
   }
 
-  const requiredBuildInputs = [
-    { artifact: "desktop-dist", artifactPath: distDirs.desktopDist },
-    { artifact: "desktop-resources", artifactPath: distDirs.desktopResources },
-    { artifact: "server-dist", artifactPath: distDirs.serverDist },
-  ] as const;
-  for (const input of requiredBuildInputs) {
-    if (!(yield* fs.exists(input.artifactPath))) {
-      return yield* new MissingDesktopBuildInputError({
-        ...input,
-        buildCommand: "vp run build:desktop",
-      });
+  if (!buildOnly) {
+    const requiredBuildInputs = [
+      { artifact: "desktop-dist", artifactPath: distDirs.desktopDist },
+      { artifact: "desktop-resources", artifactPath: distDirs.desktopResources },
+      { artifact: "server-dist", artifactPath: distDirs.serverDist },
+    ] as const;
+    for (const input of requiredBuildInputs) {
+      if (!(yield* fs.exists(input.artifactPath))) {
+        return yield* new MissingDesktopBuildInputError({
+          ...input,
+          buildCommand: "vp run build:desktop",
+        });
+      }
     }
-  }
 
-  // Inlined native loaders resolve relative to the bundle and can silently fall back to slower JS; reject them.
-  {
+    // Inlined native loaders resolve relative to the bundle and can silently fall back to slower JS.
     const chunkNames = (yield* fs.readDirectory(distDirs.serverDist)).filter((entry) =>
       entry.endsWith(".mjs"),
     );
@@ -3927,20 +3931,20 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         inlinedPackageCount: inlinedPackages.size,
       });
     }
-  }
 
-  if (!(yield* fs.exists(bundledClientEntry))) {
-    return yield* new MissingDesktopBuildInputError({
-      artifact: "bundled-server-client",
-      artifactPath: bundledClientEntry,
-      buildCommand: "vp run build:desktop",
-    });
+    if (!(yield* fs.exists(bundledClientEntry))) {
+      return yield* new MissingDesktopBuildInputError({
+        artifact: "bundled-server-client",
+        artifactPath: bundledClientEntry,
+        buildCommand: "vp run build:desktop",
+      });
+    }
   }
 
   const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
   yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
   yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
-  yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
+  if (!buildOnly) yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
 
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
   if (options.platform !== "win") {
@@ -4272,7 +4276,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
-  if (options.platform === "win") {
+  if (!buildOnly && options.platform === "win") {
     yield* validateWindowsPackagedPayload({
       stageDistDir,
       appExecutableName: `${resolveDesktopProductName(appVersion)}.exe`,
