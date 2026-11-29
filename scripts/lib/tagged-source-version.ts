@@ -10,8 +10,8 @@ export const releasePackageFiles = [
 
 export const homeLabRelease = {
   baseVersion: "0.1.13",
-  revision: 8,
-  androidVersionCode: 8,
+  revision: 9,
+  androidVersionCode: 9,
   androidSigningCertificateSha256:
     "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c",
 } as const;

@@ -5536,10 +5536,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }),
         );
 
+        type PendingSharedCompaction = {
+          readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
+          readonly changes: Queue.Queue<void>;
+          readonly compactingTurns: Set<string>;
+          attached: boolean;
+        };
+        const pendingSharedCompactions = new Map<string, PendingSharedCompaction>();
         type SharedTurn = {
           readonly thread: OrchestrationV2ProviderThread;
           readonly startedAt: DateTime.Utc;
           readonly notifications: Array<CodexAppServerIncomingNotification>;
+          readonly pendingCompaction?: PendingSharedCompaction;
           messageId?: MessageId;
           prompt?: { readonly text: string; readonly messageId: MessageId };
           completed?: boolean;
@@ -5732,19 +5740,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         if (shared && client.bufferNotifications !== undefined) {
           const isStartedItem = Schema.is(CodexSchema.V2ItemStartedNotification);
+          const isCompletedItem = Schema.is(CodexSchema.V2ItemCompletedNotification);
           const isCompletedTurn = Schema.is(CodexSchema.V2TurnCompletedNotification);
           yield* client.bufferNotifications(
             Effect.fnUntraced(function* (notification) {
               const params = notification.params;
-              const turnId =
+              const completedTurn =
                 notification.method === "turn/completed" && isCompletedTurn(params)
-                  ? params.turn.id
-                  : typeof params === "object" &&
-                      params !== null &&
-                      "turnId" in params &&
-                      typeof params.turnId === "string"
-                    ? params.turnId
-                    : undefined;
+                  ? params.turn
+                  : undefined;
+              const turnId =
+                completedTurn?.id ??
+                (typeof params === "object" &&
+                params !== null &&
+                "turnId" in params &&
+                typeof params.turnId === "string"
+                  ? params.turnId
+                  : undefined);
               const turn = turnId === undefined ? undefined : unclaimedSharedTurns.get(turnId);
               if (turn === undefined || turnId === undefined) return false;
               // Preserve lifecycle frames when a queued continuation waits for an app run.
@@ -5753,9 +5765,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (turn.notifications.length < 256 || notification.method === "turn/completed")
               )
                 turn.notifications.push(notification);
-              const pending = (yield* Ref.get(pendingRootTurns)).has(
-                turn.thread.nativeThreadRef?.nativeId ?? "",
-              );
+              // Compact ACKs contain no turn ID. Match the standalone compaction item,
+              // since the same thread can also receive a prompt from another client.
+              const compaction = turn.pendingCompaction;
+              const nativeThreadId = turn.thread.nativeThreadRef?.nativeId;
+              const pendingCompaction =
+                nativeThreadId != null &&
+                pendingSharedCompactions.get(nativeThreadId) === compaction
+                  ? compaction
+                  : undefined;
+              if (
+                pendingCompaction !== undefined &&
+                turn.prompt === undefined &&
+                ((notification.method === "item/started" &&
+                  isStartedItem(params) &&
+                  params.item.type === "contextCompaction") ||
+                  (notification.method === "item/completed" &&
+                    isCompletedItem(params) &&
+                    params.item.type === "contextCompaction"))
+              ) {
+                pendingCompaction.compactingTurns.add(turnId);
+                yield* Queue.offer(pendingCompaction.changes, undefined);
+              }
+              const pending = (yield* Ref.get(pendingRootTurns)).has(nativeThreadId ?? "");
               if (
                 notification.method === "item/started" &&
                 isStartedItem(params) &&
@@ -5766,12 +5798,26 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   text: codexUserMessageText(params.item.content),
                   messageId,
                 };
+                if (pendingCompaction?.compactingTurns.delete(turnId))
+                  yield* Queue.offer(pendingCompaction.changes, undefined);
                 if (yield* adoptQueuedSharedInput(turnId, turn, messageId)) return true;
                 if (!pending)
                   yield* offerSharedTurn(turnId, turn, turn.prompt.text, turn.prompt.messageId);
-              } else if (notification.method === "turn/completed") {
+              } else if (completedTurn !== undefined) {
                 turn.completed = true;
-                const nativeThreadId = turn.thread.nativeThreadRef?.nativeId;
+                if (pendingCompaction?.compactingTurns.delete(turnId)) {
+                  // A normal turn can compact before recording its user message.
+                  if (
+                    turn.prompt === undefined &&
+                    !completedTurn.items.some((item) => item.type === "userMessage")
+                  ) {
+                    yield* claimSharedTurn(turnId, pendingCompaction.turnInput, turn.startedAt);
+                    pendingCompaction.attached = true;
+                    yield* Queue.offer(pendingCompaction.changes, undefined);
+                    return true;
+                  }
+                  yield* Queue.offer(pendingCompaction.changes, undefined);
+                }
                 if (nativeThreadId != null && !(yield* Ref.get(activeTurns)).has(turnId))
                   invalidateSharedHistory(nativeThreadId);
                 if (!pending) yield* offerSharedTurn(turnId, turn, "");
@@ -5832,10 +5878,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const sharedThread = shared ? rootProviderThreads.get(payload.threadId) : undefined;
             if (sharedThread !== undefined) {
+              const pendingCompaction = pendingSharedCompactions.get(payload.threadId);
               const observed: SharedTurn = {
                 thread: sharedThread,
                 startedAt: codexTimestamp(payload.turn.startedAt),
                 notifications: [],
+                ...(pendingCompaction === undefined ? {} : { pendingCompaction }),
               };
               unclaimedSharedTurns.set(payload.turn.id, observed);
               const user = payload.turn.items.find((item) => item.type === "userMessage");
@@ -9173,13 +9221,55 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           compactThread: Effect.fn("CodexAdapterV2.compactThread")(
             function* (turnInput) {
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
+              yield* rejectIfRetired;
+              const request = client
+                .request("thread/compact/start", { threadId })
+                .pipe(withAppServerDeadline("thread/compact/start"));
+              if (shared) {
+                const compaction: PendingSharedCompaction = {
+                  turnInput,
+                  changes: yield* Queue.sliding<void>(1),
+                  compactingTurns: new Set(),
+                  attached: false,
+                };
+                pendingSharedCompactions.set(threadId, compaction);
+                yield* request.pipe(
+                  Effect.andThen(
+                    Effect.gen(function* () {
+                      while (!compaction.attached) {
+                        const changed = Queue.take(compaction.changes);
+                        yield* compaction.compactingTurns.size > 0
+                          ? changed
+                          : changed.pipe(
+                              Effect.timeoutOrElse({
+                                duration: CODEX_APP_SERVER_REQUEST_DEADLINE,
+                                orElse: () =>
+                                  toProtocolError(
+                                    "Codex did not report a matching compaction turn.",
+                                  ),
+                              }),
+                            );
+                      }
+                    }).pipe(Effect.raceFirst(client.awaitTermination)),
+                  ),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      if (pendingSharedCompactions.get(threadId) === compaction)
+                        pendingSharedCompactions.delete(threadId);
+                    }),
+                  ),
+                );
+                return;
+              }
+              const pendingTurn = { turnInput };
               yield* Ref.update(pendingRootTurns, (current) =>
-                new Map(current).set(threadId, { turnInput }),
+                new Map(current).set(threadId, pendingTurn),
               );
               // Clear on interruption; a late turn/started must not be adopted after an interrupted start.
-              yield* client.request("thread/compact/start", { threadId }).pipe(
+              yield* request.pipe(
                 Effect.onError(() =>
                   Ref.update(pendingRootTurns, (current) => {
+                    if (current.get(threadId) !== pendingTurn) return current;
                     const next = new Map(current);
                     next.delete(threadId);
                     return next;

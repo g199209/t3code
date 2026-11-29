@@ -1963,6 +1963,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
     onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
     models?: CodexAdapterV2.CodexAdapterV2Options["models"],
+    sharedRuntime = false,
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2025,6 +2026,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
         clientFactory,
+        sharedRuntime,
         ...(onUsageLimits ? { onUsageLimits } : {}),
         ...(models ? { models } : {}),
         digest: yield* Digest.Digest,
@@ -5123,87 +5125,119 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect("compacts Codex with the native RPC and completes the compaction turn", () =>
-    Effect.gen(function* () {
-      const nativeThreadId = "compact-thread";
-      const nativeTurnId = "compact-turn";
-      const item = { type: "contextCompaction", id: "compact-item" };
-      const transcript = makeCodexReplayTranscript({
-        scenario: "native-compaction",
-        entries: [
-          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "unused" }).slice(0, 5),
-          {
-            type: "expect_outbound",
-            label: "compact",
-            frame: {
-              id: 3,
-              method: "thread/compact/start",
-              params: { threadId: nativeThreadId },
-            },
-          },
-          { type: "emit_inbound", label: "compact", frame: { id: 3, result: {} } },
-          {
-            type: "emit_inbound",
-            label: "start",
-            frame: {
-              method: "turn/started",
-              params: {
-                threadId: nativeThreadId,
-                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+  it.effect.each([
+    { mode: "standalone", shared: false, completedOnly: false, nativePrompt: false },
+    { mode: "shared", shared: true, completedOnly: false, nativePrompt: false },
+    { mode: "shared, completion only", shared: true, completedOnly: true, nativePrompt: false },
+    { mode: "shared, native prompt", shared: true, completedOnly: false, nativePrompt: true },
+  ])(
+    "compacts Codex with the native RPC and settles the turn ($mode)",
+    ({ shared, completedOnly, nativePrompt }) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "compact-thread";
+        const nativeTurnId = "compact-turn";
+        const otherTurnId = "native-app-turn";
+        const otherPrompt = "Message from Codex App";
+        const item = { type: "contextCompaction", id: "compact-item" };
+        const notify = (method: string, params: object): CodexReplay.CodexAppServerReplayEntry => ({
+          type: "emit_inbound",
+          label: method,
+          frame: { method, params: { threadId: nativeThreadId, ...params } },
+        });
+        const transcript = makeCodexReplayTranscript({
+          scenario: "native-compaction",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "unused" }).slice(0, 5),
+            {
+              type: "expect_outbound",
+              label: "compact",
+              frame: {
+                id: 3,
+                method: "thread/compact/start",
+                params: { threadId: nativeThreadId },
               },
             },
-          },
-          ...(["item/started", "item/completed"] as const).map((method) => ({
-            type: "emit_inbound" as const,
-            label: method,
-            frame: { method, params: { threadId: nativeThreadId, turnId: nativeTurnId, item } },
-          })),
-          {
-            type: "emit_inbound",
-            label: "complete",
-            frame: {
-              method: "turn/completed",
-              params: {
-                threadId: nativeThreadId,
-                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
-              },
-            },
-          },
-        ],
-      });
-      const harness = yield* makeCodexReplayHarness(transcript);
-      assert.isDefined(harness.runtime.compactThread);
-      yield* harness.runtime.compactThread!(
-        makeCodexTestTurnInput({
-          threadId: harness.threadId,
-          providerThread: harness.providerThread,
-          now: yield* DateTime.now,
-          attemptId: RunAttemptId.make("compact-attempt"),
-          text: "/compact",
-        }),
-      );
-      yield* harness.firstTerminal;
-      const items = harness.events.flatMap((event) =>
-        event.type === "turn_item.updated" && event.turnItem.type === "compaction"
-          ? [event.turnItem]
-          : [],
-      );
-      assert.deepEqual(
-        items.map((entry) => entry.status),
-        ["running", "completed"],
-      );
-      assert.equal(items[0]?.id, items[1]?.id);
-      assert.equal(harness.terminalEvents()[0]?.status, "completed");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
+            { type: "emit_inbound", label: "compact", frame: { id: 3, result: {} } },
+            ...(nativePrompt
+              ? [
+                  notify("turn/started", {
+                    turn: makeCodexReplayTurn({ id: otherTurnId, status: "inProgress" }),
+                  }),
+                  notify("item/started", {
+                    turnId: otherTurnId,
+                    item: { id: "native-auto-compact", type: "contextCompaction" },
+                  }),
+                  notify("item/started", {
+                    turnId: otherTurnId,
+                    item: {
+                      id: "native-input",
+                      type: "userMessage",
+                      content: [{ type: "text", text: otherPrompt, text_elements: [] }],
+                    },
+                  }),
+                  notify("turn/completed", {
+                    turn: makeCodexReplayTurn({ id: otherTurnId, status: "interrupted" }),
+                  }),
+                ]
+              : []),
+            notify("turn/started", {
+              turn: makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+            }),
+            ...(completedOnly ? [] : [notify("item/started", { turnId: nativeTurnId, item })]),
+            notify("item/completed", { turnId: nativeTurnId, item }),
+            notify("turn/completed", {
+              turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+            }),
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          shared,
+        );
+        assert.isDefined(harness.runtime.compactThread);
+        yield* harness.runtime.compactThread!(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("compact-attempt"),
+            text: "/compact",
+          }),
+        );
+        yield* harness.firstTerminal;
+        const items = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "compaction"
+            ? [event.turnItem]
+            : [],
+        );
+        assert.deepEqual(
+          items.map((entry) => entry.status),
+          completedOnly ? ["completed"] : ["running", "completed"],
+        );
+        assert.equal(items[0]?.id, items.at(-1)?.id);
+        assert.equal(harness.terminalEvents()[0]?.status, "completed");
+        assert.deepEqual(
+          harness.continuationRequests.map((request) => request.detail),
+          nativePrompt ? [otherPrompt] : [],
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
         ),
       ),
-    ),
   );
 
   it.effect.each([
