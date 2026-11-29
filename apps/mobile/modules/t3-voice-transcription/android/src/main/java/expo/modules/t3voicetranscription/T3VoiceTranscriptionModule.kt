@@ -111,6 +111,10 @@ class T3VoiceTranscriptionModule : Module() {
       val context = requireNotNull(appContext.reactContext)
       withContext(Dispatchers.IO) {
         require(android.net.Uri.parse(uri).scheme == "file") { "Expected a local recording." }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          val captured = recorders.values.firstNotNullOfOrNull { it.readRecordedPcm(uri) }
+          if (captured != null) return@withContext captured
+        }
         withRecordedPcm(context, uri) { pcm ->
           requireCompleteAudio(pcm.length() <= 16000L * 2 * 301) {
             "Recording exceeds five minutes."
@@ -123,9 +127,14 @@ class T3VoiceTranscriptionModule : Module() {
 
   private fun ModuleDefinitionBuilder.defineLiveRecorder() {
     Class(LiveVoiceRecorder::class) {
-      Constructor {
+      Constructor { streamToLocal: Boolean? ->
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-        LiveVoiceRecorder(requireNotNull(appContext.reactContext), appContext, scope) {
+        LiveVoiceRecorder(
+          requireNotNull(appContext.reactContext),
+          appContext,
+          scope,
+          streamToLocal ?: true
+        ) {
           recorders.remove(it)
         }.also { recorders[it.id] = it }
       }

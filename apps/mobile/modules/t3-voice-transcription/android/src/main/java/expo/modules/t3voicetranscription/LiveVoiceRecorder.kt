@@ -25,6 +25,7 @@ internal class LiveVoiceRecorder(
   private val context: Context,
   appContext: AppContext,
   private val scope: CoroutineScope,
+  private val streamToLocal: Boolean,
   private val onRelease: (String) -> Unit
 ) : SharedObject(appContext) {
   val id = UUID.randomUUID().toString()
@@ -54,7 +55,9 @@ internal class LiveVoiceRecorder(
       )
     )
     val recorder = AudioRecord.Builder()
-      .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+      .setAudioSource(
+        if (streamToLocal) MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.MIC
+      )
       .setAudioFormat(
         AudioFormat.Builder().setSampleRate(16000)
           .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
@@ -64,7 +67,7 @@ internal class LiveVoiceRecorder(
       .build()
     try {
       check(recorder.state == AudioRecord.STATE_INITIALIZED) { "The microphone could not prepare." }
-      val output = PcmPipe.open()
+      val output = if (streamToLocal) PcmPipe.open() else null
       try {
         val file = File.createTempFile("dictation-live-", ".pcm", context.cacheDir)
         capture = LivePcmCapture(
@@ -99,7 +102,7 @@ internal class LiveVoiceRecorder(
         audio = recorder
         pipe = output
       } catch (error: Throwable) {
-        output.close()
+        output?.close()
         throw error
       }
     } catch (error: Throwable) {
@@ -180,6 +183,13 @@ internal class LiveVoiceRecorder(
   @Synchronized fun cancelInputSelection() {
     inputCanceled = true
     inputSelection?.cancel()
+  }
+
+  suspend fun readRecordedPcm(uri: String): ByteArray? {
+    if (streamToLocal) return null
+    val recording = capture ?: return null
+    if (Uri.fromFile(recording.file).toString() != uri) return null
+    return recording.readRecordedPcm()
   }
 
   suspend fun transcribe(uri: String, client: MlKitSpeechClient): String {

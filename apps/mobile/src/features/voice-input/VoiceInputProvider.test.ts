@@ -39,70 +39,84 @@ import type { MicrophoneEntry } from "../../lib/microphonePriority";
 import { createVoiceRecorder } from "../../native/voiceRecorder";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { localVoiceTranscriberAtom, voiceInputAtom } from "./VoiceInputProvider";
+import { voiceRouteAtom } from "./voiceDestination";
 import { createVoiceInputTarget } from "./voiceInputSession";
 
-it("uses the loaded microphone order when recording starts before preferences hydrate", async () => {
-  const registry = AtomRegistry.make();
-  const preferences = mobilePreferencesAtom as Atom.Writable<
-    AsyncResult.AsyncResult<{ microphones: ReadonlyArray<MicrophoneEntry> }>,
-    AsyncResult.AsyncResult<{ microphones: ReadonlyArray<MicrophoneEntry> }>
-  >;
-  // Startup either subscribes to pending preferences or activates audio before they load.
-  const startup = Promise.withResolvers<void>();
-  vi.mocked(setAudioModeAsync).mockImplementation(async () => startup.resolve());
-  const setInput = vi.fn();
-  vi.mocked(createVoiceRecorder, { partial: true }).mockReturnValue({
-    uri: "file:///voice.m4a",
-    prepareToRecordAsync: async () => {},
-    record() {},
-    stop: async () => {},
-    getStatus: () => ({
-      canRecord: true,
-      isRecording: false,
-      durationMillis: 0,
-      fileSize: 0,
-      mediaServicesDidReset: false,
-      url: null,
-    }),
-    addListener: () => ({ remove() {} }),
-    getAvailableInputs: () => [{ uid: "iphone", name: "iPhone", type: "MicrophoneBuiltIn" }],
-    setInput,
-    release() {},
-  });
-  registry.set(localVoiceTranscriberAtom, {
-    prepare: async () => ({ locale: "en-US", transcribe: async () => "" }),
-  });
-  const { session } = registry.get(voiceInputAtom);
-  const subscribe = registry.subscribe.bind(registry);
-  using _subscribe = vi
-    .spyOn(registry, "subscribe")
-    .mockImplementation((atom, listener, options) => {
-      if (atom === preferences) startup.resolve();
-      return subscribe(atom, listener, options);
-    });
-  try {
-    const start = session.start(
-      createVoiceInputTarget("draft", () => "", vi.fn(), { start: 0, end: 0 }),
-    );
-    await startup.promise;
-    registry.set(
-      preferences,
-      AsyncResult.success({
-        microphones: [
-          { kind: "builtIn" },
-          { kind: "wired" },
-          { kind: "bluetooth" },
-          { kind: "carPlay" },
-        ],
+it.each(["local", "environment"] as const)(
+  "uses the loaded microphone order for %s dictation",
+  async (destination) => {
+    const registry = AtomRegistry.make();
+    const preferences = mobilePreferencesAtom as Atom.Writable<
+      AsyncResult.AsyncResult<{ microphones: ReadonlyArray<MicrophoneEntry> }>,
+      AsyncResult.AsyncResult<{ microphones: ReadonlyArray<MicrophoneEntry> }>
+    >;
+    // Startup either subscribes to pending preferences or activates audio before they load.
+    const startup = Promise.withResolvers<void>();
+    vi.mocked(setAudioModeAsync).mockImplementation(async () => startup.resolve());
+    const setInput = vi.fn();
+    vi.mocked(createVoiceRecorder, { partial: true }).mockReturnValue({
+      uri: "file:///voice.m4a",
+      prepareToRecordAsync: async () => {},
+      record() {},
+      stop: async () => {},
+      getStatus: () => ({
+        canRecord: true,
+        isRecording: false,
+        durationMillis: 0,
+        fileSize: 0,
+        mediaServicesDidReset: false,
+        url: null,
       }),
-    );
-    await start;
-    expect(setAudioModeAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ allowsRecording: true, allowBluetoothRecording: false }),
-    );
-    expect(setInput).toHaveBeenCalledWith("iphone");
-  } finally {
-    await session.controller.cancel();
-    registry.dispose();
-  }
-});
+      addListener: () => ({ remove() {} }),
+      getAvailableInputs: () => [{ uid: "iphone", name: "iPhone", type: "MicrophoneBuiltIn" }],
+      setInput,
+      release() {},
+    });
+    const transcriber = {
+      prepare: async () => ({ locale: "en-US", transcribe: async () => "" }),
+    };
+    registry.set(localVoiceTranscriberAtom, transcriber);
+    if (destination === "environment") {
+      registry.set(voiceRouteAtom as Atom.Writable<{ transcriber: typeof transcriber } | null>, {
+        transcriber,
+      });
+    }
+    const { session } = registry.get(voiceInputAtom);
+    const subscribe = registry.subscribe.bind(registry);
+    using _subscribe = vi
+      .spyOn(registry, "subscribe")
+      .mockImplementation((atom, listener, options) => {
+        if (atom === preferences) startup.resolve();
+        return subscribe(atom, listener, options);
+      });
+    try {
+      const start = session.start(
+        createVoiceInputTarget("draft", () => "", vi.fn(), { start: 0, end: 0 }),
+      );
+      await startup.promise;
+      registry.set(
+        preferences,
+        AsyncResult.success({
+          microphones: [
+            { kind: "builtIn" },
+            { kind: "wired" },
+            { kind: "bluetooth" },
+            { kind: "carPlay" },
+          ],
+        }),
+      );
+      await start;
+      expect(setAudioModeAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ allowsRecording: true, allowBluetoothRecording: false }),
+      );
+      expect(setInput).toHaveBeenCalledWith("iphone");
+      expect(createVoiceRecorder).toHaveBeenLastCalledWith(
+        expect.objectContaining({ isMeteringEnabled: true }),
+        destination === "local",
+      );
+    } finally {
+      await session.controller.cancel();
+      registry.dispose();
+    }
+  },
+);

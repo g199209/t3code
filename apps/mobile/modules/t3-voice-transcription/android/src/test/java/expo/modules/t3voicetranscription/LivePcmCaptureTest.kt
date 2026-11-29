@@ -54,6 +54,31 @@ class LivePcmCaptureTest {
     override fun close() = Unit
   }
 
+  @Test fun fileCaptureMetersThePcmThatWillBeSentForTranscription() = runTest {
+    val source = Source()
+    val file = File.createTempFile("environment-capture-test-", ".pcm")
+    val capture = LivePcmCapture(source, file, null, testScheduler.timeSource)
+    val first = ByteArray(3200) { if (it % 2 == 0) 0 else 64 }
+    val tail = byteArrayOf(0, 0, 1, 0)
+    try {
+      capture.start(this, 300.0) {}
+      source.chunks.send(first)
+      source.reading.receive()
+      source.reading.receive()
+      assertTrue(capture.isRecording)
+      assertEquals(-6.0206, capture.metering, 0.0001)
+
+      val stopped = async(start = CoroutineStart.UNDISPATCHED) { capture.stop() }
+      source.chunks.send(tail)
+      stopped.await()
+      assertArrayEquals(first + tail, capture.readRecordedPcm())
+      assertTrue(source.released)
+    } finally {
+      capture.cancel()
+      file.delete()
+    }
+  }
+
   @Test fun transcribesDuringCaptureAndDrainsTheShortTailAfterStop() = runTest {
     val source = Source()
     val output = Output()

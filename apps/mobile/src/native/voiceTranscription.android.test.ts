@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   cancel: vi.fn<(id: number) => Promise<void>>(),
   LiveVoiceRecorder: class {
     readonly uri = "file:///live.pcm";
+    constructor(readonly streamToLocal: boolean) {}
   },
 }));
 
@@ -31,12 +32,21 @@ import { Platform } from "react-native";
 import { createLiveVoiceRecorder, getLocalVoiceTranscriber } from "./voiceTranscription.android";
 
 it.each([
-  [30, null],
-  [31, "file:///live.pcm"],
-] as const)("offers live recording only on supported Android versions (%s)", (version, uri) => {
-  using _version = vi.spyOn(Platform, "Version", "get").mockReturnValue(version);
-  expect(createLiveVoiceRecorder()?.uri ?? null).toBe(uri);
-});
+  { version: 30, streamToLocal: false, available: false },
+  { version: 31, streamToLocal: false, available: true },
+  { version: 31, streamToLocal: true, available: true },
+] as const)(
+  "configures PCM recording on Android $version (local streaming: $streamToLocal)",
+  ({ version, streamToLocal, available }) => {
+    using _version = vi.spyOn(Platform, "Version", "get").mockReturnValue(version);
+    const recorder = createLiveVoiceRecorder(streamToLocal);
+    if (available) {
+      expect(recorder).toMatchObject({ uri: "file:///live.pcm", streamToLocal });
+    } else {
+      expect(recorder).toBeNull();
+    }
+  },
+);
 
 it.each([false, true])(
   "waits for device support before offering a transcriber (%s)",
