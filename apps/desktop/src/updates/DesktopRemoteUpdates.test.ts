@@ -21,11 +21,13 @@ import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopRemoteUpdates from "./DesktopRemoteUpdates.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
-import { startHomeLabDesktopInstaller } from "./HomeLabDesktopInstaller.ts";
+import { prepareHomeLabDesktopInstaller } from "./HomeLabDesktopInstaller.ts";
 import { makeHarness } from "./updatesTestHarness.ts";
 
 vi.mock("./HomeLabDesktopInstaller.ts", () => ({
-  startHomeLabDesktopInstaller: vi.fn(() => Effect.void),
+  prepareHomeLabDesktopInstaller: vi.fn(() =>
+    Effect.succeed({ commit: Effect.void, cancel: Effect.void }),
+  ),
 }));
 
 // Updater runPromise handlers need real microtasks between test-runtime fiber yields.
@@ -103,8 +105,21 @@ describe("DesktopRemoteUpdates", () => {
         message: "Upstream updates are disabled.",
       },
     });
-    const installer = vi.mocked(startHomeLabDesktopInstaller);
+    const installer = vi.mocked(prepareHomeLabDesktopInstaller);
     installer.mockClear();
+    const runnerReady = Deferred.makeUnsafe<void>();
+    const releaseRunner = Deferred.makeUnsafe<void>();
+    installer.mockReturnValueOnce(
+      Deferred.succeed(runnerReady, undefined).pipe(
+        Effect.andThen(Deferred.await(releaseRunner)),
+        Effect.as({
+          commit: Effect.sync(() => harness.installSteps.push("commitLocalInstaller")).pipe(
+            Effect.asVoid,
+          ),
+          cancel: Effect.void,
+        }),
+      ),
+    );
 
     return runRemoteUpdatesTest(harness, ({ reports, requests, commits }) =>
       Effect.gen(function* () {
@@ -121,11 +136,62 @@ describe("DesktopRemoteUpdates", () => {
           type: "commitDesktopUpdate",
           requestId: "local",
         });
+        yield* Deferred.await(runnerReady);
+        assert.equal(installer.mock.calls[0]?.[0], installerPath);
+        assert.deepEqual(harness.installSteps, []);
+        assert.equal(harness.updateInProgressMarker(), undefined);
+        yield* Deferred.succeed(releaseRunner, undefined);
         yield* settle;
-        assert.deepEqual(installer.mock.calls, [[installerPath]]);
+        assert.deepEqual(harness.installSteps, ["closeSshTunnels", "commitLocalInstaller"]);
         assert.equal(harness.checkCount(), 0);
         assert.equal(harness.downloadCount(), 0);
         assert.equal(harness.quitAndInstalls(), 0);
+      }),
+    );
+  });
+
+  it.effect("keeps the Hub running if the Windows update runner fails to prepare", () => {
+    const version = "0.1.13-homelab.11";
+    const harness = makeHarness({
+      platform: "win32",
+      appVersion: "0.1.13-homelab.10",
+      localRelease: { version, installerPath: `/publish/T3-Code-${version}-x64.exe` },
+      policy: {
+        mode: "off",
+        feedUrl: undefined,
+        allowNightly: false,
+        localInstaller: true,
+        message: "Upstream updates are disabled.",
+      },
+      stopBackend: Effect.die("the Hub must keep running during preparation"),
+    });
+    vi.mocked(prepareHomeLabDesktopInstaller).mockReturnValueOnce(
+      Effect.fail(
+        new ElectronUpdater.ElectronUpdaterQuitAndInstallError({
+          channel: null,
+          isSilent: true,
+          isForceRunAfter: true,
+          cause: new Error("Windows update runner failed to start"),
+        }),
+      ),
+    );
+
+    return runRemoteUpdatesTest(harness, ({ reports, requests, commits }) =>
+      Effect.gen(function* () {
+        yield* Queue.offer(requests, { ...request("local"), targetVersion: version });
+        yield* settle;
+        assert.equal(terminalReports(reports).at(-1)?.outcome, "ready-to-install");
+        yield* Queue.offer(commits, {
+          version: 1,
+          type: "commitDesktopUpdate",
+          requestId: "local",
+        });
+        yield* settle;
+        assert.equal(terminalReports(reports).at(-1)?.outcome, "failed");
+        assert.deepEqual(harness.installSteps, []);
+        assert.equal(harness.updateInProgressMarker(), undefined);
+        const desktopState = yield* DesktopState.DesktopState;
+        assert.equal(yield* Ref.get(desktopState.quitting), false);
       }),
     );
   });

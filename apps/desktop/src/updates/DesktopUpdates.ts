@@ -28,6 +28,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as DesktopBackendManager from "../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
@@ -42,7 +43,10 @@ import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
-import { startHomeLabDesktopInstaller } from "./HomeLabDesktopInstaller.ts";
+import {
+  prepareHomeLabDesktopInstaller,
+  type HomeLabDesktopInstallerHandoff,
+} from "./HomeLabDesktopInstaller.ts";
 import {
   normalizeDesktopUpdateReleaseNotes,
   releaseNotesOfOfferedVersion,
@@ -399,6 +403,7 @@ export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const processSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const policy = yield* DesktopUpdatePolicy.DesktopUpdatePolicy;
   const electronApp = yield* ElectronApp.ElectronApp;
@@ -970,7 +975,27 @@ export const make = Effect.gen(function* () {
         yield* Ref.set(desktopState.quitting, true);
         yield* Ref.set(installRunningBackendsRef, []);
 
+        let handoff: HomeLabDesktopInstallerHandoff | undefined;
         return yield* Effect.gen(function* () {
+          if (localInstaller) {
+            const installer = yield* Ref.get(downloadedFileRef);
+            if (Option.isNone(installer)) {
+              return yield* new ElectronUpdater.ElectronUpdaterQuitAndInstallError({
+                channel: null,
+                isSilent: true,
+                isForceRunAfter: true,
+                cause: new Error("The prepared HomeLab installer is unavailable."),
+              });
+            }
+            handoff = yield* prepareHomeLabDesktopInstaller(
+              installer.value,
+              path.join(updateRestartMarkerDir, "homelab-desktop-installer.log"),
+            ).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, processSpawner),
+            );
+          }
           yield* writeUpdateRestartMarker;
           yield* writeUpdateInProgressMarker;
           const { downloadedVersion } = yield* Ref.get(updateStateRef);
@@ -994,19 +1019,8 @@ export const make = Effect.gen(function* () {
             ],
             { concurrency: "unbounded" },
           );
-          if (localInstaller) {
-            const installer = yield* Ref.get(downloadedFileRef);
-            if (Option.isNone(installer)) {
-              return yield* new ElectronUpdater.ElectronUpdaterQuitAndInstallError({
-                channel: null,
-                isSilent: true,
-                isForceRunAfter: true,
-                cause: new Error("The prepared HomeLab installer is unavailable."),
-              });
-            }
-            yield* startHomeLabDesktopInstaller(installer.value).pipe(
-              Effect.provideService(Path.Path, path),
-            );
+          if (handoff !== undefined) {
+            yield* handoff.commit;
             yield* electronApp.quit;
           } else {
             yield* electronUpdater.quitAndInstall({
@@ -1016,6 +1030,7 @@ export const make = Effect.gen(function* () {
           }
           return { accepted: true, completed: false, failed: false };
         }).pipe(
+          Effect.onError(() => handoff?.cancel ?? Effect.void),
           Effect.catchTags({
             ElectronUpdaterQuitAndInstallError: Effect.fn("desktop.updates.handleInstallFailure")(
               function* (error) {
