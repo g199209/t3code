@@ -21,6 +21,7 @@ import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 import {
   resolveSettledThreadTimestamp,
   resolveThreadActivityTimestamp,
+  resolveThreadTitleFadeDeadline,
 } from "@t3tools/client-runtime/state/thread-sort";
 import { type EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
 import {
@@ -818,6 +819,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     isActive: props.isActive,
     isSelected,
   });
+  const titleFaded = useDeadlinePassed(resolveThreadTitleFadeDeadline(thread));
   const topStatus =
     status === "preparing" || status === "working"
       ? {
@@ -1047,7 +1049,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
     variantAction === "unsettle" &&
       !props.isActive &&
-      "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*)]:text-secondary-label",
+      "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*):not([data-thread-title])]:text-secondary-label",
     props.isActive
       ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
       : isSelected || props.sweepAction !== null
@@ -1111,30 +1113,12 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   ) : (
     <span
       ref={isRegeneratingTitle ? observeVisibleAnimation : undefined}
+      data-thread-title=""
       className={cn(
-        "min-w-0 flex-1 text-start text-sm transition-opacity motion-reduce:transition-none",
+        "min-w-0 flex-1 truncate text-start text-sm transition-opacity motion-reduce:transition-none",
         shouldRecede ? "font-normal" : "font-medium",
-        isRegeneratingTitle
-          ? "relative truncate text-muted-foreground"
-          : variant !== "slim"
-            ? cn(
-                "truncate",
-                shouldRecede
-                  ? "text-foreground/75 group-hover/sidebar-row:text-foreground group-focus-visible/sidebar-row:text-foreground"
-                  : status === "failed" && !isUnread && !isWoke
-                    ? "text-foreground/95"
-                    : "text-foreground",
-              )
-            : cn(
-                "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",
-                shouldRecede
-                  ? "text-secondary-label"
-                  : props.isActive || isWoke || status === "input" || status === "request"
-                    ? "text-foreground"
-                    : isUnread
-                      ? "text-muted-foreground"
-                      : "text-secondary-label/70",
-              ),
+        isRegeneratingTitle && "relative",
+        titleFaded ? "text-foreground/75" : "text-foreground",
       )}
       dir={textDirection(thread.title)}
     >
@@ -1807,6 +1791,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   const messages = useMessages();
   const thread =
     useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ?? props.thread;
+  const titleFaded = useDeadlinePassed(resolveThreadTitleFadeDeadline(thread));
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
     statusLabel: null,
@@ -1960,11 +1945,8 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
               className={cn(
                 "min-w-0 flex-1 truncate",
                 props.isSettled ? "font-normal" : "font-medium",
-                isRegeneratingTitle
-                  ? "relative text-muted-foreground"
-                  : props.isSettled && !props.isHighlighted && !props.isRouteActive
-                    ? "text-secondary-label/70 group-hover/sidebar-row:text-foreground"
-                    : "text-foreground",
+                isRegeneratingTitle && "relative",
+                titleFaded ? "text-foreground/75" : "text-foreground",
               )}
             >
               {thread.title}

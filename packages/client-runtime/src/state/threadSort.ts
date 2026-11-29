@@ -59,6 +59,14 @@ export function resolveThreadActivityTimestamp(
   return toSortableTimestamp(thread.updatedAt) === null ? null : thread.updatedAt;
 }
 
+export function resolveThreadTitleFadeDeadline(
+  thread: Parameters<typeof resolveThreadActivityTimestamp>[0],
+): number | null {
+  const activityMs = toSortableTimestamp(resolveThreadActivityTimestamp(thread) ?? undefined);
+  // deadlineStore includes the deadline itself, so fade on the first millisecond past 72 hours.
+  return activityMs === null ? null : activityMs + 3 * 24 * 60 * 60 * 1_000 + 1;
+}
+
 export function sortSettledThreads<T extends SettledThreadTimestampInput & { readonly id: string }>(
   threads: readonly T[],
 ): T[] {

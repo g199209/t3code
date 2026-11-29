@@ -264,6 +264,44 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
   });
 }
 
+it("colors sidebar titles by activity age even when the older thread is selected", async () => {
+  const activeProject = project("activity");
+  const old = {
+    ...threadShell(activeProject.id, 0),
+    latestUserMessageAt: "2026-03-09T11:59:59.999Z",
+  };
+  const recent = {
+    ...threadShell(activeProject.id, 1),
+    latestUserMessageAt: "2026-03-11T12:00:00.000Z",
+  };
+  using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-03-12T12:00:00.000Z"));
+  vi.mocked(useProjects).mockReturnValue([activeProject]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([old, recent]);
+  const threadRef = scopeThreadRef(old.environmentId, old.id);
+  vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef });
+  vi.mocked(useHandleNewThread).mockReturnValue({
+    activeDraftThread: null,
+    activeThread: null,
+    defaultProjectRef: null,
+    defaultProjectFallbackReady: true,
+    handleNewThread: vi.fn(),
+    routeDraftId: null,
+    routeThreadRef: threadRef,
+  });
+
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  await expect
+    .element(screen.getByText(old.title, { exact: true }).first())
+    .toHaveClass("text-foreground/75");
+  await expect
+    .element(screen.getByText(recent.title, { exact: true }).first())
+    .toHaveClass("text-foreground");
+});
+
 describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
   it("does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal", async () => {

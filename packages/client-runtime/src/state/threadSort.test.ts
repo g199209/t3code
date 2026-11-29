@@ -7,6 +7,7 @@ import {
   pinOrderKeyBetween,
   planPinnedReorder,
   resolveSettledThreadTimestamp,
+  resolveThreadTitleFadeDeadline,
   sortActiveThreadsByOrderKey,
   sortSettledThreads,
   sortThreads,
@@ -26,6 +27,34 @@ function makeThread(overrides: Partial<TestThread> = {}): TestThread {
     ...overrides,
   };
 }
+
+describe("resolveThreadTitleFadeDeadline", () => {
+  it("fades one millisecond after 72 hours from the latest run activity", () => {
+    const thread = {
+      latestUserMessageAt: "2026-03-09T11:00:00.000Z",
+      updatedAt: "2026-03-10T10:00:00.000Z",
+      latestRun: {
+        runId: RunId.make("run-1"),
+        status: "completed" as const,
+        assistantMessageId: null,
+        requestedAt: "2026-03-09T11:00:00.000Z",
+        startedAt: "2026-03-09T11:01:00.000Z",
+        completedAt: "2026-03-09T11:30:00.000Z",
+      },
+    };
+    expect(resolveThreadTitleFadeDeadline(thread)).toBe(Date.parse("2026-03-12T11:30:00.001Z"));
+  });
+
+  it("uses the shell update time when activity is missing, and keeps unknown activity normal", () => {
+    const thread = {
+      latestUserMessageAt: null,
+      updatedAt: "2026-03-09T10:00:00.000Z",
+      latestRun: null,
+    };
+    expect(resolveThreadTitleFadeDeadline(thread)).toBe(Date.parse("2026-03-12T10:00:00.001Z"));
+    expect(resolveThreadTitleFadeDeadline({ ...thread, updatedAt: "invalid" })).toBeNull();
+  });
+});
 
 describe("resolveSettledThreadTimestamp", () => {
   it("prefers the persisted settlement stamp over later activity", () => {
