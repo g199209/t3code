@@ -1174,6 +1174,7 @@ function makeInert(node: Root | Element) {
 export function wordsHast(text: string, options: WordsHastOptions): Root {
   const { extensions } = options;
   const renderOptions: RenderOptions = {
+    cjk: true,
     math: options.math,
     // llm-math's `\(…\)` and `\[…\]`, which agents write as often as `$`.
     texDelimiters: options.math,

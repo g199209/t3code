@@ -1,4 +1,5 @@
 import { decodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
+import { markdownForNativeCjkEmphasis } from "@t3tools/shared/markdownCjkEmphasis";
 import {
   collectComposerContextReferences,
   formatComposerContextHref,
@@ -276,11 +277,11 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     const source = mathRenderingEnabled
       ? markdownWithNativeDisplayMath(props.markdown)
       : props.markdown;
+    const prepare = (content: string) =>
+      markdownForNativeCjkEmphasis(markdownWithTextDirection(content), mathRenderingEnabled);
     if (!fileEmbedLabel) {
       return {
-        markdown: markdownWithTextDirection(
-          markdownForNativeRendering(source, ENRICHED_INLINE_FILE_LINK_REGEX),
-        ),
+        markdown: prepare(markdownForNativeRendering(source, ENRICHED_INLINE_FILE_LINK_REGEX)),
         fileHrefs: new Set<string>(),
       };
     }
@@ -291,7 +292,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     const files = markdownWithFileEmbeds(content, fileEmbedLabel);
     return {
       ...files,
-      markdown: markdownWithTextDirection(markdownWithTableBreaks(files.markdown)),
+      markdown: prepare(markdownWithTableBreaks(files.markdown)),
     };
   }, [props.markdown, fileEmbedLabel, mathRenderingEnabled]);
   const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);

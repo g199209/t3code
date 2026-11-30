@@ -591,6 +591,10 @@
       "types": "./src/markdownPipeline.ts",
       "import": "./src/markdownPipeline.ts"
     },
+    "./markdownCjkEmphasis": {
+      "types": "./src/markdownCjkEmphasis.ts",
+      "import": "./src/markdownCjkEmphasis.ts"
+    },
     "./threadFindText": {
       "types": "./src/threadFindText.ts",
       "import": "./src/threadFindText.ts"
@@ -719,6 +723,7 @@
     "hast-util-sanitize": "^5.0.2",
     "mdast-util-directive": "catalog:",
     "mdast-util-to-hast": "^13.2.1",
+    "micromark-extension-cjk-friendly": "2.0.2",
     "micromark-extension-directive": "catalog:",
     "micromark-util-character": "catalog:",
     "micromark-util-decode-string": "catalog:",

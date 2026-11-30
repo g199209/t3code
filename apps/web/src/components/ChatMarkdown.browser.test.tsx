@@ -209,6 +209,21 @@ function buttonsLabelled(container: HTMLElement, label: string) {
 
 const USER_MESSAGE = { userMessage: true };
 
+it("renders bold next to Chinese punctuation inside a chat list", async () => {
+  setup();
+  await using screen = await renderText(
+    "- **`868` 笔（`89.8%`）**确实如此。\n- 原因是**“未触发”**这一点。",
+  );
+  const bold = screen.container.querySelectorAll("li strong");
+  expect(Array.from(bold, (element) => element.textContent)).toEqual([
+    "868 笔（89.8%）",
+    "“未触发”",
+  ]);
+  expect(bold[0]?.querySelectorAll("code")).toHaveLength(2);
+  expect(screen.container.textContent).toContain("）确实如此。");
+  expect(screen.container.textContent).not.toContain("**");
+});
+
 it("keeps decimal markers in nested user lists while documents keep their counter styles", async () => {
   setup();
   const text = "1. Outer\n   1. Nested\n   7. Skipped\n      1. Deeper\n      4. Fourth";
