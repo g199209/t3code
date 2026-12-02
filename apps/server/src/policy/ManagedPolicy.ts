@@ -230,10 +230,10 @@ const make = Effect.gen(function* () {
         Effect.flatMap((document) => fromInstalledDocument(path, document)),
       ),
     onNone: () =>
-      readManagedPolicy(
-        platform,
-        ManagedProviders.knownDriverLabels().map(({ driver }) => driver),
-      ).pipe(
+      readManagedPolicy(platform, [
+        ...ManagedProviders.knownDriverLabels().map(({ driver }) => driver),
+        "grok",
+      ]).pipe(
         Effect.flatMap((found) =>
           fromInstalledDocument(found?.source ?? managedPolicyPath(platform), found?.document),
         ),

@@ -35,19 +35,19 @@ export function resolveSpeechPresentation(
       return {
         status: progress
           ? resolve(
-              msg("Downloading model {percent}%", {
+              msg`Downloading model ${{
                 percent: speechModelDownloadPercent(
                   progress.downloaded,
                   Math.max(1, progress.total),
                 ),
-              }),
+              }}%`,
             )
           : resolve(msg("Starting…")),
         active: true,
       };
     case "recording":
       return {
-        status: resolve(msg("Recording", { $context: "voice input status" })),
+        status: resolve(msg({ context: "voice input status" })`Recording`),
         active: true,
       };
     case "transcribing":
@@ -102,7 +102,7 @@ function RecordingStatus(props: {
       </span>
       <output
         className="min-w-[13ch] shrink-0 rounded-md bg-foreground/5 px-1.5 py-0.5 text-center font-mono text-3xs text-muted-foreground tabular-nums"
-        aria-label={gt("Microphone input level")}
+        aria-label={gt`Microphone input level`}
         aria-live="off"
       >
         {formatVoiceInputLevelRange(props.levelRange)}
@@ -142,7 +142,7 @@ export function ComposerSpeechButton(props: {
 }) {
   const gt = useGT();
   if (props.state.phase !== "idle") return null;
-  const label = gt("Start voice input");
+  const label = gt`Start voice input`;
 
   return (
     <ShortcutTooltip label={label} shortcut={props.shortcutLabel}>
@@ -208,12 +208,12 @@ export function ComposerSpeechRecordingPill(props: {
 
   return (
     <VoiceInputPill size={props.size}>
-      <ShortcutTooltip label={gt("Cancel voice input")} shortcut={props.cancelShortcutLabel}>
+      <ShortcutTooltip label={gt`Cancel voice input`} shortcut={props.cancelShortcutLabel}>
         <Button
           type="button"
           size={compact ? "icon-xs" : "icon-sm-pill"}
           variant="ghost"
-          aria-label={gt("Cancel voice input")}
+          aria-label={gt`Cancel voice input`}
           onPointerDown={keepFocus}
           onClick={props.onCancel}
           className="shrink-0"
@@ -259,14 +259,14 @@ export function ComposerSpeechRecordingPill(props: {
           onClick={props.onSkipPostProcessing}
           className="shrink-0"
         >
-          {gt("Skip", { $context: "verb, skips cleaning up the transcript" })}
+          {gt({ context: "verb, skips cleaning up the transcript" })`Skip`}
         </Button>
       ) : showRecordingLayout ? (
-        <ShortcutTooltip label={gt("Finish voice input")} shortcut={props.finishShortcutLabel}>
+        <ShortcutTooltip label={gt`Finish voice input`} shortcut={props.finishShortcutLabel}>
           <Button
             type="button"
             size={compact ? "icon-xs" : "icon-sm-pill"}
-            aria-label={gt("Finish voice input")}
+            aria-label={gt`Finish voice input`}
             disabled={starting}
             onPointerDown={keepFocus}
             onClick={props.onStop}

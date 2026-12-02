@@ -37,7 +37,7 @@ export function useAndroidChatList({
           projectScopes,
           expansion,
           preferencesLoaded: loaded,
-          unknownProjectLabel: gt("Unknown project"),
+          unknownProjectLabel: gt`Unknown project`,
         })
       : items,
     toggle,

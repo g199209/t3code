@@ -16,7 +16,7 @@ export function CopyLanConnectionAddress({ url }: { readonly url: string }) {
   return (
     <Button size="xs" variant="ghost-muted" type="button" onClick={() => copyToClipboard(url)}>
       <CopyIcon aria-hidden className="size-3" />
-      {gt("Copy address")}
+      {gt`Copy address`}
     </Button>
   );
 }

@@ -18,7 +18,7 @@ import { peerLinkHealth, type PeerLinkHealth } from "@t3tools/client-runtime/sta
 import * as DateTime from "effect/DateTime";
 import * as Result from "effect/Result";
 import { PlusIcon } from "lucide-react";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { type ReactNode, useId, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
@@ -113,15 +113,13 @@ export function LinkedEnvironmentsSettings({
       }
     >
       {links.error ? (
-        <SettingsRow title={gt("Could not load linked environments")} description={links.error} />
+        <SettingsRow title={gt`Could not load linked environments`} description={links.error} />
       ) : !links.data ? (
-        <SettingsRow title={gt("Loading linked environments…")} role="status" />
+        <SettingsRow title={gt`Loading linked environments…`} role="status" />
       ) : links.data.links.length === 0 ? (
         <SettingsRow
-          title={gt("No linked environments")}
-          description={gt(
-            "Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there.",
-          )}
+          title={gt`No linked environments`}
+          description={gt`Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there.`}
         />
       ) : (
         links.data.links.map((link) => (
@@ -183,7 +181,7 @@ function LinkedEnvironmentRow({
               disabled={busy}
               onClick={() => void forget()}
             >
-              {busy ? gt("Forgetting…") : gt("Forget")}
+              {busy ? gt`Forgetting…` : gt`Forget`}
             </Button>
           </div>
         ) : null}
@@ -205,7 +203,7 @@ function LinkEnvironmentAction({ environmentId }: { readonly environmentId: Envi
           render={
             <Button size="xs" variant="default">
               <PlusIcon className="size-3" />
-              {gt("Link", { $context: "verb, links an environment" })}
+              {gt({ context: "verb, links an environment" })`Link`}
             </Button>
           }
         />
@@ -347,18 +345,18 @@ export function LinkEnvironmentDialog({
         type: "success",
         title:
           back?.kind === "linked"
-            ? gt("Linked {source} and {target} both ways", names)
-            : gt("Linked {label}", { label: result.value.label }),
+            ? gt`Linked ${{ source: names.source }} and ${{ target: names.target }} both ways`
+            : gt`Linked ${{ label: result.value.label }}`,
       });
       if (back?.kind === "failed") {
         failureToast(
-          gt("Could not link {target} back to {source}", names),
+          gt`Could not link ${{ target: names.target }} back to ${{ source: names.source }}`,
           back.detail ?? linkBatchFailureLabel(back.failure, m),
         );
       }
       handleOpenChange(false);
     } else if (!isAtomCommandInterrupted(result)) {
-      failureToast(gt("Could not link the environment"), String(squashAtomCommandFailure(result)));
+      failureToast(gt`Could not link the environment`, String(squashAtomCommandFailure(result)));
     }
   };
   return (
@@ -376,14 +374,11 @@ export function LinkEnvironmentDialog({
             {source === null ? (
               <T>Link an environment</T>
             ) : prefilledThrough !== null ? (
-              gt("Link {source} to {target}", {
-                source: source.label,
-                target: prefilledThrough.label,
-              })
+              gt`Link ${{ source: source.label }} to ${{ target: prefilledThrough.label }}`
             ) : machine === null ? (
-              gt("Link {label} to another machine", { label: source.label })
+              gt`Link ${{ label: source.label }} to another machine`
             ) : (
-              gt("Link {source} to {target}", { source: source.label, target: machine.label })
+              gt`Link ${{ source: source.label }} to ${{ target: machine.label }}`
             )}
           </DialogTitle>
           <DialogDescription>
@@ -459,16 +454,10 @@ export function LinkEnvironmentDialog({
                 />
                 <span className="min-w-0 space-y-0.5">
                   <span className="block font-medium text-foreground">
-                    {gt("Also link {target} back to {source}", {
-                      source: source.label,
-                      target: machine.label,
-                    })}
+                    {gt`Also link ${{ target: machine.label }} back to ${{ source: source.label }}`}
                   </span>
                   <span className="block text-xs text-muted-foreground">
-                    {gt("Agents on {target} can then work on {source} too.", {
-                      source: source.label,
-                      target: machine.label,
-                    })}
+                    {gt`Agents on ${{ target: machine.label }} can then work on ${{ source: source.label }} too.`}
                   </span>
                 </span>
               </label>
@@ -488,7 +477,7 @@ export function LinkEnvironmentDialog({
             <T>Cancel</T>
           </DialogClose>
           <Button form={formId} type="submit" disabled={busy || !ready}>
-            {busy ? gt("Linking…") : gt("Link", { $context: "verb, links an environment" })}
+            {busy ? gt`Linking…` : gt({ context: "verb, links an environment" })`Link`}
           </Button>
         </DialogFooter>
       </DialogPopup>
@@ -499,17 +488,20 @@ export function LinkEnvironmentDialog({
 /** What a link's health means for the user, in a sentence. */
 export function peerLinkStatusText(health: PeerLinkHealth, gt: ReturnType<typeof useGT>): string {
   return health.kind === "expired"
-    ? gt("Expired. Link it again.")
+    ? gt`Expired. Link it again.`
     : health.kind === "unreachable"
-      ? (health.detail ?? gt("Not answering right now."))
+      ? (health.detail ?? gt`Not answering right now.`)
       : health.kind === "failing"
         ? health.detail
         : health.expiresInDays !== null
-          ? gt(
-              "{days, plural, one {Expires in {days} day. Link it again to renew.} other {Expires in {days} days. Link it again to renew.}}",
+          ? gt`${plural(
               { days: health.expiresInDays },
-            )
-          : gt("Reachable");
+              {
+                one: part`Expires in ${{ days: health.expiresInDays }} day. Link it again to renew.`,
+                other: part`Expires in ${{ days: health.expiresInDays }} days. Link it again to renew.`,
+              },
+            )}`
+          : gt`Reachable`;
 }
 
 /** Forgets `link` from `environmentId` after the user confirms. */
@@ -519,10 +511,7 @@ export function useForgetPeerLink(environmentId: EnvironmentId, link: PeerLinkSu
   const [busy, setBusy] = useState(false);
   const forget = async () => {
     const confirmed = await (requestConfirmDialog(
-      gt(
-        "Forget {label}? Agents here stop working there, and their session on {label} ends too if it answers.",
-        { label: link.label },
-      ),
+      gt`Forget ${{ label: link.label }}? Agents here stop working there, and their session on ${{ label: link.label }} ends too if it answers.`,
       { variant: "destructive" },
     ) ?? Promise.resolve(false));
     if (!confirmed) return;
@@ -533,15 +522,12 @@ export function useForgetPeerLink(environmentId: EnvironmentId, link: PeerLinkSu
       if (result.value.removed && result.value.endedThere !== true) {
         toastManager.add({
           type: "warning",
-          title: gt("{label} did not answer", { label: link.label }),
-          description: gt(
-            "Revoke \"T3 Code · …\" in {label}''s Sharing & access to end the session there too.",
-            { label: link.label },
-          ),
+          title: gt`${{ label: link.label }} did not answer`,
+          description: gt`Revoke "T3 Code · …" in ${{ label: link.label }}'s Sharing & access to end the session there too.`,
         });
       }
     } else if (!isAtomCommandInterrupted(result)) {
-      failureToast(gt("Could not forget the link"), String(squashAtomCommandFailure(result)));
+      failureToast(gt`Could not forget the link`, String(squashAtomCommandFailure(result)));
     }
   };
   return { busy, forget };
