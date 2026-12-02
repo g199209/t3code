@@ -80,6 +80,74 @@ const layerTest = Layer.mergeAll(
   ),
 );
 
+it.effect("observes a running shared Codex turn ahead of a pending T3 input", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("codex-recovery-with-pending-input");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-codex-recovery-thread"),
+      threadId,
+      projectId: ProjectId.make("project:codex-recovery"),
+      title: "Recovered Codex session",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+      importedNativeThread: {
+        ref: { driver: adapter.driver, nativeId: "native-codex-recovery", strength: "strong" },
+        metadata: { sharedRuntime: true },
+      },
+    });
+    const dispatchMessage = (id: string, source: "web" | "provider", text: string) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(id),
+        threadId,
+        messageId: MessageId.make(id),
+        text,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: source,
+      });
+    yield* dispatchMessage("queued-in-codex", "web", "Continue");
+    const started = (yield* projections.getThreadProjection(threadId)).runs[0]!;
+    const now = yield* DateTime.now;
+    yield* projections.apply({
+      id: EventId.make("codex-accepted-input-into-queue"),
+      type: "run.updated",
+      threadId,
+      runId: started.id,
+      occurredAt: now,
+      payload: { ...started, status: "running", startedAt: now },
+    });
+    yield* dispatchMessage("observed-native-turn", "provider", "Monitor");
+    const projection = yield* projections.getThreadProjection(threadId);
+    assert.deepEqual(
+      projection.runs.map((run) => [run.userMessageId, run.status]),
+      [
+        ["queued-in-codex", "running"],
+        ["observed-native-turn", "starting"],
+      ],
+    );
+    assert.equal(projection.runs[0]?.providerThreadId, projection.runs[1]?.providerThreadId);
+    yield* dispatchMessage("send-after-stop", "web", "Continue again");
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const effects = yield* outbox.listByCommandId(CommandId.make("send-after-stop"));
+    assert.deepEqual(
+      effects.flatMap(({ request }) =>
+        request.type === "provider-session.resume-native-queue" ? [request.runId] : [],
+      ),
+      [started.id],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each(
   (["provider.switch", "thread.model-selection.set"] as const).flatMap((type) =>
     [

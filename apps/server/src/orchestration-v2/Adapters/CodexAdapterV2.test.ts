@@ -1218,6 +1218,285 @@ it.effect.each(sharedQueueScenarios)(
   testSharedCodexQueue,
 );
 
+it.effect.each(["same turn", "replacement turn"] as const)(
+  "reconnects a shared Codex thread without resending queued messages (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const nativeThreadId = "reconnect-thread";
+      const originalTurnId = "before-disconnect";
+      const snapshotTurnId = scenario === "same turn" ? originalTurnId : "after-disconnect";
+      const threadId = ThreadId.make("reconnect-shared-codex");
+      const queuedId = MessageId.make("queued-t3-message");
+      const queue = [{ id: "foreign-queue-item", clientUserMessageId: "codex-app:foreign" }];
+      const calls: string[] = [];
+      let nativeStopped = false;
+      const observed =
+        yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+      const firstConnection = yield* Deferred.make<Queue.Queue<Uint8Array, Cause.Done>>();
+      const preamble = withConfigReadBeforeTurnStart(
+        codexReplayPreamble({
+          nativeThreadId,
+          nativeTurnId: originalTurnId,
+          prompt: "monitor",
+        }),
+      );
+      const emit = (inbound: Queue.Queue<Uint8Array, Cause.Done>, value: unknown) =>
+        Queue.offer(inbound, new TextEncoder().encode(JSON.stringify(value) + "\n"));
+      let connections = 0;
+      const open = Effect.gen(function* () {
+        const connectionNumber = ++connections;
+        const inbound = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+        if (connectionNumber === 1) yield* Deferred.succeed(firstConnection, inbound);
+        return yield* CodexClient.make({
+          stdin: Stream.fromQueue(inbound),
+          stdout: () =>
+            Sink.forEach((chunk: string | Uint8Array) =>
+              Effect.gen(function* () {
+                const frame = JSON.parse(
+                  typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
+                ) as { id: number; method: string; params: Record<string, string> };
+                calls.push(frame.method);
+                const reply = (result: unknown) => emit(inbound, { id: frame.id, result });
+                switch (frame.method) {
+                  case "thread/queue/list":
+                    yield* reply({ data: queue, nextCursor: null });
+                    return;
+                  case "thread/queue/add": {
+                    const queuedSubmission = {
+                      id: "owned-queue-item",
+                      clientUserMessageId: frame.params.clientUserMessageId!,
+                    };
+                    queue.push(queuedSubmission);
+                    if (scenario === "replacement turn") {
+                      yield* Queue.end(inbound);
+                    } else {
+                      yield* reply({ queuedSubmission });
+                    }
+                    return;
+                  }
+                  case "thread/queue/delete": {
+                    const index = queue.findIndex(
+                      (item) => item.id === frame.params.queuedSubmissionId,
+                    );
+                    if (index >= 0) queue.splice(index, 1);
+                    yield* reply({ deleted: index >= 0 });
+                    return;
+                  }
+                  case "turn/interrupt":
+                    assert.equal(frame.params.turnId, snapshotTurnId);
+                    nativeStopped = true;
+                    yield* reply({});
+                    yield* emit(inbound, {
+                      method: "turn/completed",
+                      params: {
+                        threadId: nativeThreadId,
+                        turn: makeCodexReplayTurn({ id: snapshotTurnId, status: "interrupted" }),
+                      },
+                    });
+                    return;
+                  case "thread/queue/start":
+                    assert.isTrue(nativeStopped);
+                    assert.deepEqual(frame.params, { threadId: nativeThreadId });
+                    yield* reply({});
+                    return;
+                  case "initialized":
+                    return;
+                }
+                const label = ["thread/read", "thread/resume"].includes(frame.method)
+                  ? "thread/start"
+                  : frame.method;
+                const entry = preamble.find(
+                  (item) =>
+                    item.type === "emit_inbound" &&
+                    item.label === label &&
+                    Predicate.isObject(item.frame) &&
+                    "result" in item.frame,
+                );
+                if (entry?.type !== "emit_inbound" || !Predicate.isObject(entry.frame)) return;
+                const result = entry.frame.result;
+                if (
+                  frame.method === "thread/read" &&
+                  Predicate.isObject(result) &&
+                  Predicate.isObject(result.thread)
+                ) {
+                  const turns =
+                    connectionNumber === 1
+                      ? [makeCodexReplayTurn({ id: originalTurnId, status: "inProgress" })]
+                      : [
+                          ...(scenario === "replacement turn"
+                            ? [makeCodexReplayTurn({ id: originalTurnId, status: "interrupted" })]
+                            : []),
+                          {
+                            ...makeCodexReplayTurn({
+                              id: snapshotTurnId,
+                              status: nativeStopped ? "interrupted" : "inProgress",
+                            }),
+                            items: [
+                              {
+                                type: "agentMessage",
+                                id: "output-during-disconnect",
+                                text: "Progress during disconnect",
+                                phase: "commentary",
+                              },
+                            ],
+                          },
+                        ];
+                  yield* reply({ thread: { ...result.thread, historyMode: "legacy", turns } });
+                } else {
+                  yield* reply(result);
+                }
+              }),
+            ),
+        });
+      });
+      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        settings: DEFAULT_CODEX_SETTINGS,
+        sharedRuntime: true,
+        environment: {},
+        clientFactory: { open: () => open },
+        digest: yield* Digest.Digest,
+        fileSystem: yield* FileSystem.FileSystem,
+        idAllocator: yield* IdAllocator.IdAllocatorV2,
+        serverConfig: yield* ProviderReplayHarness.makeReplayServerConfig("shared-reconnect").pipe(
+          Effect.orDie,
+        ),
+        continuationRequests: { offer: (item) => Queue.offer(observed, item).pipe(Effect.asVoid) },
+      });
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("shared-reconnect"),
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+      const before = yield* Deferred.await(firstConnection);
+      yield* emit(before, {
+        method: "turn/started",
+        params: {
+          threadId: nativeThreadId,
+          turn: makeCodexReplayTurn({ id: originalTurnId, status: "inProgress" }),
+        },
+      });
+      yield* emit(before, {
+        method: "item/started",
+        params: {
+          threadId: nativeThreadId,
+          turnId: originalTurnId,
+          startedAtMs: 1782622440000,
+          item: {
+            id: "native-user",
+            type: "userMessage",
+            content: [{ type: "text", text: "monitor", text_elements: [] }],
+          },
+        },
+      });
+      const firstObserved = yield* Queue.take(observed);
+      const original = makeCodexTestTurnInput({
+        threadId,
+        providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("original-attempt"),
+        text: "monitor",
+      });
+      yield* runtime.startTurn({
+        ...original,
+        message: {
+          ...original.message,
+          creationSource: "provider",
+          messageId: firstObserved.messageId!,
+        },
+      });
+      yield* runtime.startTurn({
+        ...original,
+        runId: RunId.make("queued-run"),
+        attemptId: RunAttemptId.make("queued-attempt"),
+        message: { ...original.message, messageId: queuedId, text: "continue" },
+      });
+      if (scenario === "same turn") yield* Queue.end(before);
+      let runId = original.runId;
+      if (scenario === "replacement turn") {
+        const replacement = yield* Queue.take(observed);
+        assert.notEqual(replacement.messageId, queuedId);
+        assert.notEqual(replacement.messageId, firstObserved.messageId);
+        runId = RunId.make("replacement-run");
+        yield* runtime.startTurn({
+          ...original,
+          runId,
+          attemptId: RunAttemptId.make("replacement-attempt"),
+          message: {
+            ...original.message,
+            creationSource: "provider",
+            messageId: replacement.messageId!,
+          },
+        });
+      }
+      const reply = yield* runtime.events.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "message.updated" && event.message.text === "Progress during disconnect",
+        ),
+        Stream.runHead,
+      );
+      assert.isTrue(Option.isSome(reply));
+      if (Option.isSome(reply) && reply.value.type === "message.updated")
+        assert.equal(reply.value.message.runId, runId);
+      yield* runtime.cancelQueuedTurn!({
+        providerThread,
+        messageId: queuedId,
+        attemptId: RunAttemptId.make("queued-attempt"),
+      });
+      const parkedId = MessageId.make("already-queued-continuation");
+      const legacyStoppedId = MessageId.make("previously-stopped-input");
+      queue.push(
+        { id: "parked-input", clientUserMessageId: `t3-code:${parkedId}` },
+        { id: "legacy-stopped-input", clientUserMessageId: `t3-code:${legacyStoppedId}` },
+      );
+      yield* runtime.reconcileStoppedQueue!({
+        providerThread,
+        stoppedMessageIds: new Set([legacyStoppedId]),
+      });
+      assert.deepEqual(
+        queue.map((item) => item.id),
+        ["foreign-queue-item", "parked-input"],
+      );
+      yield* runtime.resumeQueuedTurns!({ providerThread, messageId: parkedId });
+      assert.notInclude(calls, "thread/queue/start");
+      const ids = yield* IdAllocator.IdAllocatorV2;
+      yield* runtime.interruptTurn({
+        providerThread,
+        providerTurnId: ids.derive.providerTurn({
+          driver: providerThread.driver,
+          nativeTurnId: snapshotTurnId,
+        }),
+      });
+      yield* runtime.resumeQueuedTurns!({ providerThread, messageId: parkedId });
+      assert.lengthOf(
+        calls.filter((method) => method === "thread/queue/start"),
+        1,
+      );
+      assert.equal(connections, 2);
+      assert.lengthOf(
+        calls.filter((method) => method === "thread/queue/add"),
+        1,
+      );
+      assert.notInclude(calls, "turn/start");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+        ),
+      ),
+    ),
+);
+
 describe("CodexAdapterV2 process exit", () => {
   it.effect.each([
     { exit: "numeric", active: false },

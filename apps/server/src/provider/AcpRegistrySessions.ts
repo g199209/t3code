@@ -165,6 +165,31 @@ const make = Effect.gen(function* () {
         initialNativeThreadId: nativeId,
       });
       const loaded = yield* runtime.resumeThread({ threadId, providerThread, runtimePolicy });
+      // Older T3 versions could mark a Stop as complete while its input was still in Codex.
+      if (runtime.reconcileStoppedQueue !== undefined) {
+        const history = yield* threadManagement.getThreadRecords(threadId, ["runs", "turnItems"], {
+          turnItemTypes: ["run_interrupt_result"],
+        });
+        const runsById = new Map(history.runs.map((run) => [run.id, run]));
+        const latestByInput = new Map(history.runs.map((run) => [run.userMessageId, run.id]));
+        const stoppedMessageIds = new Set(
+          history.turnItems.flatMap((item) => {
+            if (
+              item.type !== "run_interrupt_result" ||
+              item.providerTurnId !== null ||
+              item.runId === null
+            )
+              return [];
+            const run = runsById.get(item.runId);
+            return run?.status === "interrupted" &&
+              run.providerThreadId === providerThread.id &&
+              latestByInput.get(run.userMessageId) === run.id
+              ? [run.userMessageId]
+              : [];
+          }),
+        );
+        yield* runtime.reconcileStoppedQueue({ providerThread: loaded, stoppedMessageIds });
+      }
       const epoch = yield* runtime.sharedHistoryEpoch?.(nativeId) ?? Effect.succeed(0);
       const snapshot = yield* runtime.readThreadSnapshot({
         providerThread: loaded,

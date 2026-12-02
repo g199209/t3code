@@ -863,6 +863,19 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly interruptTurn: (
     input: ProviderAdapterV2InterruptInput,
   ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  readonly cancelQueuedTurn?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly messageId: MessageId;
+    readonly attemptId: RunAttemptId;
+  }) => Effect.Effect<void, ProviderAdapterV2Error>;
+  readonly reconcileStoppedQueue?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly stoppedMessageIds: ReadonlySet<MessageId>;
+  }) => Effect.Effect<void, ProviderAdapterV2Error>;
+  readonly resumeQueuedTurns?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly messageId: MessageId;
+  }) => Effect.Effect<void, ProviderAdapterV2Error>;
   readonly stopSubagent?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly nativeTaskId: string;

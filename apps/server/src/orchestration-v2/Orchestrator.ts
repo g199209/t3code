@@ -8089,7 +8089,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.steerFollowUpOfRunId === undefined
         ? undefined
         : projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
-    const queueBehindRun = activeRun ?? worktreeMissingRun ?? steerFollowUpSource;
+    // Codex already started an observed native turn. A local run waiting in the native
+    // queue cannot gate observation of the turn that is blocking that queue.
+    const observingNativeCodexTurn =
+      command.createdBy === "user" &&
+      command.creationSource === "provider" &&
+      activeProviderThread?.driver === "codex" &&
+      activeProviderThread.nativeMetadata?.sharedRuntime === true;
+    const queueBehindRun =
+      (observingNativeCodexTurn ? undefined : activeRun) ??
+      worktreeMissingRun ??
+      steerFollowUpSource;
     const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
     const startsOrQueuesRun =
       dispatchMode.type === "defer_start" ||
@@ -8502,6 +8512,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           reason: queuedRunStop.reason,
           now,
         });
+      }
+      if (
+        sentByUserFromClient &&
+        !worktreeSetupUnresolved &&
+        queueBehindRun.status === "running" &&
+        activeProviderThread?.driver === "codex" &&
+        activeProviderThread.nativeMetadata?.sharedRuntime === true &&
+        activeProviderThread.providerSessionId !== null &&
+        queueBehindRun.providerThreadId === activeProviderThread.id &&
+        !projection.providerTurns.some(
+          (turn) => turn.runAttemptId === queueBehindRun.activeAttemptId,
+        )
+      ) {
+        // Stop pauses Codex's native queue. The new input is behind a run that was already
+        // submitted to that queue, so resume its delivery instead of submitting it again.
+        const resume: PendingOrchestrationEffectV2 = {
+          id: `effect:${command.commandId}:resume-native-queue`,
+          commandId: command.commandId,
+          threadId: command.threadId,
+          request: {
+            type: "provider-session.resume-native-queue",
+            providerSessionId: activeProviderThread.providerSessionId,
+            providerThreadId: activeProviderThread.id,
+            runId: queueBehindRun.id,
+          },
+        };
+        yield* Ref.update(effects, (existing) => [...existing, resume]);
       }
       return;
     }
@@ -14253,6 +14290,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Run ${command.runId} has no active attempt to interrupt.`,
         });
       }
+      if (
+        run.status === "running" &&
+        providerThread.driver === "codex" &&
+        providerThread.nativeMetadata?.sharedRuntime === true &&
+        providerThread.providerSessionId !== null &&
+        providerThread.nativeThreadRef !== null
+      ) {
+        const session = yield* providerSessions
+          .get(providerThread.providerSessionId)
+          .pipe(mapDispatchError(command));
+        if (Option.isSome(session) && session.value.cancelQueuedTurn !== undefined) {
+          yield* session.value
+            .cancelQueuedTurn({
+              providerThread,
+              messageId: run.userMessageId,
+              attemptId: attempt.id,
+            })
+            .pipe(mapDispatchError(command));
+        } else {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Codex is unavailable, so removal of the queued message could not be confirmed.",
+          });
+        }
+      }
       const interruptResultItem: OrchestrationV2TurnItem = {
         id: idAllocator.derive.runSignalTurnItem({
           runId: run.id,
@@ -14417,6 +14480,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ),
           );
     if (Option.isNone(sessionOption)) {
+      if (
+        providerThread.driver === "codex" &&
+        providerThread.nativeMetadata?.sharedRuntime === true
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Codex is unavailable, so the native turn could not be stopped.",
+        });
+      }
       yield* emitEvent({
         type: "turn-item.updated",
         threadId: command.threadId,
@@ -14695,10 +14768,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     const projection = yield* projectionStore
-      .getThreadRecords(command.threadId, ["runs", "providerThreads", "turnItems", "subagents"], {
-        turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
-        turnItemStatuses: ["pending", "running", "waiting"],
-      })
+      .getThreadRecords(
+        command.threadId,
+        ["runs", "providerThreads", "providerTurns", "turnItems", "subagents"],
+        {
+          turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+          turnItemStatuses: ["pending", "running", "waiting"],
+        },
+      )
       .pipe(
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
@@ -14716,7 +14793,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? Effect.void
         : Ref.update(effects, (existing) => [...existing, delegatedTasksStopEffect(command)]);
     const latestRun = projection.runs.findLast((run) => run.status !== "queued");
+    const sharedCodexThread = projection.providerThreads.find(
+      (thread) =>
+        thread.id === projection.thread.activeProviderThreadId &&
+        thread.driver === "codex" &&
+        thread.nativeMetadata?.sharedRuntime === true,
+    );
+    const nativeAttempt =
+      sharedCodexThread === undefined
+        ? undefined
+        : projection.providerTurns.findLast(
+            (turn) =>
+              turn.providerThreadId === sharedCodexThread.id &&
+              turn.status === "running" &&
+              turn.nativeTurnRef !== null,
+          )?.runAttemptId;
     const target =
+      (nativeAttempt == null
+        ? undefined
+        : projection.runs.findLast(
+            (run) => run.status === "running" && run.activeAttemptId === nativeAttempt,
+          )) ??
       projection.runs.findLast(
         (run) =>
           run.status === "preparing" || run.status === "starting" || run.status === "running",
@@ -14757,6 +14854,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* stopDelegatedTasks;
         return interrupted.value;
       }
+      if (sharedCodexThread !== undefined && target.providerThreadId === sharedCodexThread.id)
+        return yield* Effect.failCause(interrupted.cause);
       yield* Effect.logWarning("thread.stop could not interrupt the running turn", {
         threadId: command.threadId,
         runId: target.id,

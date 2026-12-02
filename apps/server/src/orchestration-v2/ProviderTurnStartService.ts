@@ -1056,7 +1056,14 @@ export const layer: Layer.Layer<
       // running when the agent ignored Stop or an interrupt timed out. Every attempt
       // of such a run owns a possible abandoned turn, including attempts a steering
       // restart superseded, and the session cannot be reused until those turns stop.
-      const abandonedTurns = abandonedProviderTurns(projection, run, providerThread.id);
+      const observingCodexTurn =
+        providerThread.driver === "codex" &&
+        providerThread.nativeMetadata?.sharedRuntime === true &&
+        message.createdBy === "user" &&
+        message.creationSource === "provider";
+      const abandonedTurns = observingCodexTurn
+        ? []
+        : abandonedProviderTurns(projection, run, providerThread.id);
       const abandonedTurn = abandonedTurns.at(-1)?.turn;
       let providerTurns = projection.providerTurns;
       if (abandonedTurn !== undefined) {
@@ -2369,6 +2376,10 @@ export const layer: Layer.Layer<
       const retryHandoffIds = new Set(retryHandoff.handoffs.map((handoff) => handoff.id));
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
+          if (observingCodexTurn) {
+            if (yield* isCurrentAttemptInStatus("running")) yield* session.startTurn(turnInput);
+            return;
+          }
           const delivery = yield* deliverContextHandoffs({
             handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
             deferInline: compact || slashCommand,

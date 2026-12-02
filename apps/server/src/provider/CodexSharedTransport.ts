@@ -30,8 +30,17 @@ const decodeQueuedInputs = Schema.decodeUnknownEffect(
 const decodeQueuedInput = Schema.decodeUnknownEffect(
   Schema.Struct({ queuedSubmission: QueuedInput }),
 );
+const decodeQueueDeletion = Schema.decodeUnknownEffect(Schema.Struct({ deleted: Schema.Boolean }));
 
 type Requests = CodexClient.CodexAppServerClient["Service"]["raw"];
+
+const queuePage = (raw: Requests, threadId: string, cursor: string | undefined) =>
+  raw
+    .request("thread/queue/list", {
+      threadId,
+      ...(cursor === undefined ? {} : { cursor }),
+    })
+    .pipe(Effect.flatMap(decodeQueuedInputs));
 
 export const findQueuedInput = Effect.fn("CodexSharedTransport.findQueuedInput")(function* (
   raw: Requests,
@@ -40,18 +49,30 @@ export const findQueuedInput = Effect.fn("CodexSharedTransport.findQueuedInput")
 ) {
   let cursor: string | undefined;
   do {
-    const page = yield* raw
-      .request("thread/queue/list", {
-        threadId,
-        ...(cursor === undefined ? {} : { cursor }),
-      })
-      .pipe(Effect.flatMap(decodeQueuedInputs));
+    const page = yield* queuePage(raw, threadId, cursor);
     const found = page.data.find((entry) => entry.clientUserMessageId === clientUserMessageId);
     if (found !== undefined) return found;
     if (page.nextCursor === cursor) return undefined;
     cursor = page.nextCursor ?? undefined;
   } while (cursor !== undefined);
   return undefined;
+});
+
+export const listQueuedInputs = Effect.fn("CodexSharedTransport.listQueuedInputs")(function* (
+  raw: Requests,
+  threadId: string,
+) {
+  const queued: Array<typeof QueuedInput.Type> = [];
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = yield* queuePage(raw, threadId, cursor);
+    for (const item of page.data) queued.push(item);
+    cursor = page.nextCursor ?? undefined;
+    if (cursor === undefined || cursors.has(cursor)) break;
+    cursors.add(cursor);
+  } while (true);
+  return queued;
 });
 
 export const enqueueInput = Effect.fn("CodexSharedTransport.enqueueInput")(function* (
@@ -66,6 +87,17 @@ export const enqueueInput = Effect.fn("CodexSharedTransport.enqueueInput")(funct
     .request("thread/queue/add", input)
     .pipe(Effect.flatMap(decodeQueuedInput));
   return response.queuedSubmission;
+});
+
+export const deleteQueuedInput = Effect.fn("CodexSharedTransport.deleteQueuedInput")(function* (
+  raw: Requests,
+  threadId: string,
+  queuedSubmissionId: string,
+) {
+  const result = yield* raw
+    .request("thread/queue/delete", { threadId, queuedSubmissionId })
+    .pipe(Effect.flatMap(decodeQueueDeletion));
+  return result.deleted;
 });
 
 class InvalidCodexSharedEndpoint extends Schema.TaggedError<InvalidCodexSharedEndpoint>()(

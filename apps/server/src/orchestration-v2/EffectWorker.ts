@@ -250,6 +250,41 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
+          case "provider-session.resume-native-queue": {
+            const request = effect.request;
+            return Effect.gen(function* () {
+              const records = yield* projectionStore.getThreadRecords(effect.threadId, [
+                "runs",
+                "providerThreads",
+              ]);
+              const run = records.runs.find((run) => run.id === request.runId);
+              const providerThread = records.providerThreads.find(
+                (thread) => thread.id === request.providerThreadId,
+              );
+              if (
+                run?.status !== "running" ||
+                run.providerThreadId !== providerThread?.id ||
+                providerThread?.providerSessionId !== request.providerSessionId
+              )
+                return;
+              const session = yield* providerSessions.get(request.providerSessionId);
+              if (Option.isSome(session) && session.value.resumeQueuedTurns !== undefined) {
+                yield* session.value.resumeQueuedTurns({
+                  providerThread,
+                  messageId: run.userMessageId,
+                });
+              }
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
+          }
           case "provider-turn.interrupt": {
             const request = effect.request;
             return providerTurnControl
