@@ -111,6 +111,17 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
+  [WS_METHODS.harnessConfigUpsertMcp]: AuthProvidersManageScope,
+  [WS_METHODS.harnessConfigDeleteMcp]: AuthProvidersManageScope,
+  [WS_METHODS.harnessConfigToggleMcp]: AuthProvidersManageScope,
+  [WS_METHODS.harnessConfigPromoteMcp]: AuthProvidersManageScope,
+  [WS_METHODS.harnessConfigResolveMcpConflict]: AuthProvidersManageScope,
+  [WS_METHODS.harnessConfigPromoteSkill]: AuthProvidersManageScope,
+  [WS_METHODS.harnessConfigDemoteSkill]: AuthProvidersManageScope,
+  [WS_METHODS.harnessConfigDeleteSkill]: AuthProvidersManageScope,
+  [WS_METHODS.harnessConfigImportSkill]: AuthProvidersManageScope,
+  [WS_METHODS.harnessConfigResolveSkillConflict]: AuthProvidersManageScope,
+  [WS_METHODS.harnessConfigSyncAll]: AuthProvidersManageScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

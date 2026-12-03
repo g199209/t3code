@@ -8809,6 +8809,8 @@
   "a1c2e064ead9e88d": "No se pudo iniciar un hilo nuevo",
   "c9f0735ef91f895b": "El proyecto sigue disponible. Vuelve a intentar abrir el borrador.",
   "b3036052b23a9f21": "No se pudo abrir el enlace",
+  "7edab3c236962385": ["Reconnect ", ["label"], " to manage MCP servers and skills."],
+  "155d4674e6024bb8": "Connect an environment to manage MCP servers and skills.",
   "967eb96bfc72256f": ["Vuelve a conectar ", ["label"], " para configurar sus proveedores."],
   "e005ab50ede7a5e6": "Conecta un entorno para configurar sus proveedores.",
   "a960069362011d15": [["title"], " requiere un entorno compatible. Elige uno para continuar."],
@@ -16705,6 +16707,130 @@
   "6a328224de0502b9": "predeterminada",
   "3a6db4ed8fb7bb53": "Buscar fuentes…",
   "ea08337bcadd35b4": "No se encontraron fuentes.",
+  "8c9cba8153e2fc5a": "Server name is required.",
+  "5db16726bf910316": "Command is required for stdio servers.",
+  "ada73b75ffe22a3f": "URL is required for HTTP/SSE servers.",
+  "8686311dbdf787a5": "Skill directory path is required.",
+  "c8139c81dadbcb1c": [
+    "Remove global MCP server \"",
+    ["name"],
+    "\" and delete its synced copies from all harnesses?"
+  ],
+  "970c7afdf09cfde3": ["Remove MCP server \"", ["name"], "\" from this harness?"],
+  "08b127796f109a96": [
+    "Delete global skill \"",
+    ["name"],
+    "\" from the global skills store and remove all synced links?"
+  ],
+  "18244f7972b368d4": ["Remove skill \"", ["name"], "\" from this harness?"],
+  "be53fcb88a74fd09": "Edit",
+  "dda0b75fc5854fda": "Delete",
+  "2641e96ead74fb75": "Synced",
+  "5f619a5bdc3f823d": "Conflict",
+  "2522e39d24c62c30": "Kept local",
+  "34a73e9635f88c08": "Not synced",
+  "4d8b6c21ef2d02c6": "Error",
+  "f809264e08dbdbe2": "Global",
+  "fb56a11821c5a67e": "Local override",
+  "88516c68e8bb86e0": "Local",
+  "19f8a88c512d4578": "Edit MCP server",
+  "0cb15c1265fb5ef1": "Add global MCP server",
+  "336ca3e88c0ec2f1": [
+    "Add MCP server for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "83f009f5b4b63c30": "Global MCP servers are automatically synced to every active harness configuration.",
+  "f31c1b97163a4a81": "Writes directly to this harness user-level MCP configuration file.",
+  "e4c938ffecbcc0f9": "Transport",
+  "a64cd4ce499fb678": "Activado",
+  "6c3e4dd0114bc890": "Arguments (one per line)",
+  "f4a58c7842f8c9a1": "Environment variables (KEY=VALUE per line)",
+  "e5488a0b908ed876": "Server URL",
+  "7664fde125b6f806": "HTTP headers (Header: Value per line)",
+  "c2a8d7eed8f17828": "Import global skill",
+  "2b6b1ca098b9f85f": [
+    "Import skill into ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "0706b44ea3949704": "Enter the path to a folder containing a SKILL.md file on this environment. Global skills are stored in T3 Code's isolated global-skills store and symlinked into every active harness.",
+  "bf81cd84bddebdd4": "Source directory path",
+  "01927036fb997733": "Skill name (optional, defaults to folder name)",
+  "e30b840393c5dc4c": "Import",
+  "7b88a44d001f57e5": "MCP & Skills",
+  "80e214726f5d548c": [
+    "Manage user-level MCP servers and skills across Codex, Claude Code, OpenCode, Cursor, and Antigravity. Global skills are stored in",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    " ",
+    "and synced automatically."
+  ],
+  "1f0271f65d7d750d": "Sync all",
+  "425644948645bda7": "Overview & Global",
+  "33e4fc9796bd9269": "By Harness",
+  "92424b4b9c589fb0": "Loading harness configurations…",
+  "ee587e6d0b026636": "Detected",
+  "a6691e68ccd4882a": "Not detected",
+  "53661d6cb482786b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " MCP"
+  ],
+  "a05117460adc1c8b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " Skills"
+  ],
+  "b5018384c73b4a9b": "Global MCP Servers",
+  "25545b0b3e037bfc": "Synced into every active harness in its native config format.",
+  "2e06534942509e53": "Add global MCP",
+  "62867a2396052b0b": "No global MCP servers configured yet. Add one here or promote an existing MCP server from the By Harness tab.",
+  "2f67e7ee08c052e2": "Use global",
+  "e7e23c74d512bd92": "Keep local",
+  "343b2dfd04ea6ad9": "Global Skills",
+  "01960e9458dde1ee": "Stored in T3 Code's isolated global-skills directory and synced via symlinks to every active harness.",
+  "81ac26736d9a7f3e": "Import skill",
+  "53e3145c48854a47": "No global skills configured yet. Import a skill folder (for example from ~/.agents/skills) or promote a local skill from the By Harness tab.",
+  "7b5348bb3982ab6c": "Auto-synced",
+  "fa7abddc6635a0c7": "Vista previa",
+  "d2142baf4030d02d": "Stop syncing",
+  "2378c295314f9f3e": "Sync globally",
+  "8026430f9054aef2": [
+    "MCP config: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3d94865d8acdb255": [
+    "Skills dir: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6da7b4ac8a990024": "MCP Servers",
+  "b3e196ef34e38268": "Add MCP",
+  "8ecfa8a04abeff3c": "No user-level MCP servers configured for this harness.",
+  "ffa99bd4c9f60e1e": "Make global",
+  "4ebad3a0708124a9": "Skills",
+  "a6f3337501bddc5b": "No user-level skills installed for this harness.",
   "552e844450a93349": "No hay datos del perfil del navegador que borrar.",
   "80015361e96c9fa9": "Sistema",
   "a5e20701f9d2dcdd": "Claro",
@@ -18278,7 +18404,6 @@
   "aceef99b454c3fd2": "Ejecutar a las",
   "06c1387ed52a09c7": "los",
   "c252355a8f2e8f2d": "Ejecutar cada",
-  "a64cd4ce499fb678": "Activado",
   "a8fad08ceff4e04f": "Las tareas desactivadas siguen guardadas, pero no se ejecutan.",
   "defe064067aaf23a": "Secreto guardado; introduce un valor nuevo para reemplazarlo",
   "baae238d32303934": "Sin definir",
@@ -18895,7 +19020,6 @@
   "0f7bd4a3bc5eb8e5": "El estado de un hilo, como Trabajando o Listo, aparece en lugar de su hora. Si ocultas la hora, el estado queda al final de la línea superior.",
   "53943fffe1a49f5a": "Suelta un elemento aquí para ocultarlo.",
   "a6fdb122dbfc803d": "espacio",
-  "fa7abddc6635a0c7": "Vista previa",
   "25432b92f63341de": "Aleatorio",
   "819b8358f449c6c2": "Altura de fila",
   "c29d5f2a4c4e6870": "Añadir host de Simlock",
@@ -20416,6 +20540,7 @@
   "009cca2f3dd7fb4d": "Chat",
   "057b5e3a90013be0": "Diffs y pull requests",
   "6cc80e231e32f6d3": "Atajos de teclado",
+  "5c5ed9021ce78e3a": "MCP & Skills",
   "c1d65ff684515b18": "Tareas programadas",
   "d539069ef50b4453": "Control de versiones e issues",
   "e3c934558953f8ae": "Compartir y acceso",
@@ -20564,6 +20689,7 @@
   "5984818f07f6decd": "Animaciones de captura",
   "a875ca0320fde4a2": "Cuenta de ChatGPT",
   "7d8c4fc69eb08bd8": "agentes cli codex claude cursor grok fx kiro opencode antigravity google iniciar sesión cerrar sesión instalar suscripción instancias autenticación clave de api modelos configuración binario ruta directorio de configuración codex_home shadow home endpoint argumentos variables de entorno nombre visible color de acento personalizado favorito oculto compactación automática sesiones nativas importar reanudar",
+  "ce22db9d7e9fc5e9": "mcp servers skills global sync codex claude opencode cursor antigravity harness symlink user config",
   "c7d523a8080278d1": "Proveedores de uso",
   "5adabd515ad931c3": "fuentes de uso CLIProxyAPI proxy de CLI hub cuota suscripción límites gestión clave añadir quitar",
   "9064800223f7e641": "Generadores de texto",

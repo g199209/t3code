@@ -251,9 +251,10 @@ const antigravityUserConfigFiles = [
   ["AGENTS.md"],
   ["GEMINI.md"],
   ["config", "skills.json"],
+  ["config", "mcp_config.json"],
 ] as const;
 
-/** Private GEMINI_HOME isolates credentials/hooks/MCP; link global skills and rules from the real ~/.gemini. */
+/** Link global skills, rules, and user MCP config from the real ~/.gemini into the private GEMINI_HOME. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
   readonly userHome: string;
@@ -293,17 +294,27 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
       const existing = yield* fs.readLink(link).pipe(
         Effect.map((value): string | undefined => path.resolve(path.dirname(link), value)),
         Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
-        // An empty folder is the harness's placeholder from a launch without the link.
-        // rmdir refuses a non-empty folder, so content added meanwhile is never deleted.
-        Effect.catch((error) =>
-          Effect.tryPromise({
-            try: () => NodeFSP.rmdir(link),
-            catch: (cause) => new AntigravitySkillLinkError({ link, cause }),
-          }).pipe(
-            Effect.as(undefined),
-            Effect.mapError(() => error),
-          ),
-        ),
+        // An empty folder or 0-byte placeholder file (e.g. mcp_config.json from CLI 1.5.8+)
+        // can be safely replaced without deleting real user content.
+        Effect.catch((error) => {
+          const clearPlaceholder =
+            type === "file"
+              ? fs.stat(link).pipe(
+                  Effect.flatMap((info) =>
+                    info.type === "File" && info.size === 0n ? fs.remove(link) : Effect.fail(error),
+                  ),
+                  Effect.as(undefined),
+                  Effect.mapError(() => error),
+                )
+              : Effect.tryPromise({
+                  try: () => NodeFSP.rmdir(link),
+                  catch: (cause) => new AntigravitySkillLinkError({ link, cause }),
+                }).pipe(
+                  Effect.as(undefined),
+                  Effect.mapError(() => error),
+                );
+          return clearPlaceholder;
+        }),
       );
       if (existing === target) return;
       if (existing !== undefined) {

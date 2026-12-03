@@ -28,6 +28,7 @@ export type SettingsPath =
   | "/settings/keybindings"
   | "/settings/snap-shot"
   | "/settings/providers"
+  | "/settings/harness-config"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/devices"
@@ -106,6 +107,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/keybindings": msg("Keybindings"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
+  "/settings/harness-config": msg("MCP & Skills"),
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
@@ -154,6 +156,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     heading: msg("Agents"),
     paths: [
       "/settings/providers",
+      "/settings/harness-config",
       "/settings/threads",
       "/settings/browser",
       "/settings/devices",
@@ -1120,6 +1123,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "harness-config",
+    title: msg("MCP & Skills"),
+    to: "/settings/harness-config",
+    searchTerms: [
+      msg(
+        "mcp servers skills global sync codex claude opencode cursor antigravity harness symlink user config",
+      ),
+    ],
+  },
+  {
     id: "usage-providers",
     title: msg("Usage providers"),
     to: "/settings/providers",
@@ -1577,6 +1590,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/snap-shot": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
+  "/settings/harness-config": null,
   "/settings/threads": null,
   "/settings/browser": null,
   "/settings/devices": null,

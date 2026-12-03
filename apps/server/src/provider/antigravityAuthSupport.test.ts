@@ -619,6 +619,17 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           false,
         );
 
+        // Once ~/.gemini/config/mcp_config.json exists, it is linked (even replacing a 0-byte placeholder).
+        const userMcpConfig = path.join(userHome, ".gemini", "config", "mcp_config.json");
+        const profileMcpConfig = path.join(profileDirectory, "config", "mcp_config.json");
+        yield* fs.writeFileString(profileMcpConfig, "");
+        yield* fs.writeFileString(userMcpConfig, '{"mcpServers":{"demo":{"command":"npx"}}}');
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readLink(profileMcpConfig)).toBe(userMcpConfig);
+        yield* fs.remove(userMcpConfig);
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* isLink(profileMcpConfig)).toBe(false);
+
         // The harness leaves an empty folder where the link was skipped.
         yield* fs.makeDirectory(cliLink, { recursive: true });
         yield* prepareAntigravityProfile({ profileDirectory, userHome });

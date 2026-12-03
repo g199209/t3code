@@ -140,6 +140,7 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
+import * as HarnessConfig from "./harnessConfig/HarnessConfigService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -1537,6 +1538,14 @@ export const layerWsRpc = (
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
+      const harnessConfig = yield* HarnessConfig.HarnessConfigService;
+      // Reconcile global MCP servers and skills into active harnesses once on server startup.
+      yield* harnessConfig.syncAll.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Initial harness MCP/Skill reconciliation failed.", { error }),
+        ),
+        Effect.forkScoped,
+      );
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
       // The service's messages are built from its own attributes, so they are safe to send.
@@ -2438,6 +2447,21 @@ export const layerWsRpc = (
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
+        [WS_METHODS.harnessConfigGetSnapshot]: () => harnessConfig.getSnapshot,
+        [WS_METHODS.harnessConfigReadSkill]: (input) => harnessConfig.readSkill(input),
+        [WS_METHODS.harnessConfigUpsertMcp]: (input) => harnessConfig.upsertMcp(input),
+        [WS_METHODS.harnessConfigDeleteMcp]: (input) => harnessConfig.deleteMcp(input),
+        [WS_METHODS.harnessConfigToggleMcp]: (input) => harnessConfig.toggleMcp(input),
+        [WS_METHODS.harnessConfigPromoteMcp]: (input) => harnessConfig.promoteMcp(input),
+        [WS_METHODS.harnessConfigResolveMcpConflict]: (input) =>
+          harnessConfig.resolveMcpConflict(input),
+        [WS_METHODS.harnessConfigPromoteSkill]: (input) => harnessConfig.promoteSkill(input),
+        [WS_METHODS.harnessConfigDemoteSkill]: (input) => harnessConfig.demoteSkill(input),
+        [WS_METHODS.harnessConfigDeleteSkill]: (input) => harnessConfig.deleteSkill(input),
+        [WS_METHODS.harnessConfigImportSkill]: (input) => harnessConfig.importSkill(input),
+        [WS_METHODS.harnessConfigResolveSkillConflict]: (input) =>
+          harnessConfig.resolveSkillConflict(input),
+        [WS_METHODS.harnessConfigSyncAll]: () => harnessConfig.syncAll,
         [WS_METHODS.scheduledTasksSetEnabled]: (input) =>
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.setEnabled(input)),
@@ -2951,6 +2975,19 @@ export const layerWsRpc = (
             const settings = yield* providerInstanceMutation === undefined
               ? serverSettings.updateSettings(nextPatch)
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+            if (
+              providerInstanceMutation !== undefined ||
+              nextPatch.providerInstances !== undefined
+            ) {
+              yield* harnessConfig.syncAll.pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("Failed to sync global harness config after provider change.", {
+                    error,
+                  }),
+                ),
+                Effect.forkDetach,
+              );
+            }
             return ServerSettings.redactServerSettingsForClient(settings, settingsClient);
           }),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
