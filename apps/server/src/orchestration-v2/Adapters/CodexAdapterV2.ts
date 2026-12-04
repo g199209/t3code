@@ -5896,7 +5896,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             threadId === null ||
             turn.messageId !== undefined ||
             continuationRequests === undefined ||
-            unclaimedSharedTurns.get(nativeTurnId) !== turn
+            unclaimedSharedTurns.get(nativeTurnId) !== turn ||
+            (yield* Ref.get(activeTurns)).has(nativeTurnId) ||
+            (inputMessageId !== undefined && queuedSharedInputs.has(inputMessageId))
           )
             return;
           const messageId =
@@ -5905,8 +5907,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           sharedTurnByMessage.set(messageId, nativeTurnId);
           const clear = () =>
             Effect.sync(() => {
-              sharedTurnByMessage.delete(messageId);
-              unclaimedSharedTurns.delete(nativeTurnId);
+              if (sharedTurnByMessage.get(messageId) === nativeTurnId)
+                sharedTurnByMessage.delete(messageId);
+              if (unclaimedSharedTurns.get(nativeTurnId) === turn)
+                unclaimedSharedTurns.delete(nativeTurnId);
             });
           yield* continuationRequests.offer({
             threadId,
@@ -5915,6 +5919,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             messageId,
             detail: text || "Codex App started a turn.",
             nativeUserInput: true,
+            dispatchIfCurrent: Effect.fnUntraced(function* (effect) {
+              if (
+                unclaimedSharedTurns.get(nativeTurnId) !== turn ||
+                sharedTurnByMessage.get(messageId) !== nativeTurnId ||
+                (yield* Ref.get(activeTurns)).has(nativeTurnId)
+              ) {
+                return Option.none();
+              }
+              return Option.some(yield* effect);
+            }),
             clearIfCurrent: clear,
             onRunEndedWithoutStarting: clear,
           });
@@ -5936,19 +5950,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             hasPrompt,
           });
           if (observed === undefined) return;
+          if (observed.messageId !== undefined) sharedTurnByMessage.delete(observed.messageId);
+          unclaimedSharedTurns.delete(nativeTurnId);
           if (observed.resumedInProgress && !observed.completed)
             sharedTurnsResumedInProgress.add(nativeTurnId);
-          try {
-            while (observed.notifications.length > 0) {
-              const frames = observed.notifications.splice(0);
-              for (const frame of frames) {
-                if (client.replayNotification !== undefined)
-                  yield* client.replayNotification(frame);
-              }
+          while (observed.notifications.length > 0) {
+            const frames = observed.notifications.splice(0);
+            for (const frame of frames) {
+              if (client.replayNotification !== undefined) yield* client.replayNotification(frame);
             }
-          } finally {
-            if (observed.messageId !== undefined) sharedTurnByMessage.delete(observed.messageId);
-            unclaimedSharedTurns.delete(nativeTurnId);
           }
         });
 
@@ -6110,7 +6120,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 notification.method === "item/started" &&
                 isStartedItem(params) &&
                 (params.item.type === "agentMessage" || params.item.type === "commandExecution") &&
-                !pendingCompaction?.compactingTurns.has(turnId)
+                !pendingCompaction?.compactingTurns.has(turnId) &&
+                ![...queuedSharedInputs.values()].some(
+                  (queued) => queued.threadId === turn.thread.appThreadId,
+                )
               ) {
                 // A native continuation can produce output without a new user item.
                 yield* offerSharedTurn(turnId, turn, "");

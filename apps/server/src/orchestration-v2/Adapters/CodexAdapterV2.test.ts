@@ -1188,6 +1188,9 @@ const testSharedCodexQueue = (scenario: (typeof sharedQueueScenarios)[number]) =
       ...turn,
       message: { ...turn.message, creationSource: "provider", messageId: request.messageId! },
     });
+    assert.isDefined(request.dispatchIfCurrent);
+    const staleDispatch = yield* request.dispatchIfCurrent!(Effect.succeed("dispatched"));
+    assert.isTrue(Option.isNone(staleDispatch));
     const terminal = yield* runtime.events.pipe(
       Stream.filter((event) => event.type === "turn.terminal"),
       Stream.runHead,

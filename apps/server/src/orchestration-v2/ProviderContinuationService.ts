@@ -250,6 +250,10 @@ export const layer = Layer.effectDiscard(
           previousRun?.status === "interrupted" ||
           previousRun?.status === "failed" ||
           previousRun?.status === "cancelled";
+        if (previousRun !== undefined && !interrupted) {
+          if (request.clearIfCurrent !== undefined) yield* request.clearIfCurrent();
+          return;
+        }
         // Recovery retires the old app run even when an external provider still owns its turn.
         const commandId = CommandId.make(
           interrupted
