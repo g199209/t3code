@@ -34,13 +34,14 @@ try {
     Start-Sleep -Milliseconds 200
   }
 
-  $previous = Get-Process -Id $job.previousPid -ErrorAction SilentlyContinue
-  if ($previous) {
-    Wait-Process -InputObject $previous -Timeout 60 -ErrorAction SilentlyContinue
-    if (Get-Process -Id $job.previousPid -ErrorAction SilentlyContinue) {
-      throw "Desktop process $($job.previousPid) did not exit. Installation was skipped."
-    }
+  $exitDeadline = [DateTime]::UtcNow.AddSeconds(60)
+  while ((Get-Process -Id $job.previousPid -ErrorAction SilentlyContinue) -and ([DateTime]::UtcNow -lt $exitDeadline)) {
+    Start-Sleep -Milliseconds 250
   }
+  if (Get-Process -Id $job.previousPid -ErrorAction SilentlyContinue) {
+    throw "Desktop process $($job.previousPid) did not exit within 60 seconds. Installation was skipped."
+  }
+  Start-Sleep -Milliseconds 500
 
   $canRestart = $true
   Write-UpdateLog "Starting installer: $($job.installerPath)"
@@ -73,7 +74,7 @@ try {
   $arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $runner + '"'
   $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments
   $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
   Register-ScheduledTask -TaskName $job.taskName -Action $action -Principal $principal -Settings $settings | Out-Null
   $registered = $true
