@@ -108,10 +108,11 @@ function rehypePreserveBareAnchorPlaceholders() {
 }
 
 // CJK emphasis and strikethrough close next to CJK punctuation, as the web renderer's `cjk` option does.
+// Single-tilde strikethrough is disabled globally so ranges like `3~5 ... 35~55` and `~/path` stay literal; ~~double~~ still strikes.
 export const CHAT_MARKDOWN_REMARK_PLUGINS: PluggableList = [
-  remarkGfm,
+  [remarkGfm, { singleTilde: false }],
   remarkCjkFriendly,
-  remarkCjkFriendlyGfmStrikethrough,
+  [remarkCjkFriendlyGfmStrikethrough, { singleTilde: false }],
   remarkEndAutolinksAtScriptPunctuation,
   remarkKeepAutolinkSuffixes,
   remarkKeepWindowsPaths,
@@ -127,9 +128,9 @@ export const CHAT_MARKDOWN_REMARK_PLUGINS: PluggableList = [
 
 // Leading whitespace is kept only where each line renders as a line.
 export const CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS: PluggableList = [
-  remarkGfm,
+  [remarkGfm, { singleTilde: false }],
   remarkCjkFriendly,
-  remarkCjkFriendlyGfmStrikethrough,
+  [remarkCjkFriendlyGfmStrikethrough, { singleTilde: false }],
   remarkEndAutolinksAtScriptPunctuation,
   remarkKeepAutolinkSuffixes,
   remarkKeepLeadingWhitespace,

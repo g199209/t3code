@@ -18,7 +18,7 @@ import { hasRightToLeftLetter, textDirection } from "@t3tools/shared/textDirecti
 
 const parser = unified()
   .use(remarkParse)
-  .use(remarkGfm)
+  .use(remarkGfm, { singleTilde: false })
   .use(remarkCjkEmphasis)
   .use(remarkKeepWindowsProsePaths);
 export type MarkdownNode = Root | RootContent;
@@ -507,7 +507,7 @@ function markdownWithWindowsPathDestinations(markdown: string): string {
   }
   unified()
     .use(remarkParse)
-    .use(remarkGfm)
+    .use(remarkGfm, { singleTilde: false })
     .use(function (this: Processor) {
       (this.data().fromMarkdownExtensions ??= []).push({
         exit: { resourceDestinationString: record, definitionDestinationString: record },
@@ -573,7 +573,7 @@ function normalizedMarkdown(markdown: string): string {
 
 const autolinkParser = unified()
   .use(remarkParse)
-  .use(remarkGfm)
+  .use(remarkGfm, { singleTilde: false })
   .use(remarkKeepWindowsProsePaths)
   .use(remarkEndAutolinksAtScriptPunctuation);
 
@@ -621,8 +621,33 @@ export function markdownWithNativeAutolinks(markdown: string): string {
   return applyMarkdownEdits(markdown, edits);
 }
 
+/** Native enrmrkd enables single-tilde strikethrough; escape bare single `~` in text nodes so ranges like `3~5 ... 35~55` stay literal. */
+function markdownWithoutSingleTildeStrikethrough(markdown: string): string {
+  if (!markdown.includes("~")) return markdown;
+  const edits: MarkdownEdit[] = [];
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "text") {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start !== undefined && end !== undefined) {
+        const raw = markdown.slice(start, end);
+        for (const match of raw.matchAll(/(?<!\\)(?<!~)~(?!~)/g)) {
+          const offset = start + match.index;
+          edits.push({ start: offset, end: offset + 1, content: "\\~" });
+        }
+      }
+      return;
+    }
+    if ("children" in node) node.children.forEach(visit);
+  };
+  visit(parser.parse(markdown));
+  return applyMarkdownEdits(markdown, edits);
+}
+
 export function markdownForNativeParsing(markdown: string): string {
-  return markdownWithImageParagraphs(markdownWithNativeAutolinks(normalizedMarkdown(markdown)));
+  return markdownWithoutSingleTildeStrikethrough(
+    markdownWithImageParagraphs(markdownWithNativeAutolinks(normalizedMarkdown(markdown))),
+  );
 }
 
 export function parseMarkdownDocument(markdown: string): Root {
