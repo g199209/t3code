@@ -362,13 +362,14 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
       const target = path.join(input.userHome, ".gemini", ...segments);
       yield* Effect.gen(function* () {
         const current = yield* readOptional(link);
-        if (current !== undefined && current !== copies[key]) {
+        // CLI 1.5.8+ writes a 0-byte mcp_config.json placeholder before any server exists.
+        if (current !== undefined && current.length > 0 && current !== copies[key]) {
           delete copies[key];
           return;
         }
         const source = yield* readOptional(target);
         if (source === undefined) {
-          if (current !== undefined) yield* fs.remove(link);
+          if (current !== undefined && copies[key] !== undefined) yield* fs.remove(link);
           delete copies[key];
           return;
         }

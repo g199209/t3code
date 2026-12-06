@@ -630,6 +630,25 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         yield* prepareAntigravityProfile({ profileDirectory, userHome });
         expect(yield* isLink(profileMcpConfig)).toBe(false);
 
+        // On Windows, copyAntigravityUserConfigFiles must also overwrite a 0-byte mcp_config.json placeholder.
+        const winProfile = path.join(temporaryDirectory, "profile-win");
+        const winProfileMcp = path.join(winProfile, "config", "mcp_config.json");
+        yield* fs.makeDirectory(path.dirname(winProfileMcp), { recursive: true });
+        yield* fs.writeFileString(winProfileMcp, "");
+        yield* fs.writeFileString(
+          userMcpConfig,
+          '{"mcpServers":{"ureal":{"url":"http://127.0.0.1:8000/mcp"}}}',
+        );
+        yield* prepareAntigravityProfile({
+          profileDirectory: winProfile,
+          userHome,
+          platform: "win32",
+        });
+        expect(yield* fs.readFileString(winProfileMcp)).toBe(
+          '{"mcpServers":{"ureal":{"url":"http://127.0.0.1:8000/mcp"}}}',
+        );
+        yield* fs.remove(userMcpConfig);
+
         // The harness leaves an empty folder where the link was skipped.
         yield* fs.makeDirectory(cliLink, { recursive: true });
         yield* prepareAntigravityProfile({ profileDirectory, userHome });
