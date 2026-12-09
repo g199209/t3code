@@ -404,6 +404,80 @@ const layerBase: Layer.Layer<
         });
       });
 
+    // Reconnecting a shared Codex session replays historical agentMessages from an
+    // in-progress turn, allocating a fresh runtimeRequestId for an already-recorded
+    // async user_input prompt on the same nodeId. Drop those duplicate pending/waiting
+    // events so answered or already-pending questions are not re-prompted or overwritten.
+    const guardDuplicateUserInputRequests =
+      /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
+      Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2DomainEvent>) {
+        const duplicateCheckCache = new Map<string, boolean>();
+        const hasExistingDifferentUserInputRequest = Effect.fnUntraced(function* (
+          threadId: ThreadId,
+          nodeId: NodeId,
+          requestId: RuntimeRequestId,
+        ) {
+          const cacheKey = `${threadId}\0${nodeId}\0${requestId}`;
+          const cached = duplicateCheckCache.get(cacheKey);
+          if (cached !== undefined) return cached;
+          const rows = yield* sql`
+            SELECT runtime_request_id
+            FROM orchestration_v2_projection_runtime_requests
+            WHERE thread_id = ${threadId}
+              AND status IN ('pending', 'resolved')
+              AND node_id = ${nodeId}
+              AND kind = 'user_input'
+              AND runtime_request_id != ${requestId}
+            LIMIT 1
+          `;
+          const exists = rows.length > 0;
+          duplicateCheckCache.set(cacheKey, exists);
+          return exists;
+        });
+
+        let filtered: Array<OrchestrationV2DomainEvent> | undefined;
+        for (let index = 0; index < events.length; index++) {
+          const event = events[index]!;
+          let candidate:
+            | { readonly nodeId: NodeId; readonly requestId: RuntimeRequestId }
+            | undefined;
+          if (
+            event.type === "runtime-request.updated" &&
+            event.payload.kind === "user_input" &&
+            event.payload.status === "pending"
+          ) {
+            candidate = { nodeId: event.payload.nodeId, requestId: event.payload.id };
+          } else if (
+            event.type === "turn-item.updated" &&
+            event.payload.type === "user_input_request" &&
+            event.payload.status === "waiting"
+          ) {
+            candidate = { nodeId: event.payload.nodeId, requestId: event.payload.requestId };
+          } else if (
+            event.type === "node.updated" &&
+            event.payload.kind === "user_input_request" &&
+            event.payload.status === "waiting" &&
+            event.payload.runtimeRequestId !== null
+          ) {
+            candidate = { nodeId: event.payload.id, requestId: event.payload.runtimeRequestId };
+          }
+
+          const duplicate =
+            candidate !== undefined &&
+            (yield* hasExistingDifferentUserInputRequest(
+              event.threadId,
+              candidate.nodeId,
+              candidate.requestId,
+            ));
+          if (duplicate) {
+            if (filtered === undefined) filtered = events.slice(0, index);
+            continue;
+          }
+          if (filtered !== undefined) filtered.push(event);
+        }
+        return filtered ?? events;
+      });
+
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
@@ -530,12 +604,12 @@ const layerBase: Layer.Layer<
           const events = input.updateDelegatedCompletionOnly
             ? yield* updateDelegatedCompletionOnly(input.events, () => true)
             : input.events;
-          const normalized = yield* normalizeEvents(
+          const guardedEvents = yield* guardDuplicateUserInputRequests(
             input.guardPendingUserInputCancellations === true
               ? yield* guardUserInputCancellations(events)
               : events,
-            input.moveTurnItemToEnd,
           );
+          const normalized = yield* normalizeEvents(guardedEvents, input.moveTurnItemToEnd);
           const committed = yield* eventStore.append({
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
             events: normalized,
@@ -610,9 +684,11 @@ const layerBase: Layer.Layer<
             }
 
             const normalized = yield* normalizeEvents(
-              input.guardPendingUserInputCancellations === true
-                ? yield* guardUserInputCancellations(input.events)
-                : input.events,
+              yield* guardDuplicateUserInputRequests(
+                input.guardPendingUserInputCancellations === true
+                  ? yield* guardUserInputCancellations(input.events)
+                  : input.events,
+              ),
             );
             const storedEvents = yield* eventStore.append({
               ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -676,9 +752,11 @@ const layerBase: Layer.Layer<
           }
 
           const normalized = yield* normalizeEvents(
-            input.guardPendingUserInputCancellations === true
-              ? yield* guardUserInputCancellations(input.events)
-              : input.events,
+            yield* guardDuplicateUserInputRequests(
+              input.guardPendingUserInputCancellations === true
+                ? yield* guardUserInputCancellations(input.events)
+                : input.events,
+            ),
           );
           const storedEvents = yield* eventStore.append({
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
