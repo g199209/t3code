@@ -3,6 +3,8 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
+import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
+import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
@@ -71,7 +73,7 @@ import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeConte
 import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
-import { SnoozePresetsRow } from "./SnoozePresetsSettings";
+import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { managedTelemetryOffMessage, usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import {
@@ -81,6 +83,14 @@ import {
 } from "../../modelSelection";
 import { useTextGenerationTargets } from "../../textGenerators";
 import { ensureLocalApi, readLocalApi } from "../../localApi";
+import { isDefaultSidebarRowLayout, resolveSidebarRowLayout } from "../sidebar/sidebarRowLayout";
+import {
+  isDefaultThreadDetailsOrder,
+  isDefaultThreadDetailsVisibility,
+  resolveThreadDetailsOrder,
+  resolveThreadDetailsVisibility,
+  RESET_THREAD_DETAILS_ITEMS,
+} from "../chat/threadDetailsItems";
 import { isMacPlatform } from "../../lib/utils";
 import {
   useEnvironmentProviders,
@@ -481,6 +491,7 @@ function AboutVersionSection() {
 export function useSettingsRestore(onRestored?: () => void) {
   const messages = useMessages();
   const gt = useGT();
+  const [hiddenNavigationEntries, setHiddenNavigationEntries] = useHiddenNavigationEntries();
   const {
     theme,
     setTheme,
@@ -500,6 +511,7 @@ export function useSettingsRestore(onRestored?: () => void) {
   const isBackgroundActivityDirty = hasChangedBackgroundActivitySettings(settings);
 
   const changedSettingLabels = [
+    ...(hiddenNavigationEntries.length > 0 ? [gt`Navigation entries`] : []),
     ...(theme !== "system" ? [gt`Theme`] : []),
     ...(!followSystem ? [gt`Follow system`] : []),
     ...(themeHalves !== null ? [gt`Theme mix`] : []),
@@ -528,6 +540,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`Environment identification`]
       : []),
     ...(settings.language !== DEFAULT_UNIFIED_SETTINGS.language ? [gt`Language`] : []),
+    ...(settings.usageLimitsShowUsed ? [gt`Show usage consumed`] : []),
     ...(settings.timestampFormat !== DEFAULT_UNIFIED_SETTINGS.timestampFormat
       ? [gt`Time format`]
       : []),
@@ -562,7 +575,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
       ? [gt`Snooze until limits reset`]
       : []),
-    ...(!Equal.equals(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
+    ...(!sameSnoozePresets(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
       ? [gt`Snooze options`]
       : []),
     ...(settings.wordWrap !== DEFAULT_UNIFIED_SETTINGS.wordWrap ? [gt`Word wrap`] : []),
@@ -571,6 +584,13 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`Composer context`]
       : []),
     ...getChangedTypographySettingLabels(settings, messages),
+    ...(!isDefaultSidebarRowLayout(resolveSidebarRowLayout(settings.sidebarRowLayout))
+      ? [gt`Sidebar thread rows`]
+      : []),
+    ...(!isDefaultThreadDetailsVisibility(resolveThreadDetailsVisibility(settings)) ||
+    !isDefaultThreadDetailsOrder(resolveThreadDetailsOrder(settings))
+      ? [gt`Thread details`]
+      : []),
     ...(settings.diffFilesCollapsed !== DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed
       ? [gt`Default diff file state`]
       : []),
@@ -579,7 +599,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.diffLayout !== DEFAULT_UNIFIED_SETTINGS.diffLayout ? [gt`Diff layout`] : []),
     ...(settings.proactivePanelsEnabled !== DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled
-      ? [gt`Open pull requests and changes panels proactively`]
+      ? [gt`Open subagents, pull requests, and changes panels proactively`]
       : []),
     ...(settings.showSkillsInSlashMenu !== DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu
       ? [gt`Show skills in slash menu`]
@@ -713,6 +733,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
       mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
       language: DEFAULT_UNIFIED_SETTINGS.language,
+      usageLimitsShowUsed: DEFAULT_UNIFIED_SETTINGS.usageLimitsShowUsed,
       timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
       notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
       inAppNotificationsEnabled: DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled,
@@ -761,6 +782,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit,
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
       threadTitleInstructions: DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions,
+      sidebarRowLayout: DEFAULT_UNIFIED_SETTINGS.sidebarRowLayout,
+      ...RESET_THREAD_DETAILS_ITEMS,
       fontFamilySans: DEFAULT_UNIFIED_SETTINGS.fontFamilySans,
       fontFamilyComposer: DEFAULT_UNIFIED_SETTINGS.fontFamilyComposer,
       fontFamilyCode: DEFAULT_UNIFIED_SETTINGS.fontFamilyCode,
@@ -769,6 +792,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       fontSizePrompt: DEFAULT_UNIFIED_SETTINGS.fontSizePrompt,
       fontSizeCode: DEFAULT_UNIFIED_SETTINGS.fontSizeCode,
       fontSizeTerminal: DEFAULT_UNIFIED_SETTINGS.fontSizeTerminal,
+      fontSmoothing: DEFAULT_UNIFIED_SETTINGS.fontSmoothing,
       browserDefaultViewport: DEFAULT_UNIFIED_SETTINGS.browserDefaultViewport,
       browserDefaultZoomFactor: DEFAULT_UNIFIED_SETTINGS.browserDefaultZoomFactor,
       browserDefaultAppearance: DEFAULT_UNIFIED_SETTINGS.browserDefaultAppearance,
@@ -782,6 +806,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       pullRequestLinksOpenInApp: DEFAULT_UNIFIED_SETTINGS.pullRequestLinksOpenInApp,
       enableAgentBrowserAccess: DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess,
     });
+    setHiddenNavigationEntries([]);
     onRestored?.();
   };
 
@@ -826,7 +851,11 @@ function AutoSettleDaysInput({
       onChange={(event) => setField(editAutoSettleDaysField(field, event.target.value))}
       onBlur={commit}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229) {
+          // Base UI's Escape dismiss skips isComposing, not a bare keyCode 229 from an IME.
+          if (event.key === "Escape") event.stopPropagation();
+          return;
+        }
         if (event.key === "Enter") commit();
         if (event.key === "Escape" && field.dirty) {
           // An unhandled Escape closes the settings page, and the blur that follows would save.
@@ -876,6 +905,7 @@ export function GeneralSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="sidebar" title={gt`Sidebar`}>
+        <SidebarNavigationSettings />
         <SettingsRow
           {...setting("project-grouping")}
           description={<T>Combine matching repositories across environments.</T>}
@@ -1133,6 +1163,36 @@ export function GeneralSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="display" title={gt`Display`}>
+        <SettingsRow
+          {...setting("usage-limits-show-used")}
+          description={
+            <T>
+              Fill usage limit bars from 0% to 100% used instead of draining the remaining
+              allowance.
+            </T>
+          }
+          resetAction={
+            settings.usageLimitsShowUsed !== DEFAULT_UNIFIED_SETTINGS.usageLimitsShowUsed ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset usage limit bar direction to default`}
+                onClick={() =>
+                  updateSettings({
+                    usageLimitsShowUsed: DEFAULT_UNIFIED_SETTINGS.usageLimitsShowUsed,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.usageLimitsShowUsed}
+              onCheckedChange={(checked) =>
+                updateSettings({ usageLimitsShowUsed: Boolean(checked) })
+              }
+              aria-label={gt`Show usage consumed`}
+            />
+          }
+        />
         <SettingsRow
           {...setting("language")}
           description={<T>System default follows your browser or OS language.</T>}
@@ -1784,7 +1844,7 @@ export function DiffsSettingsPanel() {
       <SettingsSection id="pull-requests" title={gt`Pull requests`}>
         <SettingsRow
           {...setting("proactive-panels")}
-          description={gt`Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.`}
+          description={gt`Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.`}
           resetAction={
             settings.proactivePanelsEnabled !== DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled ? (
               <SettingResetButton
@@ -1803,7 +1863,7 @@ export function DiffsSettingsPanel() {
               onCheckedChange={(checked) =>
                 updateSettings({ proactivePanelsEnabled: Boolean(checked) })
               }
-              aria-label={gt`Open pull requests and changes panels proactively`}
+              aria-label={gt`Open subagents, pull requests, and changes panels proactively`}
             />
           }
         />

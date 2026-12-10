@@ -375,7 +375,8 @@ export function AddProviderInstanceDialog({
   // A policy that owns this driver's launch settings also rules out ChatGPT's own runtime.
   const driverLocks = managedInstanceLocks(managedPolicy, driver, m);
 
-  const handleSave = async () => {
+  // `signIn` moves on to the new instance's sign-in instead of closing, as Sign in to Codex does.
+  const handleSave = async ({ signIn = false } = {}) => {
     if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
     if (isSaving || createdInstanceId) return;
     setHasAttemptedSubmit(true);
@@ -417,7 +418,7 @@ export function AddProviderInstanceDialog({
       return;
     }
     onCreated?.(brandedId, driver);
-    if (isAcpRegistry && !isLocalAcp) {
+    if (signIn || (isAcpRegistry && !isLocalAcp)) {
       setCreatedInstanceId(brandedId);
       setIsSaving(false);
       setWizardStep(2);

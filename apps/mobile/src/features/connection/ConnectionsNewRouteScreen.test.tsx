@@ -9,6 +9,15 @@ const { Children, harness } = vi.hoisted(() => ({
     // The app-wide error slot other features (composer sends, branch refreshes) write to.
     pendingConnectionError: null as string | null,
     connectPress: vi.fn(),
+    isFocused: true,
+    navigation: {
+      canGoBack: () => true,
+      goBack: vi.fn(),
+      dispatch: vi.fn(),
+      isFocused: () => harness.isFocused,
+    },
+    leaveSettingsPage: vi.fn(),
+    haptics: vi.fn(async () => {}),
   },
 }));
 
@@ -28,8 +37,8 @@ vi.mock("react-native-svg", () => ({
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { replace: vi.fn() },
-  useIsFocused: () => true,
-  useNavigation: () => ({ canGoBack: () => true, goBack: vi.fn(), dispatch: vi.fn() }),
+  useIsFocused: () => harness.isFocused,
+  useNavigation: () => harness.navigation,
   useRoute: () => ({ name: "ConnectionsNew" }),
 }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
@@ -39,7 +48,7 @@ vi.mock("expo-camera", () => ({
   useCameraPermissions: () => [null, vi.fn()],
 }));
 vi.mock("expo-haptics", () => ({
-  notificationAsync: vi.fn(async () => {}),
+  notificationAsync: harness.haptics,
   NotificationFeedbackType: { Success: "success", Error: "error" },
 }));
 vi.mock("../../components/ui/ListRow", () => ({ ListRow: () => null }));
@@ -69,9 +78,26 @@ vi.mock("../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: "dark" }),
 }));
-vi.mock("../settings/components/SettingsScreen", () => ({ SettingsScreen: Children }));
+vi.mock("../settings/components/SettingsScreen", () => ({
+  SettingsScreen: ({
+    children,
+    actions,
+  }: {
+    children?: ReactNode;
+    actions?: ReadonlyArray<{ disabled?: boolean; onPress?: () => void }>;
+  }) => (
+    <>
+      <button
+        aria-label="submit"
+        disabled={actions?.[0]?.disabled}
+        onClick={actions?.[0]?.onPress}
+      />
+      {children}
+    </>
+  ),
+}));
 vi.mock("../settings/settings-navigation", () => ({
-  leaveSettingsPage: vi.fn(),
+  leaveSettingsPage: harness.leaveSettingsPage,
   openSettings: vi.fn(),
 }));
 vi.mock("../layout/workspace/workspace-selection-store", () => ({
@@ -104,23 +130,7 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
 
 import { ConnectionsNewRouteScreen } from "./ConnectionsNewRouteScreen";
 
-it("does not show another feature's error as a pairing failure", () => {
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  vi.stubGlobal("__DEV__", false);
-  harness.pendingConnectionError = "Could not send the message.";
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  act(() => root.render(<ConnectionsNewRouteScreen route={{ params: undefined }} />));
-
-  expect(container.textContent).not.toContain("Could not send the message.");
-  expect(container.textContent).toContain("For machines on your local network or tailnet.");
-
-  act(() => root.unmount());
-  // Leaving the form must not wipe an error that belongs to another screen.
-  expect(harness.pendingConnectionError).toBe("Could not send the message.");
-});
-
-it("splits a pasted pairing link and preserves the code during address edits", () => {
+it("strips pairing tokens when pasting a link and does not render a pairing code input", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal("__DEV__", false);
   harness.pendingConnectionError = null;
@@ -130,7 +140,8 @@ it("splits a pasted pairing link and preserves the code during address edits", (
   try {
     act(() => root.render(<ConnectionsNewRouteScreen route={{ params: undefined }} />));
     const address = container.querySelector<HTMLInputElement>('input[aria-label="Address"]')!;
-    const code = container.querySelector<HTMLInputElement>('input[aria-label="Code"]')!;
+    const code = container.querySelector<HTMLInputElement>('input[aria-label="Code"]');
+    expect(code).toBeNull();
     const enter = (input: HTMLInputElement, value: string) => {
       act(() => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
@@ -141,16 +152,16 @@ it("splits a pasted pairing link and preserves the code during address edits", (
       });
     };
 
-    enter(code, "manual-code");
     enter(address, "  http://100.82.53.91:3773/pair#token=test-pairing-code\n");
     expect(address.value).toBe("http://100.82.53.91:3773");
-    expect(code.value).toBe("test-pairing-code");
 
-    enter(code, "replacement-code");
-    for (const value of ["", "100.82.53.92:3773", "http://100.82.53.92:3773/"]) {
+    for (const [value, expected] of [
+      ["", ""],
+      ["100.82.53.92:3773", "100.82.53.92:3773"],
+      ["http://100.82.53.92:3773/", "http://100.82.53.92:3773"],
+    ] as const) {
       enter(address, value);
-      expect(address.value).toBe(value);
-      expect(code.value).toBe("replacement-code");
+      expect(address.value).toBe(expected);
     }
   } finally {
     act(() => root.unmount());

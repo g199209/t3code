@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 
 import {
+  homeLabRelease,
   releasePackageFiles,
   resolveHomeLabSourceVersion,
   resolveTaggedSourceVersion,
@@ -56,7 +57,6 @@ it("reports the single stable tag on HEAD unless a release manifest was edited",
   repo.git("commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "after release");
   expect(resolve()).toBe("0.1.5");
 });
-
 it("keeps the manifest version in a source archive without Git metadata", () => {
   using repo = makeRoot();
   expect(resolveTaggedSourceVersion(repo.root, "0.1.5")).toBe("0.1.5");
@@ -68,6 +68,16 @@ it("starts a new upstream base at HomeLab revision 1", () => {
   repo.git("commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "upstream release");
   repo.git("tag", "v91.92.93");
   expect(resolveHomeLabSourceVersion(repo.root, "91.92.92")).toBe("91.92.93-homelab.1");
+});
+
+it("uses configured HomeLab revision on the matching upstream base", () => {
+  using repo = makeRoot();
+  expect(homeLabRelease).toEqual({
+    baseVersion: "0.1.15",
+    revision: 1,
+    androidVersionCode: 25,
+  });
+  expect(resolveHomeLabSourceVersion(repo.root, "0.1.15")).toBe("0.1.15-homelab.1");
 });
 
 it("preserves a HomeLab version an explicit release build wrote to its manifest", () => {

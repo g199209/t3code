@@ -61,7 +61,7 @@ export function environmentIdsKey(environmentIds: Iterable<EnvironmentId>): stri
 const limitsRefreshAfter = new Map<EnvironmentId, number>();
 const limitsRefreshes = new Map<
   EnvironmentId,
-  { readonly automatic: boolean; readonly result: Promise<unknown> }
+  { readonly done: Promise<unknown>; readonly automatic: boolean }
 >();
 
 export async function refreshUsageLimits<A>(
@@ -70,22 +70,25 @@ export async function refreshUsageLimits<A>(
   automatic = false,
 ): Promise<A | undefined> {
   const pending = limitsRefreshes.get(environmentId);
-  if (pending && automatic) return;
-  if (pending && !pending.automatic) return (await pending.result) as A;
+  if (pending !== undefined && (automatic || !pending.automatic)) {
+    return automatic ? undefined : ((await pending.done) as A);
+  }
   const refreshAfter = limitsRefreshAfter.get(environmentId) ?? 0;
   // @effect-diagnostics-next-line globalDate:off
   if (automatic && Date.now() < refreshAfter) return;
-  // A manual click during the automatic pass still needs to fetch manual-only quotas.
-  const current = (pending?.result.catch(() => undefined) ?? Promise.resolve())
-    .then(refresh)
-    .finally(() => {
-      if (limitsRefreshes.get(environmentId)?.result !== current) return;
-      limitsRefreshes.delete(environmentId);
-      // @effect-diagnostics-next-line globalDate:off
-      limitsRefreshAfter.set(environmentId, Date.now() + 5 * 60_000);
-    });
-  limitsRefreshes.set(environmentId, { automatic, result: current });
-  return await current;
+  // A manual refresh asks providers to read again, so it runs after an automatic one, not with it.
+  const entry = {
+    done: (pending?.done.catch(() => undefined) ?? Promise.resolve()).then(refresh),
+    automatic,
+  };
+  limitsRefreshes.set(environmentId, entry);
+  try {
+    return await entry.done;
+  } finally {
+    if (limitsRefreshes.get(environmentId) === entry) limitsRefreshes.delete(environmentId);
+    // @effect-diagnostics-next-line globalDate:off
+    limitsRefreshAfter.set(environmentId, Date.now() + 5 * 60_000);
+  }
 }
 
 const DEFAULT_LIMITS_COOLDOWN_MS = 5 * 60_000;
@@ -351,7 +354,7 @@ export interface DeduplicatedRefreshProvidersInput {
   readonly limitsOnly: true;
   readonly instanceIds: readonly ProviderInstanceId[];
   readonly skipUsageLimitSources: boolean;
-  readonly refreshManualUsageLimits?: true;
+  readonly fresh: boolean;
 }
 
 type RefreshProvidersOutcome =
@@ -524,7 +527,7 @@ export async function refreshDeduplicatedUsageLimits(input: {
               limitsOnly: true,
               instanceIds,
               skipUsageLimitSources,
-              ...(automatic ? {} : { refreshManualUsageLimits: true }),
+              fresh: !automatic,
             });
             outcome = unwrapRefreshOutcome(raw);
           } catch {

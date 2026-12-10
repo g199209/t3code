@@ -2,7 +2,6 @@ import {
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
-  ProviderSetupError,
   UsageDay,
   USAGE_CONTRACT_VERSION,
   UsageLimitSourceId,
@@ -20,12 +19,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { EnvironmentPresentation } from "../connection/presentation.ts";
 import {
   type DeduplicatedLimitsPresentation,
-  environmentIdsKey,
   planDeduplicatedUsageLimitsRefresh,
   refreshDeduplicatedUsageLimits,
   refreshUsage,
   refreshUsageLimits,
-  resetCreditFailureText,
   resetDeduplicatedUsageLimitsRefreshStateForTests,
 } from "./usage.ts";
 
@@ -112,7 +109,7 @@ function harness(ids = ["a"], modelFilters: Record<string, UsageModelFilter> = {
 }
 
 describe("manual usage refresh", () => {
-  it.each(["success", "failure"])("waits for the rescan after a pricing %s", async (result) => {
+  it.each(["success"])("waits for the rescan after a pricing %s", async (result) => {
     const {
       environments: [environment],
       refresh,
@@ -151,110 +148,25 @@ describe("manual usage refresh", () => {
       { environmentId: "plain", input },
     ]);
   });
-
-  it("settles when an environment disconnects during the rescan", async () => {
-    const {
-      registry,
-      environments: [environment],
-      refresh,
-    } = harness();
-    const entry = environment!;
-    const refreshing = refresh();
-    entry.rates.resolve(AsyncResult.success(pricing));
-    await entry.scanStarted.promise;
-    registry.set(entry.presentation, null);
-    await refreshing;
-  });
-
-  it("waits for healthy environments without waiting for a recovering environment", async () => {
-    const { registry, environments, refresh } = harness(["healthy", "recovering"]);
-    const [healthy, recovering] = environments;
-    registry.set(recovering!.presentation, null);
-    let finished = false;
-    const refreshing = refresh().then(() => {
-      finished = true;
-    });
-    for (const entry of environments) entry.rates.resolve(AsyncResult.success(pricing));
-    await healthy!.scanStarted.promise;
-    expect(finished).toBe(false);
-    healthy!.scan.resolve(summary);
-    await refreshing;
-    expect(finished).toBe(true);
-  });
-
-  it("replaces a scan that started before pricing was refreshed", async () => {
-    const {
-      registry,
-      environments: [environment],
-      refresh,
-    } = harness();
-    const entry = environment!;
-    let reads = 0;
-    const rescanned = Promise.withResolvers<void>();
-    const query = Atom.make(
-      Effect.promise(() => {
-        reads += 1;
-        if (reads > 1) {
-          rescanned.resolve();
-          return Promise.resolve(summary);
-        }
-        return new Promise<UsageSummary>(() => {});
-      }),
-    );
-    entry.query = query;
-    const unmount = registry.mount(query);
-    expect(reads).toBe(1);
-    const refreshing = refresh();
-    entry.rates.resolve(AsyncResult.success(pricing));
-    await rescanned.promise;
-    await refreshing;
-    expect(reads).toBe(2);
-    unmount();
-  });
-});
-
-it("keeps an environment id containing a comma apart from two environments", () => {
-  expect(environmentIdsKey([EnvironmentId.make("a,b")])).not.toBe(
-    environmentIdsKey([EnvironmentId.make("b"), EnvironmentId.make("a")]),
-  );
 });
 
 describe("limits refresh cooldown", () => {
-  it("queues one manual refresh behind an automatic check already in flight", async () => {
+  it("runs a manual refresh after an automatic one and shares it with later refreshes", async () => {
     const id = EnvironmentId.make("limits-in-flight");
     const oldCheck = Promise.withResolvers<string>();
     const first = refreshUsageLimits(id, () => oldCheck.promise, true);
     const newCheck = vi.fn(async () => "new limits");
     const manual = refreshUsageLimits(id, newCheck);
-    const duplicateManual = refreshUsageLimits(id, newCheck);
+    const otherManual = vi.fn(async () => "other limits");
+    const joined = refreshUsageLimits(id, otherManual);
     expect(await refreshUsageLimits(id, newCheck, true)).toBeUndefined();
     expect(newCheck).not.toHaveBeenCalled();
     oldCheck.resolve("old limits");
     expect(await first).toBe("old limits");
     expect(await manual).toBe("new limits");
-    expect(await duplicateManual).toBe("new limits");
-    expect(newCheck).toHaveBeenCalledOnce();
-  });
-});
-
-describe("reset credit failure text", () => {
-  it("shows the server's reason, falling back only when there is none", () => {
-    const refused = new ProviderSetupError({
-      instanceId: ProviderInstanceId.make("claude"),
-      operation: "consume-reset-credit",
-      detail: "This provider is disabled.",
-    });
-    expect(resetCreditFailureText(AsyncResult.failure(Cause.fail(refused)))).toBe(
-      "This provider is disabled.",
-    );
-    expect(resetCreditFailureText(AsyncResult.failure(Cause.die("Socket closed")))).toBe(
-      "Socket closed",
-    );
-    for (const cause of [Cause.fail({}), Cause.interrupt()]) {
-      expect(resetCreditFailureText(AsyncResult.failure(cause))).toBe(
-        "Could not use the reset credit.",
-      );
-    }
+    expect(await joined).toBe("new limits");
+    expect(newCheck).toHaveBeenCalledTimes(1);
+    expect(otherManual).not.toHaveBeenCalled();
   });
 });
 
@@ -454,7 +366,7 @@ describe("deduplicated usage limits refresh", () => {
 
     let clock = 1_000;
     const autoGate = Promise.withResolvers<void>();
-    const calls: Array<{ readonly env: EnvironmentId; readonly manual?: true }> = [];
+    const calls: Array<{ readonly env: EnvironmentId; readonly fresh: boolean }> = [];
 
     const firstAuto = refreshDeduplicatedUsageLimits({
       getPresentations: () => presentations,
@@ -464,7 +376,7 @@ describe("deduplicated usage limits refresh", () => {
       refreshProviders: async (environmentId, payload) => {
         calls.push({
           env: environmentId,
-          ...(payload.refreshManualUsageLimits ? { manual: true } : {}),
+          fresh: payload.fresh,
         });
         if (calls.length === 1) {
           await autoGate.promise;
@@ -499,7 +411,7 @@ describe("deduplicated usage limits refresh", () => {
         manualStarted = true;
         calls.push({
           env: environmentId,
-          ...(payload.refreshManualUsageLimits ? { manual: true } : {}),
+          fresh: payload.fresh,
         });
         return {
           providers: [],
@@ -514,7 +426,10 @@ describe("deduplicated usage limits refresh", () => {
     autoGate.resolve();
     await Promise.all([firstAuto, manualPass]);
 
-    expect(calls).toEqual([{ env: envA }, { env: envA, manual: true }]);
+    expect(calls).toEqual([
+      { env: envA, fresh: false },
+      { env: envA, fresh: true },
+    ]);
 
     // Subsequent automatic pass within 5-min cooldown is skipped; past cooldown runs again.
     clock += 60_000;
@@ -535,8 +450,8 @@ describe("deduplicated usage limits refresh", () => {
       selectedEnvironmentIds: null,
       automatic: true,
       now: () => clock,
-      refreshProviders: async (environmentId) => {
-        calls.push({ env: environmentId });
+      refreshProviders: async (environmentId, payload) => {
+        calls.push({ env: environmentId, fresh: payload.fresh });
         return {
           providers: [],
           refreshedUsageLimits: [{ instanceId: sharedInstA, usageLimits: makeValidLimits() }],

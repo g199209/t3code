@@ -86,7 +86,15 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
           fs.realPath(link).pipe(Effect.orElseSucceed(() => path.resolve(binDir, target))),
         ),
         // Not a link: the script this command and the install scripts write.
-        Effect.catch(() => readPosixLauncherTarget(link)),
+        Effect.catch(() =>
+          readPosixLauncherTarget(link).pipe(
+            Effect.flatMap((target) =>
+              target === undefined
+                ? Effect.undefined
+                : fs.realPath(target).pipe(Effect.orElseSucceed(() => target)),
+            ),
+          ),
+        ),
         Effect.option,
         Effect.map(Option.filter((target) => target !== undefined)),
       );
@@ -195,7 +203,7 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   };
 });
 
-export const reportInstalled = Effect.fn("cli.install.report")(function* (
+const reportInstalled = Effect.fn("cli.install.report")(function* (
   installed: Effect.Success<ReturnType<typeof installCli>>,
 ) {
   yield* Console.log(`Installed t3 ${packageJson.version} at ${installed.link}.`);
@@ -236,6 +244,7 @@ const SKIPPED_ARGUMENTS = new Set([
   "--completions",
   // Scripts and machine-readable output; a prompt would stall them or corrupt their output.
   "--json",
+  "--token-only",
   "--yes",
   "-y",
 ]);
@@ -252,18 +261,6 @@ const topLevelCommand = (args: ReadonlyArray<string>) => {
 
 /** Agents can run commands in a terminal that nobody answers; no answer counts as no. */
 const PROMPT_TIMEOUT = Duration.seconds(30);
-
-/** `/proc/<pid>/stat` fields after the parenthesized command name: state ppid pgrp session tty_nr tpgid. */
-export const isForegroundProcStat = (stat: string) => {
-  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-  return fields[2] !== undefined && fields[2] !== "" && fields[2] === fields[5];
-};
-
-/** Output of `ps -o tpgid=,pgid=`; tpgid is -1 without a controlling terminal. */
-export const isForegroundPs = (output: string) => {
-  const [tpgid, pgid] = output.trim().split(/\s+/);
-  return tpgid !== undefined && tpgid !== "" && tpgid === pgid;
-};
 
 /**
  * Before a command run through npx, pnpm dlx, or bunx at a terminal, asks to install the `t3`

@@ -19,12 +19,12 @@ type RefreshResult = AsyncResult.AsyncResult<ServerProviderUpdatedPayload | void
 const state = vi.hoisted(() => ({
   refresh: (
     _environmentId: string,
-    _manual?: boolean,
+    _fresh?: boolean,
     _rawInput?: {
       readonly limitsOnly?: boolean;
       readonly instanceIds?: readonly ProviderInstanceId[];
       readonly skipUsageLimitSources?: boolean;
-      readonly refreshManualUsageLimits?: boolean;
+      readonly fresh?: boolean;
     },
   ): Promise<RefreshResult> => {
     throw new Error("refresh not set up");
@@ -38,6 +38,7 @@ const state = vi.hoisted(() => ({
       string
     >
   > => Promise.resolve(AsyncResult.success({ appliedInstanceIds: [] })),
+  fresh: [] as Array<boolean | undefined>,
 }));
 vi.mock("../../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -57,17 +58,18 @@ vi.mock("../../state/server", async () => {
           _registry: unknown,
           input: {
             readonly environmentId: string;
-            readonly input: {
+            readonly input?: {
               readonly limitsOnly?: boolean;
               readonly instanceIds?: readonly ProviderInstanceId[];
               readonly skipUsageLimitSources?: boolean;
-              readonly refreshManualUsageLimits?: boolean;
+              readonly fresh?: boolean;
             };
           },
         ) => {
-          expect(input.input.limitsOnly).toBe(true);
+          expect(input.input?.limitsOnly).toBe(true);
+          state.fresh.push(input.input?.fresh);
           return Effect.promise(() =>
-            state.refresh(input.environmentId, input.input.refreshManualUsageLimits, input.input),
+            state.refresh(input.environmentId, input.input?.fresh, input.input),
           ).pipe(
             Effect.flatMap((result) =>
               result._tag === "Failure"
@@ -100,7 +102,6 @@ vi.mock("../../state/server", async () => {
 
 import { environmentPresentations } from "../../state/presentation";
 import {
-  limitsAutoRefreshSetAtom,
   limitsRefreshFailuresAtom,
   refreshEnvironmentLimits,
   refreshSelectedEnvironmentLimits,
@@ -112,9 +113,11 @@ const presentationsWithProvidersAtom =
   >;
 
 beforeEach(() => {
+  state.fresh = [];
   resetDeduplicatedUsageLimitsRefreshStateForTests();
 });
 afterEach(() => {
+  state.fresh = [];
   resetDeduplicatedUsageLimitsRefreshStateForTests();
 });
 
@@ -122,6 +125,7 @@ const success: RefreshResult = AsyncResult.success(undefined);
 const failure: RefreshResult = AsyncResult.failure(Cause.fail("offline"));
 
 function setup(refresh: typeof state.refresh) {
+  state.fresh = [];
   state.refresh = refresh;
   const registry = AtomRegistry.make();
   return {
@@ -138,8 +142,8 @@ it("keeps a newer environment failure when an older refresh finishes", async () 
   const a = EnvironmentId.make("mobile-limits-a");
   const b = EnvironmentId.make("mobile-limits-b");
   const pending = Promise.withResolvers<RefreshResult>();
-  const { registry, failures } = setup((environmentId, manual) => {
-    expect(manual).toBe(environmentId === a ? true : undefined);
+  const { registry, failures } = setup((environmentId, fresh) => {
+    expect(fresh).toBe(environmentId === a);
     return environmentId === a ? pending.promise : Promise.resolve(failure);
   });
   failures([a, b]);
@@ -189,25 +193,8 @@ it("skips an automatic refresh inside the throttle window without touching the o
   expect(failures([a])).toEqual([a]);
   await refreshEnvironmentLimits(registry, a);
   expect(failures([a])).toEqual([]);
-});
-
-it("keeps an environment id containing a comma as one environment", async () => {
-  const id = EnvironmentId.make("lab,west");
-  const requested: string[] = [];
-  const firstRequest = Promise.withResolvers<void>();
-  const pending = Promise.withResolvers<RefreshResult>();
-  const { registry, failures } = setup((environmentId) => {
-    requested.push(environmentId);
-    firstRequest.resolve();
-    return pending.promise;
-  });
-  registry.mount(limitsAutoRefreshSetAtom(environmentIdsKey([id])));
-  await firstRequest.promise;
-  expect(requested).toEqual(["lab,west"]);
-
-  pending.resolve(failure);
-  await refreshEnvironmentLimits(registry, id);
-  expect(failures([id])).toEqual([id]);
+  // Only the user's refreshes reached the server, and each asked providers to read again.
+  expect(state.fresh).toEqual([true, true]);
 });
 
 it("deduplicates shared accounts across connected environments and syncs limits to the peer", async () => {

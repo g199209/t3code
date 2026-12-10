@@ -4,6 +4,7 @@ import {
   EventId,
   NodeId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
@@ -21,11 +22,15 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
 
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
+import { planProjectCommand } from "./ProjectCommands.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+
+const codexDriver = ProviderDriverKind.make("codex");
 
 const layer = EventSink.layer.pipe(
   Layer.provideMerge(
@@ -204,7 +209,7 @@ it.effect(
           countsForRun: false,
           providerThreadId,
           providerTurnId,
-          nativeItemRef: { driver: "codex", nativeId: "call_1", strength: "strong" },
+          nativeItemRef: { driver: codexDriver, nativeId: "call_1", strength: "strong" },
           runtimeRequestId: requestId,
           checkpointScopeId: null,
           startedAt: now,
@@ -217,7 +222,7 @@ it.effect(
           nodeId,
           providerThreadId,
           providerTurnId,
-          nativeItemRef: { driver: "codex", nativeId: "call_1", strength: "strong" },
+          nativeItemRef: { driver: codexDriver, nativeId: "call_1", strength: "strong" },
           parentItemId: null,
           ordinal: 1,
           status: status === "pending" ? "waiting" : "completed",
@@ -242,7 +247,7 @@ it.effect(
           id: requestId,
           nodeId,
           providerTurnId,
-          nativeRequestRef: { driver: "codex", nativeId: "async:call_1", strength: "strong" },
+          nativeRequestRef: { driver: codexDriver, nativeId: "async:call_1", strength: "strong" },
           kind: "user_input",
           status,
           responseCapability: { type: "message" },
@@ -424,7 +429,7 @@ it.effect(
               id: firstRequestId,
               nodeId,
               providerTurnId,
-              nativeRequestRef: { driver: "codex", nativeId: "call_2", strength: "strong" },
+              nativeRequestRef: { driver: codexDriver, nativeId: "call_2", strength: "strong" },
               kind: "user_input",
               status: "pending",
               responseCapability: { type: "live", providerSessionId },
@@ -447,7 +452,11 @@ it.effect(
               id: duplicateRequestId,
               nodeId,
               providerTurnId,
-              nativeRequestRef: { driver: "codex", nativeId: "async:call_2", strength: "strong" },
+              nativeRequestRef: {
+                driver: codexDriver,
+                nativeId: "async:call_2",
+                strength: "strong",
+              },
               kind: "user_input",
               status: "pending",
               responseCapability: { type: "message" },
@@ -472,7 +481,7 @@ it.effect(
               id: firstRequestId,
               nodeId,
               providerTurnId,
-              nativeRequestRef: { driver: "codex", nativeId: "call_2", strength: "strong" },
+              nativeRequestRef: { driver: codexDriver, nativeId: "call_2", strength: "strong" },
               kind: "user_input",
               status: "pending",
               responseCapability: { type: "message" },
@@ -486,4 +495,42 @@ it.effect(
       const upgraded = yield* projections.getRuntimeRequest(threadId, firstRequestId);
       assert.deepEqual(upgraded?.responseCapability, { type: "message" });
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("skips a project command's pre-commit write when a thread command owns its id", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const commandId = CommandId.make("shared-command");
+    yield* sink.commitRejectedCommand({
+      commandId,
+      threadId: ThreadId.make("thread"),
+      commandType: "thread.archive",
+      rejectedAt: now,
+      error: "rejected",
+    });
+    const projectId = ProjectId.make("project");
+    const planned = planProjectCommand({
+      command: { type: "project.create", commandId, projectId, title: "P", workspaceRoot: "/p" },
+      state: { project: undefined, workspaceOwner: undefined },
+      eventId: EventId.make("project-created"),
+      now,
+    });
+    assert.isTrue(Result.isSuccess(planned));
+    if (!Result.isSuccess(planned)) return;
+    let wrote = false;
+    yield* sink
+      .commitProjectCommand({
+        commandId,
+        projectId,
+        commandType: "project.create",
+        acceptedAt: now,
+        event: planned.success,
+        beforeCommit: Effect.sync(() => {
+          wrote = true;
+        }),
+      })
+      .pipe(Effect.flip);
+    assert.isFalse(wrote);
+  }).pipe(Effect.provide(layer)),
 );

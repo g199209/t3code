@@ -16,26 +16,22 @@ A machine can have multiple routes through LAN, Tailscale, VPN or SSH. Add or re
 
 Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) enabled. On Linux, grant [operator permission](https://tailscale.com/docs/reference/linux/tailscale-operator-permission).
 
-- **Desktop**: Enable **Settings → Sharing & access → Tailscale HTTPS** and copy the resulting address.
-- **CLI**: Run `t3 serve --tailscale-serve`. Use `--tailscale-serve-port` to choose a different port if needed.
+- **Desktop**: Enable **Settings → Sharing & access → Tailscale HTTPS** and copy the resulting address. In WSL-only mode, sign in to Tailscale on Windows and keep WSL localhost forwarding enabled.
+- **CLI**: Run `t3 serve --tailscale-serve`. Use `--tailscale-serve-port` to choose a different port if needed (remove with `tailscale serve --https=443 --set-path=/ off`).
 
 ### Balance new threads across machines
 
 On web and desktop with two or more connected machines, enable **Settings → Environments → Load balancing** to auto-select a host for new threads in shared projects. Set each machine to **Prefer**, **Normal**, **Less often**, or **Manual only**.
 
+### Machines that are often offline
+
+T3 Code learns which machines stay online. A machine that is online less than 22 hours on most days, such as a laptop, counts as often offline after two days of use. While another machine is connected or connecting, mobile loads without waiting for it and does not report it as failing to connect. Load balancing picks it only when no other machine can take the thread, also while it is online. There is no setting.
+
 ## Desktop-managed SSH
 
 In Desktop, open **Settings → Environments → Add environment → SSH** and enter a host or alias such as `user@example.com`. Desktop starts or reuses the Server and manages forwarding over SSH.
 
-Windows Desktop uploads its bundled Linux runtime when the host architecture matches and the corresponding release is absent. The host checks SHA-256, then caches the archive contents by version under `~/.t3/runtime/versions/`. For other hosts, install the matching HomeLab `t3` on the remote `PATH` or configure your own fork release mirror with `T3CODE_RELEASE_BASE_URL` on Desktop.
-
-When a WSL distro is available, Desktop uses its native SSH client to upload the archive. The distro needs a working SSH key and an SSH route to the same host, user, and port. The WSL alias can have a different name. Desktop continues to use the configured Windows SSH route for the regular connection and forwarding.
-
-Provider CLIs need to be on the remote non-interactive login shell's `PATH`. Check with `ssh user@example.com 'sh -lc "command -v codex opencode"'`. On macOS and Linux, a host that requires Duo or another interactive second factor can use an existing SSH ControlMaster connection. Configure `ControlMaster auto` and `ControlPath ~/.ssh/cm-%C` for the alias, and open a terminal SSH session before connecting in Desktop.
-
-Desktop publishes a LAN address for each WSL and saved SSH environment in **Settings → Environments**. Add that address once on your other device. Each environment keeps its Desktop port across restarts. Keep Desktop running to serve these addresses.
-
-Removing a connection stops a Server that Desktop launched. An independently started Server stays available. For Antigravity's Google callback, see [remote sign-in](./providers-antigravity.md#sign-in-from-a-remote-device).
+Removing a connection stops a Server that Desktop launched. An independently started Server stays available. If you open the T3 Code app on the host itself while a server started over SSH uses the host's default T3 home, the app stops that server and uses the home, and the SSH environment reconnects to the app's server (leaving a server from a newer version running). For Antigravity's Google callback, see [remote sign-in](./providers-antigravity.md#sign-in-from-a-remote-device).
 
 ## Update Android from your Desktop
 
@@ -85,9 +81,17 @@ You can also tell the agent to move it, for example "I need to wrap up, move thi
 
 If you choose a machine this app is connected to and it still needs a link, you can set up that link from the move card. If the project is missing, choose **Add project and move** to clone it on the destination as part of the move.
 
-The thread continues there in a new worktree of the project with the same repository, and the copy here becomes read-only with a way to open it there. Ignored files such as `.env` stay behind, and a move larger than 50 MB asks you to push the branch first. A long conversation arrives with its most recent messages. Thread moves require a repository without Git submodules.
+The thread continues there in a new worktree of the project with the same repository, and the copy here becomes read-only with a way to open it there. Scheduled tasks that send to the thread stay on this machine and turn off the next time they run, so create them again on the other machine. Ignored files such as `.env` stay behind, and a move larger than 50 MB asks you to push the branch first. A long conversation arrives with its most recent messages. Submodules are checked out on the other machine from their remotes according to its worktree submodule setting (a move with uncommitted submodule or parent gitlink changes is refused if that setting is **Skip**—commit the parent gitlink change or choose another submodule setting on the other machine), so commit and push any changes inside a submodule first; run `git submodule init -- <path>` there if you later run Git submodule commands in the moved worktree.
 
-If the other machine's branch has commits this one lacks, the move is refused and nothing changes on either side. Repositories with Git LFS files stay on the source machine.
+If the other machine's branch has commits this one lacks, the move is refused and nothing changes on either side. A thread whose folder is not a Git repository with at least one commit cannot move.
+
+Update T3 Code on both machines before moving a thread with Git LFS files or subagent branches. Stage any renames, copies or deletions of LFS files before moving. Commit and push new or changed LFS content first. LFS files inside a submodule cannot move.
+
+Git LFS files arrive as pointers. To download their contents, the other machine needs Git LFS installed and a trusted LFS endpoint. If the agent cannot verify the endpoint, it will ask you to confirm it before downloading.
+
+Let subagents finish or stop them before moving. Their threads stay on the original machine. The conversation brings their tasks and last reports, with shorter summaries for older tasks when space is limited.
+
+If a subagent’s separate checkout has only pushed commits that the thread’s branch lacks, the report gives the remote commit. Unpushed work travels as a branch named `t3code/moved/…`. Its last commit includes any uncommitted changes. If the staged version differed, the preceding commit preserves it. These branches travel with the thread on later moves. The report lists work left behind, for example when a checkout contains unpushed LFS files or the bundle would exceed 50 MB.
 
 Over a link with less than full access, the thread arrives limited the way that link's delegated work is: it runs at most in the link's mode, and its agent cannot change your other threads there or use that machine's links. Moving it from an app that is also connected to the other machine lifts this. Otherwise open the thread there and choose **Make it a normal thread**.
 
