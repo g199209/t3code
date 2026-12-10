@@ -39,7 +39,12 @@ export function providerInstanceInitials(label: string): string {
       .split(/\s+/u)
       .map((word) => word.replace(/^['’]+|['’]+$/gu, ""))
       .filter(Boolean);
-  let words = toWords(label.normalize("NFC").replace(/[^\P{P}'’]+/gu, " "));
+  // Hermes miscompiles `\P{...}` inside `[...]` (e.g. `[^\P{P}'’]`), so filter apostrophes in JS.
+  let words = toWords(
+    label
+      .normalize("NFC")
+      .replace(/\p{P}/gu, (char) => (char === "'" || char === "’" ? char : " ")),
+  );
   if (words.length === 1) words = toWords(words[0]!.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2"));
   if (words.length === 0) return "";
   if (words.length === 1) return glyphs(words[0]!).slice(0, 2).join("").toUpperCase();

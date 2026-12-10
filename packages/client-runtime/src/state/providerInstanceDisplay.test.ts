@@ -24,6 +24,8 @@ describe("providerInstanceInitials", () => {
     expect(providerInstanceInitials("API")).toBe("AP");
     expect(providerInstanceInitials("ClaudeProx Work")).toBe("CW");
     expect(providerInstanceInitials("(ClaudeProx)")).toBe("CP");
+    expect(providerInstanceInitials("Antigravity-Main")).toBe("AM");
+    expect(providerInstanceInitials("Antigravity-JP")).toBe("AJ");
   });
 
   it("keeps an emoji whole instead of splitting its surrogate pair", () => {
