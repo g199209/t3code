@@ -1,16 +1,52 @@
-import { EnvironmentId } from "@t3tools/contracts";
-import { environmentIdsKey, refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProviderUpdatedPayload,
+  type ServerProviderUsageLimitsSyncEntry,
+} from "@t3tools/contracts";
+import {
+  environmentIdsKey,
+  refreshUsageLimits,
+  resetDeduplicatedUsageLimitsRefreshStateForTests,
+} from "@t3tools/client-runtime/state/usage";
 import * as Cause from "effect/Cause";
-import { AsyncResult, AtomRegistry } from "effect/reactivity";
-import { expect, it, vi } from "vite-plus/test";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-type RefreshResult = AsyncResult.AsyncResult<void, string>;
+type RefreshResult = AsyncResult.AsyncResult<ServerProviderUpdatedPayload | void, string>;
 
 const state = vi.hoisted(() => ({
-  refresh: (_environmentId: string, _manual?: boolean): Promise<RefreshResult> => {
+  refresh: (
+    _environmentId: string,
+    _manual?: boolean,
+    _rawInput?: {
+      readonly limitsOnly?: boolean;
+      readonly instanceIds?: readonly ProviderInstanceId[];
+      readonly skipUsageLimitSources?: boolean;
+      readonly refreshManualUsageLimits?: boolean;
+    },
+  ): Promise<RefreshResult> => {
     throw new Error("refresh not set up");
   },
+  sync: (
+    _environmentId: string,
+    _updates: readonly ServerProviderUsageLimitsSyncEntry[],
+  ): Promise<
+    AsyncResult.AsyncResult<
+      { readonly appliedInstanceIds: readonly ProviderInstanceId[] } | void,
+      string
+    >
+  > => Promise.resolve(AsyncResult.success({ appliedInstanceIds: [] })),
 }));
+vi.mock("../../state/presentation", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentPresentations: {
+      presentationsWithProvidersAtom: Atom.make(new Map<string, unknown>()),
+    },
+  };
+});
 vi.mock("../../state/server", async () => {
   const Effect = await import("effect/Effect");
   return {
@@ -23,29 +59,64 @@ vi.mock("../../state/server", async () => {
             readonly environmentId: string;
             readonly input: {
               readonly limitsOnly?: boolean;
+              readonly instanceIds?: readonly ProviderInstanceId[];
+              readonly skipUsageLimitSources?: boolean;
               readonly refreshManualUsageLimits?: boolean;
             };
           },
         ) => {
           expect(input.input.limitsOnly).toBe(true);
           return Effect.promise(() =>
-            state.refresh(input.environmentId, input.input.refreshManualUsageLimits),
+            state.refresh(input.environmentId, input.input.refreshManualUsageLimits, input.input),
           ).pipe(
             Effect.flatMap((result) =>
-              result._tag === "Failure" ? Effect.failCause(result.cause) : Effect.void,
+              result._tag === "Failure"
+                ? Effect.failCause(result.cause)
+                : Effect.succeed(result._tag === "Success" ? result.value : undefined),
             ),
           );
         },
+      },
+      syncProviderUsageLimits: {
+        label: "sync provider usage limits",
+        run: (
+          _registry: unknown,
+          input: {
+            readonly environmentId: string;
+            readonly input: { readonly updates: readonly ServerProviderUsageLimitsSyncEntry[] };
+          },
+        ) =>
+          Effect.promise(() => state.sync(input.environmentId, input.input.updates)).pipe(
+            Effect.flatMap((result) =>
+              result._tag === "Failure"
+                ? Effect.failCause(result.cause)
+                : Effect.succeed(result._tag === "Success" ? result.value : undefined),
+            ),
+          ),
       },
     },
   };
 });
 
+import { environmentPresentations } from "../../state/presentation";
 import {
   limitsAutoRefreshSetAtom,
   limitsRefreshFailuresAtom,
   refreshEnvironmentLimits,
+  refreshSelectedEnvironmentLimits,
 } from "./usageLimitsRefresh";
+
+const presentationsWithProvidersAtom =
+  environmentPresentations.presentationsWithProvidersAtom as unknown as Atom.Writable<
+    Map<string, unknown>
+  >;
+
+beforeEach(() => {
+  resetDeduplicatedUsageLimitsRefreshStateForTests();
+});
+afterEach(() => {
+  resetDeduplicatedUsageLimitsRefreshStateForTests();
+});
 
 const success: RefreshResult = AsyncResult.success(undefined);
 const failure: RefreshResult = AsyncResult.failure(Cause.fail("offline"));
@@ -137,4 +208,120 @@ it("keeps an environment id containing a comma as one environment", async () => 
   pending.resolve(failure);
   await refreshEnvironmentLimits(registry, id);
   expect(failures([id])).toEqual([id]);
+});
+
+it("deduplicates shared accounts across connected environments and syncs limits to the peer", async () => {
+  const linuxId = EnvironmentId.make("mobile-linux");
+  const windowsId = EnvironmentId.make("mobile-windows");
+  const linuxAgy = ProviderInstanceId.make("agy-linux");
+  const windowsAgy = ProviderInstanceId.make("agy-windows");
+  const checkedLimits = {
+    checkedAt: "2026-10-25T16:05:00.000Z",
+    windows: [
+      {
+        id: "gemini-5h",
+        kind: "session" as const,
+        label: "Gemini 5-hour",
+        usedPercent: 10,
+        windowDurationMins: 300,
+        resetsAt: "2026-10-25T20:00:00.000Z",
+      },
+    ],
+  };
+
+  const refreshCalls: Array<{
+    readonly env: string;
+    readonly instanceIds?: readonly ProviderInstanceId[];
+    readonly skipUsageLimitSources?: boolean;
+  }> = [];
+  const syncCalls: Array<{
+    readonly env: string;
+    readonly updates: readonly ServerProviderUsageLimitsSyncEntry[];
+  }> = [];
+
+  const { registry } = setup(async (environmentId, _manual, rawInput) => {
+    refreshCalls.push({
+      env: environmentId,
+      ...(rawInput?.instanceIds ? { instanceIds: rawInput.instanceIds } : {}),
+      ...(rawInput?.skipUsageLimitSources !== undefined
+        ? { skipUsageLimitSources: rawInput.skipUsageLimitSources }
+        : {}),
+    });
+    return AsyncResult.success({
+      providers: [],
+      refreshedUsageLimits: [{ instanceId: linuxAgy, usageLimits: checkedLimits }],
+    });
+  });
+  state.sync = async (environmentId, updates) => {
+    syncCalls.push({ env: environmentId, updates });
+    return AsyncResult.success({ appliedInstanceIds: [windowsAgy] });
+  };
+
+  const baseProvider = (instanceId: ProviderInstanceId) => ({
+    instanceId,
+    driver: ProviderDriverKind.make("antigravity"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready" as const,
+    auth: { status: "authenticated" as const, email: "shared@example.com" },
+    checkedAt: "2026-10-25T16:00:00.000Z",
+    models: [],
+    slashCommands: [],
+    skills: [],
+  });
+  registry.set(
+    presentationsWithProvidersAtom,
+    new Map([
+      [
+        linuxId,
+        {
+          entry: { target: { _tag: "RemoteConnectionTarget", label: "WSL" } },
+          connection: { phase: "connected" },
+          serverConfig: {
+            environment: { platform: { os: "linux" } },
+            providers: [baseProvider(linuxAgy)],
+          },
+        },
+      ],
+      [
+        windowsId,
+        {
+          entry: { target: { _tag: "PrimaryConnectionTarget", label: "PC" } },
+          connection: { phase: "connected" },
+          serverConfig: {
+            environment: { platform: { os: "windows" } },
+            providers: [baseProvider(windowsAgy)],
+          },
+        },
+      ],
+    ]),
+  );
+
+  try {
+    await refreshSelectedEnvironmentLimits(registry, null);
+  } finally {
+    registry.set(presentationsWithProvidersAtom, new Map());
+  }
+
+  expect(refreshCalls).toEqual([
+    {
+      env: linuxId,
+      instanceIds: [linuxAgy],
+      skipUsageLimitSources: true,
+    },
+  ]);
+  expect(syncCalls).toEqual([
+    {
+      env: windowsId,
+      updates: [
+        {
+          instanceId: windowsAgy,
+          driver: ProviderDriverKind.make("antigravity"),
+          expectedAccountKey: "antigravity:email:shared@example.com",
+          usageLimits: checkedLimits,
+        },
+      ],
+    },
+  ]);
 });

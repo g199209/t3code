@@ -83,6 +83,13 @@ const readStoredApiKey = (databasePath: string, integrationId: "opencode" | "ope
     catch: (cause) => new OpenCodeCredentialReadError({ databasePath, cause }),
   }).pipe(Effect.orElseSucceed(() => undefined));
 
+function openCodeGoMonthlyAnchorFingerprint(resetsAt: DateTime.Utc): string | undefined {
+  const parts = DateTime.toPartsUtc(resetsAt);
+  // Exact on-the-hour/midnight boundaries can align across accounts; billing anchors keep sub-hour timestamps.
+  if (parts.minute === 0 && parts.second === 0 && parts.millisecond === 0) return undefined;
+  return `go-monthly:${DateTime.formatIso(resetsAt)}`;
+}
+
 /** External OpenCode servers own their credentials; never read the host's account for them. */
 export const readOpenCodeGoUsageLimits = Effect.fn("readOpenCodeGoUsageLimits")(function* (input: {
   readonly enabled: boolean;
@@ -176,11 +183,14 @@ export const readOpenCodeGoUsageLimits = Effect.fn("readOpenCodeGoUsageLimits")(
         resetsAt: DateTime.formatIso(body.usage.monthly.resetsAt),
       },
     ];
+    const monthlyAnchor = openCodeGoMonthlyAnchorFingerprint(body.usage.monthly.resetsAt);
     const digest = yield* Digest.Digest;
     // Unkeyed hashes match across environments; random Go keys resist offline guessing.
-    const credentialFingerprint = yield* digest
-      .digest(Digest.sha256, new TextEncoder().encode(`opencode-go\0${apiKey}`))
-      .pipe(Effect.map(Hex.encode), Effect.orDie);
+    const credentialFingerprint =
+      monthlyAnchor ??
+      (yield* digest
+        .digest(Digest.sha256, new TextEncoder().encode(`opencode-go\0${apiKey}`))
+        .pipe(Effect.map(Hex.encode), Effect.orDie));
     return {
       ...makeUsageLimits({ checkedAt, windows }),
       credentialFingerprint,

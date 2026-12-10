@@ -1,4 +1,5 @@
 import type {
+  EnvironmentId,
   ProviderConsumeResetCreditInput,
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
@@ -10,11 +11,14 @@ import type { M } from "gt-i18n";
 import {
   collectExternalUsageLinks as collectExternalUsageLinksWith,
   cursorUsageWindowDetails as cursorUsageWindowDetailsBase,
+  limitAccountKeyResolver,
   type LimitPool,
   type LimitPresentations,
+  nativeRowKey,
   providersWithLimits,
   type ResetCreditChoice,
   resetCountdown,
+  shownLimitAccountKeys,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
 
@@ -82,13 +86,20 @@ export function limitsNotice(
 export function collectLimitNotices(
   presentations: LimitPresentations,
   resolve: M = mFallback,
+  options?: { readonly includeEnvironmentIds?: ReadonlySet<EnvironmentId> | null },
 ): readonly string[] {
+  const includeEnvironmentIds = options?.includeEnvironmentIds ?? null;
+  const visibleEntries = [...presentations].filter(
+    ([environmentId]) => includeEnvironmentIds === null || includeEnvironmentIds.has(environmentId),
+  );
   const label = (environmentLabel: string, subject: string) =>
-    presentations.size > 1 ? `${environmentLabel} · ${subject}` : subject;
+    visibleEntries.length > 1 ? `${environmentLabel} · ${subject}` : subject;
   const notices = new Set<string>();
-  // A failed hub read needs no notice when another report already shows the account's row.
+  const resolveKey = limitAccountKeyResolver(presentations);
+  const shownRows = shownLimitAccountKeys(presentations, resolveKey);
+  // A failed hub or native read needs no notice when another report already shows the account's row.
   const failedAccounts = unshownFailedHubAccounts(presentations);
-  for (const presentation of presentations.values()) {
+  for (const [environmentId, presentation] of visibleEntries) {
     const environmentLabel = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       const limits = provider.usageLimits;
@@ -96,6 +107,12 @@ export function collectLimitNotices(
       if (
         limits?.unavailable?.reason === "unsupported" &&
         (!limits.unavailable.message || limits.externalUsage)
+      ) {
+        continue;
+      }
+      if (
+        limits?.unavailable?.reason === "probeFailed" &&
+        shownRows.has(nativeRowKey(resolveKey, environmentId, provider))
       ) {
         continue;
       }

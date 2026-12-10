@@ -37,6 +37,7 @@ import {
   WS_METHODS,
   WsRpcGroup,
   WsServerRefreshProvidersRpc,
+  WsServerSyncProviderUsageLimitsRpc,
   WsSubscribeServerConfigRpc,
   type AuthAccessStreamEvent,
   type OrchestrationV2AppThread,
@@ -2067,6 +2068,187 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
       ),
     ),
   ),
+);
+
+it.effect(
+  "limitsOnly refreshes targeted instanceIds, optionally skips usageLimitSources, and syncs usage limits",
+  () =>
+    Effect.gen(function* () {
+      const instanceA = ProviderInstanceId.make("ag-a");
+      const instanceB = ProviderInstanceId.make("ag-b");
+      const driver = ProviderDriverKind.make("antigravity");
+      const updatedLimits = {
+        checkedAt: "2026-09-03T12:00:00.000Z",
+        windows: [
+          { id: "gemini-5h", label: "Gemini · 5-hour", kind: "session" as const, usedPercent: 18 },
+        ],
+      };
+      const baseProvider = (
+        instanceId: ProviderInstanceId,
+        usedPercent: number,
+      ): ServerProvider => ({
+        instanceId,
+        driver,
+        status: "ready",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated", email: "user@example.com" },
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        version: "1.5.27",
+        models: [],
+        slashCommands: [],
+        skills: [],
+        usageLimits: {
+          checkedAt: "2026-09-03T11:00:00.000Z",
+          windows: [{ id: "gemini-5h", label: "Gemini · 5-hour", kind: "session", usedPercent }],
+        },
+      });
+      let providers: ReadonlyArray<ServerProvider> = [
+        baseProvider(instanceA, 5),
+        baseProvider(instanceB, 5),
+      ];
+      let sourceRefreshes = 0;
+      const limitRefreshes: Array<unknown> = [];
+      const manualRefreshes: Array<unknown> = [];
+      const syncedBatches: Array<unknown> = [];
+
+      const services = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.sync(() => providers),
+          refreshUsageLimits: (ids) =>
+            Effect.sync(() => {
+              limitRefreshes.push(ids);
+              if (Array.isArray(ids) && ids.includes(instanceA)) {
+                providers = [
+                  { ...baseProvider(instanceA, 18), usageLimits: updatedLimits },
+                  baseProvider(instanceB, 5),
+                ];
+              }
+            }),
+          refreshManualUsageLimits: (ids) =>
+            Effect.sync(() => {
+              manualRefreshes.push(ids);
+              return providers;
+            }),
+          syncUsageLimits: (updates) =>
+            Effect.sync(() => {
+              syncedBatches.push(updates);
+              return updates.map((entry) => entry.instanceId);
+            }),
+        }),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          listInstances: Effect.succeed([]),
+        }),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({
+          current: Effect.succeed([]),
+          refresh: Effect.sync(() => {
+            sourceRefreshes += 1;
+          }),
+        }),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          scratchRoot: Effect.succeedNone,
+          namedProjectsRoot: process.cwd(),
+        }),
+        Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+        Layer.mock(ProjectService.ProjectService)({}),
+      );
+      const responses = yield* Queue.unbounded<unknown>();
+      const server = yield* RpcServer.makeNoSerialization(
+        RpcGroup.make(WsServerRefreshProvidersRpc, WsServerSyncProviderUsageLimitsRpc),
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Exit" && response.exit._tag === "Success"
+              ? Queue.offer(responses, response.exit.value)
+              : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("limits-sync-test"),
+              subject: "limits-sync-test",
+              method: "browser-session-cookie",
+              scopes: [],
+            },
+            {},
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(Layer.provide(services)),
+        ),
+      );
+
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("targeted"),
+        tag: WS_METHODS.serverRefreshProviders,
+        payload: {
+          limitsOnly: true,
+          refreshManualUsageLimits: true,
+          instanceIds: [instanceA],
+          skipUsageLimitSources: true,
+        },
+        headers: Headers.empty,
+      });
+      assert.deepEqual(yield* Queue.take(responses), {
+        providers: [],
+        refreshedUsageLimits: [{ instanceId: instanceA, usageLimits: updatedLimits }],
+      });
+      assert.equal(sourceRefreshes, 0);
+      assert.deepEqual(limitRefreshes, [[instanceA]]);
+      assert.deepEqual(manualRefreshes, [[instanceA]]);
+
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("hub-only"),
+        tag: WS_METHODS.serverRefreshProviders,
+        payload: {
+          limitsOnly: true,
+          instanceIds: [],
+          skipUsageLimitSources: false,
+        },
+        headers: Headers.empty,
+      });
+      assert.deepEqual(yield* Queue.take(responses), {
+        providers: [],
+        refreshedUsageLimits: [],
+      });
+      assert.equal(sourceRefreshes, 1);
+      assert.deepEqual(limitRefreshes, [[instanceA], []]);
+
+      const syncUpdate = {
+        instanceId: instanceB,
+        driver,
+        expectedAccountKey: "antigravity:email:user@example.com",
+        usageLimits: updatedLimits,
+      };
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("sync"),
+        tag: WS_METHODS.serverSyncProviderUsageLimits,
+        payload: { updates: [syncUpdate] },
+        headers: Headers.empty,
+      });
+      assert.deepEqual(yield* Queue.take(responses), {
+        appliedInstanceIds: [instanceB],
+      });
+      assert.equal(syncedBatches.length, 1);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.fresh(layerConfigSources),
+          Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+          Layer.mock(ServerBrowser.ServerBrowser)({}),
+        ),
+      ),
+    ),
 );
 
 it.effect(

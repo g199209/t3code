@@ -103,3 +103,93 @@ describe("UsageLimitsPooled next refill", () => {
     await expect.element(screen.getByText(/^↻ \+\d+%$/)).not.toBeInTheDocument();
   });
 });
+
+describe("UsageLimitsPooled Option-B environment filter", () => {
+  it("shows fresher reading from peer environment for shared account, suppresses probeFailed, and hides unselected-only accounts", async () => {
+    const deskId = EnvironmentId.make("desk");
+    const wslId = EnvironmentId.make("wsl");
+
+    function antigravityProvider(
+      instanceId: string,
+      displayName: string,
+      email: string,
+      usageLimits: ServerProvider["usageLimits"],
+    ): ServerProvider {
+      return {
+        ...managedChatGpt(instanceId, displayName),
+        driver: ProviderDriverKind.make("antigravity"),
+        auth: { status: "authenticated", email },
+        usageLimits,
+      };
+    }
+
+    const presentations = new Map([
+      [
+        deskId,
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            providers: [
+              antigravityProvider("agy-desk", "Antigravity-Desk", "shared@example.com", {
+                checkedAt: "2026-10-25T16:00:00.000Z",
+                windows: [],
+                unavailable: { reason: "probeFailed" },
+              }),
+            ],
+          },
+        },
+      ],
+      [
+        wslId,
+        {
+          entry: { target: { label: "WSL" } },
+          serverConfig: {
+            providers: [
+              antigravityProvider("agy-wsl", "Antigravity-WSL", "shared@example.com", {
+                checkedAt: "2026-10-25T16:05:00.000Z",
+                windows: [
+                  {
+                    id: "gemini-5h",
+                    kind: "session",
+                    label: "Gemini 5-hour",
+                    usedPercent: 13,
+                    windowDurationMins: 300,
+                    resetsAt: "2026-10-25T20:00:00.000Z",
+                  },
+                ],
+              }),
+              antigravityProvider("agy-wsl-only", "Antigravity-Only-WSL", "wslonly@example.com", {
+                checkedAt: "2026-10-25T16:05:00.000Z",
+                windows: [
+                  {
+                    id: "gemini-5h",
+                    kind: "session",
+                    label: "Gemini 5-hour",
+                    usedPercent: 80,
+                    windowDurationMins: 300,
+                    resetsAt: "2026-10-25T20:00:00.000Z",
+                  },
+                ],
+              }),
+            ],
+          },
+        },
+      ],
+    ]);
+
+    await using screen = await render(
+      <UsageLimitsPooled
+        presentations={presentations}
+        selectedEnvironmentIds={new Set([deskId])}
+        now={Date.parse("2026-10-25T16:10:00Z")}
+      />,
+    );
+
+    // Shared account's fresher reading from WSL (87% remaining) is shown.
+    await expect.element(screen.getByText("87%", { exact: true }).first()).toBeVisible();
+    // Duplicate probeFailed notice from Desk is suppressed when WSL already shows usable data.
+    await expect.element(screen.getByText(/Could not read/)).not.toBeInTheDocument();
+    // Account existing only on unselected WSL (20% remaining) is excluded.
+    await expect.element(screen.getByText(/20%/)).not.toBeInTheDocument();
+  });
+});

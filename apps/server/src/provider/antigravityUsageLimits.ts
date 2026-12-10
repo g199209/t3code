@@ -1,7 +1,8 @@
-import type {
-  AntigravitySettings,
-  ServerProviderUsageLimits,
-  ServerProviderUsageWindow,
+import {
+  type AntigravitySettings,
+  type ServerProviderUsageLimits,
+  type ServerProviderUsageWindow,
+  TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import {
@@ -110,6 +111,10 @@ const StructuredAgyError = Schema.Struct({
   error_code: Schema.optional(Schema.Number),
 });
 
+const OAuthTokenAccountInfo = Schema.Struct({
+  id_token_email: Schema.optional(TrimmedNonEmptyString),
+});
+
 const decodeJsonObject = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
@@ -117,6 +122,27 @@ const decodeCliUsageEnvelope = Schema.decodeUnknownOption(CliUsageEnvelope);
 const decodeStructuredAgyError = Schema.decodeUnknownOption(
   Schema.fromJsonString(StructuredAgyError),
 );
+const decodeOAuthTokenAccountInfo = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OAuthTokenAccountInfo),
+);
+
+export const readAntigravityTokenEmail = Effect.fn("readAntigravityTokenEmail")(function* (input: {
+  readonly authMethod: AntigravitySettings["authMethod"];
+  readonly profileDirectory: string;
+}) {
+  if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
+    return undefined;
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", OAUTH_TOKEN_FILENAME);
+  return yield* fs.readFileString(tokenPath).pipe(
+    Effect.map(
+      (contents) => Option.getOrUndefined(decodeOAuthTokenAccountInfo(contents))?.id_token_email,
+    ),
+    Effect.orElseSucceed(() => undefined),
+  );
+});
 
 function parsedJsonLines(stdout: string): ReadonlyArray<Record<string, unknown>> {
   const objects: Array<Record<string, unknown>> = [];

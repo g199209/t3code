@@ -1031,8 +1031,15 @@ export const ServerLifecycleStreamEvent = Schema.Union([
 ]);
 export type ServerLifecycleStreamEvent = typeof ServerLifecycleStreamEvent.Type;
 
+export const ServerProviderUsageLimitsEntry = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  usageLimits: ServerProviderUsageLimits,
+});
+export type ServerProviderUsageLimitsEntry = typeof ServerProviderUsageLimitsEntry.Type;
+
 export const ServerProviderUpdatedPayload = Schema.Struct({
   providers: ServerProviders,
+  refreshedUsageLimits: Schema.optionalKey(Schema.Array(ServerProviderUsageLimitsEntry)),
 });
 export type ServerProviderUpdatedPayload = typeof ServerProviderUpdatedPayload.Type;
 

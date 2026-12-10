@@ -226,14 +226,27 @@ function accountKey(
     : null;
 }
 
-interface AccountReport {
+export function providerSyncAccountKey(
+  provider: Pick<ServerProvider, "driver" | "auth" | "usageLimits">,
+): string | null {
+  const email = provider.auth.email?.trim().toLowerCase();
+  if (email) {
+    return provider.auth.workspaceId
+      ? `${provider.driver}:email:${email}:${provider.auth.workspaceId}`
+      : `${provider.driver}:email:${email}`;
+  }
+  const fingerprint = provider.usageLimits?.credentialFingerprint?.trim();
+  return fingerprint ? `${provider.driver}:credential:${fingerprint}` : null;
+}
+
+export interface AccountReport {
   readonly driver: ServerProvider["driver"];
   readonly email?: string | undefined;
   readonly workspaceId?: string | undefined;
   readonly usageLimits?: ServerProviderUsageLimits | undefined;
 }
 
-const nativeReport = (provider: ServerProvider): AccountReport => ({
+export const nativeAccountReport = (provider: ServerProvider): AccountReport => ({
   driver: provider.driver,
   email: provider.auth.email,
   workspaceId: provider.auth.workspaceId,
@@ -261,22 +274,22 @@ function accountKeyResolver(reports: Iterable<AccountReport>) {
 
 const hubAccountName = (account: { readonly id: string }) => account.id.replace(/\.json$/i, "");
 
-function limitAccountKeyResolver(presentations: LimitPresentations) {
+export function limitAccountKeyResolver(presentations: LimitPresentations) {
   return accountKeyResolver(
     [...presentations.values()].flatMap((presentation) => [
       ...(presentation.serverConfig?.providers ?? [])
         .filter((provider) => provider.enabled)
-        .map(nativeReport),
+        .map(nativeAccountReport),
       ...(presentation.serverConfig?.usageLimitSources ?? []).flatMap((source) => source.accounts),
     ]),
   );
 }
 
-const nativeRowKey = (
+export const nativeRowKey = (
   resolveKey: ReturnType<typeof accountKeyResolver>,
   environmentId: EnvironmentId,
   provider: ServerProvider,
-) => resolveKey(nativeReport(provider)) ?? `${environmentId}:${provider.instanceId}`;
+) => resolveKey(nativeAccountReport(provider)) ?? `${environmentId}:${provider.instanceId}`;
 
 const hubRowKey = (
   resolveKey: ReturnType<typeof accountKeyResolver>,
@@ -288,7 +301,10 @@ const hubRowKey = (
   `${hubIdentity(environmentId, source)}:${account.id}${account.workspaceId ? `:${account.workspaceId}` : ""}`;
 
 // Source ids are environment-local, so only a remote endpoint names the same hub across environments.
-function hubIdentity(environmentId: EnvironmentId, source: UsageLimitSourceSnapshot): string {
+export function hubIdentity(
+  environmentId: EnvironmentId,
+  source: UsageLimitSourceSnapshot,
+): string {
   // The server supplies canonical endpoints; native URL polyfills can misparse IPv6 hosts.
   const endpoint = source.endpoint;
   const host = endpoint?.match(/^https?:\/\/(\[[\da-f:.]+\]|[^:/?#@]+)(?::\d+)?(?:\/|$)/)?.[1];
@@ -339,7 +355,10 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
   );
 }
 
-export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
+export function collectLimitAccounts(
+  presentations: LimitPresentations,
+  options?: { readonly includeEnvironmentIds?: ReadonlySet<EnvironmentId> | null },
+): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
   const creditSources = new Map<string, LimitAccount>();
   const hubRedeems = new Map<string, LimitAccount>();
@@ -467,14 +486,42 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       }
     }
   }
-  return [...accounts.values()];
+  const includeEnvironmentIds = options?.includeEnvironmentIds ?? null;
+  if (includeEnvironmentIds === null) {
+    return [...accounts.values()];
+  }
+  const includedRowKeys = new Set<string>();
+  for (const [environmentId, presentation] of presentations) {
+    if (!includeEnvironmentIds.has(environmentId)) continue;
+    for (const provider of presentation.serverConfig?.providers ?? []) {
+      if (
+        !provider.enabled ||
+        !provider.installed ||
+        !isProviderAvailable(provider) ||
+        provider.auth.status === "unauthenticated" ||
+        provider.usageLimits?.unavailable?.reason === "unsupported"
+      ) {
+        continue;
+      }
+      includedRowKeys.add(nativeRowKey(resolveKey, environmentId, provider));
+    }
+    for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
+      for (const account of source.accounts) {
+        if (account.usageLimits.unavailable?.reason === "unsupported") continue;
+        includedRowKeys.add(hubRowKey(resolveKey, environmentId, source, account));
+      }
+    }
+  }
+  return [...accounts.entries()]
+    .filter(([mergeKey]) => includedRowKeys.has(mergeKey))
+    .map(([, account]) => account);
 }
 
-/** Hub accounts whose read failed and that no other report shows as a row, with their names. */
-export function unshownFailedHubAccounts(
+/** Resolved account keys that already have at least one usable limit bar across all presentations. */
+export function shownLimitAccountKeys(
   presentations: LimitPresentations,
-): ReadonlyMap<UsageLimitSourceAccount, string> {
-  const resolveKey = limitAccountKeyResolver(presentations);
+  resolveKey = limitAccountKeyResolver(presentations),
+): ReadonlySet<string> {
   const shownRows = new Set<string>();
   for (const [environmentId, presentation] of presentations) {
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
@@ -490,6 +537,15 @@ export function unshownFailedHubAccounts(
       }
     }
   }
+  return shownRows;
+}
+
+/** Hub accounts whose read failed and that no other report shows as a row, with their names. */
+export function unshownFailedHubAccounts(
+  presentations: LimitPresentations,
+): ReadonlyMap<UsageLimitSourceAccount, string> {
+  const resolveKey = limitAccountKeyResolver(presentations);
+  const shownRows = shownLimitAccountKeys(presentations, resolveKey);
   const failed = new Map<UsageLimitSourceAccount, string>();
   for (const [environmentId, presentation] of presentations) {
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
@@ -986,7 +1042,7 @@ export function collectProviderUsageLimits(
     return null;
   }
   const resolveKey = accountKeyResolver([
-    ...providers.filter((provider) => provider.enabled).map(nativeReport),
+    ...providers.filter((provider) => provider.enabled).map(nativeAccountReport),
     ...sources.flatMap((source) => source.accounts),
   ]);
   // Behind a hub, a local login counts only when it is one of the accounts the hub routes to.
@@ -1001,7 +1057,7 @@ export function collectProviderUsageLimits(
   >();
   for (const provider of providersWithLimits(providers)) {
     if (!drivers.has(provider.driver) || !provider.usageLimits) continue;
-    const accountKey = resolveKey(nativeReport(provider));
+    const accountKey = resolveKey(nativeAccountReport(provider));
     if (routedKeys && (accountKey === null || !routedKeys.has(accountKey))) continue;
     const snapshot = { provider, limits: provider.usageLimits };
     const key = accountKey ?? `instance:${provider.instanceId}`;
@@ -1028,7 +1084,7 @@ export function collectProviderUsageLimits(
   const native = [...nativeByAccount.values()];
   const nativeAccountKeys = new Set(
     native.flatMap(({ usage: { provider, limits } }) => {
-      const key = resolveKey(nativeReport(provider));
+      const key = resolveKey(nativeAccountReport(provider));
       return key && limits.windows.length && !limits.unavailable ? [key] : [];
     }),
   );
@@ -1038,7 +1094,7 @@ export function collectProviderUsageLimits(
     usage: { provider, limits },
     credits,
   } of native) {
-    const key = resolveKey(nativeReport(provider));
+    const key = resolveKey(nativeAccountReport(provider));
     // Only a hub this instance reaches may redeem a credit for its thread.
     const hubCredits = shownHubs
       .flatMap((source) => source.accounts.map((account) => ({ source, account })))

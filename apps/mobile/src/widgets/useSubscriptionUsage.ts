@@ -1,4 +1,5 @@
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { refreshDeduplicatedUsageLimits } from "@t3tools/client-runtime/state/usage";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -38,7 +39,7 @@ const refreshableEnvironmentsAtom = Atom.make((get) =>
  * Each environment is refreshed at most once per interval.
  */
 export function installSubscriptionUsageRefresh(): () => void {
-  const refresh = createWidgetRefresher((environmentId: EnvironmentId) =>
+  const fallbackRefresh = createWidgetRefresher((environmentId: EnvironmentId) =>
     runAtomCommand(
       appAtomRegistry,
       serverEnvironment.refreshProviders,
@@ -48,7 +49,44 @@ export function installSubscriptionUsageRefresh(): () => void {
   );
   const update = () => {
     if (!isAppActive() || !appAtomRegistry.get(environmentCatalog.catalogValueAtom).isReady) return;
-    void refresh(appAtomRegistry.get(refreshableEnvironmentsAtom), Date.now());
+    const refreshableIds = appAtomRegistry.get(refreshableEnvironmentsAtom);
+    if (refreshableIds.length === 0) return;
+
+    const presentationsAtom = (
+      environmentPresentations as Partial<typeof environmentPresentations> | undefined
+    )?.presentationsWithProvidersAtom;
+    const presentations = presentationsAtom ? appAtomRegistry.get(presentationsAtom) : undefined;
+    const hasServerConfig =
+      presentations !== undefined &&
+      [...presentations.values()].some((presentation) => presentation.serverConfig !== null);
+    if (presentationsAtom && hasServerConfig) {
+      const serverWithSync = serverEnvironment as Partial<typeof serverEnvironment> &
+        Pick<typeof serverEnvironment, "refreshProviders">;
+      void refreshDeduplicatedUsageLimits({
+        getPresentations: () => appAtomRegistry.get(presentationsAtom),
+        selectedEnvironmentIds: new Set(refreshableIds),
+        automatic: true,
+        cooldownMs: WIDGET_REFRESH_INTERVAL,
+        refreshProviders: (environmentId, input) =>
+          runAtomCommand(
+            appAtomRegistry,
+            serverEnvironment.refreshProviders,
+            { environmentId, input },
+            { label: serverEnvironment.refreshProviders.label, reportFailure: false },
+          ),
+        syncUsageLimits: (environmentId, input) =>
+          serverWithSync.syncProviderUsageLimits
+            ? runAtomCommand(
+                appAtomRegistry,
+                serverWithSync.syncProviderUsageLimits,
+                { environmentId, input },
+                { label: serverWithSync.syncProviderUsageLimits.label, reportFailure: false },
+              )
+            : Promise.resolve(),
+      });
+      return;
+    }
+    void fallbackRefresh(refreshableIds, Date.now());
   };
 
   const unsubscribeCatalog = appAtomRegistry.subscribe(environmentCatalog.catalogValueAtom, update);

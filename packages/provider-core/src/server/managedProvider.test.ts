@@ -1796,4 +1796,59 @@ describe("makeManagedServerProvider", () => {
         }),
       ).pipe(Effect.provide(layerAlwaysRunTest)),
   );
+
+  it.effect(
+    "syncUsageLimits applies only fresher valid limits and publishes snapshot updates",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Effect.succeed(refreshedSnapshot),
+            refreshOnInterval: false,
+          });
+          yield* provider.streamChanges.pipe(Stream.take(1), Stream.runDrain);
+
+          const fresh = {
+            checkedAt: "2026-09-03T12:00:00.000Z",
+            windows: [
+              {
+                id: "go_rolling",
+                kind: "session" as const,
+                label: "Go · Session",
+                usedPercent: 12,
+              },
+            ],
+            credentialFingerprint: "go-monthly:2027-01-09T09:42:49.000Z",
+          };
+          const stale = {
+            ...fresh,
+            checkedAt: "2026-09-03T11:30:00.000Z",
+          };
+          const failed = {
+            checkedAt: "2026-09-03T12:05:00.000Z",
+            windows: [],
+            unavailable: { reason: "probeFailed" as const },
+          };
+
+          const published = yield* provider.streamChanges.pipe(
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+          assert.strictEqual(yield* provider.syncUsageLimits!(fresh), true);
+          assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, fresh);
+          assert.deepStrictEqual(Array.from(yield* Fiber.join(published))[0]?.usageLimits, fresh);
+
+          assert.strictEqual(yield* provider.syncUsageLimits!(stale), false);
+          assert.strictEqual(yield* provider.syncUsageLimits!(failed), false);
+          assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, fresh);
+        }),
+      ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
 });

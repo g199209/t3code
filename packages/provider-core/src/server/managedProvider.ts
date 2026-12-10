@@ -461,6 +461,41 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     },
   );
 
+  const syncUsageLimits: NonNullable<ManagedServerProvider["syncUsageLimits"]> = Effect.fnUntraced(
+    function* (usageLimits) {
+      if (usageLimits.unavailable !== undefined || usageLimits.windows.length === 0) {
+        return false;
+      }
+      const nextCheckedAt = Date.parse(usageLimits.checkedAt);
+      if (!Number.isFinite(nextCheckedAt)) {
+        return false;
+      }
+      const [applied, snapshotToPublish] = yield* Ref.modify(
+        snapshotStateRef,
+        (state): readonly [readonly [boolean, ServerProvider | null], ProviderSnapshotState] => {
+          if (!state.snapshot.enabled || state.snapshot.auth.status === "unauthenticated") {
+            return [[false, null], state];
+          }
+          const current = state.snapshot.usageLimits;
+          const currentCheckedAt = current ? Date.parse(current.checkedAt) : Number.NaN;
+          const staleCurrent =
+            !current || current.unavailable !== undefined || current.windows.length === 0;
+          const fresher =
+            staleCurrent || !Number.isFinite(currentCheckedAt) || nextCheckedAt > currentCheckedAt;
+          if (!fresher) {
+            return [[false, null], state];
+          }
+          const snapshot = withUsageLimits(state.snapshot, usageLimits);
+          return [[true, state.published ? snapshot : null], { ...state, snapshot }];
+        },
+      );
+      if (snapshotToPublish !== null) {
+        yield* PubSub.publish(changesPubSub, snapshotToPublish);
+      }
+      return applied;
+    },
+  );
+
   const awaitEnrichment = Effect.fn("ManagedServerProvider.awaitEnrichment")(function* () {
     while (true) {
       const barrier = yield* Ref.get(enrichmentBarrierRef);
@@ -749,6 +784,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       .pipe(Effect.andThen(refreshSnapshot), Effect.tapError(Effect.logError), Effect.orDie),
     applyUsageLimits,
     refreshUsage: refreshUsage(),
+    syncUsageLimits,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },

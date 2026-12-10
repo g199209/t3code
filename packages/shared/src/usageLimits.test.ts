@@ -11,6 +11,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   type LimitAccount,
+  type LimitPresentations,
   displayLimitWindows,
   cursorUsageWindowDetails,
   collectProviderUsageLimits,
@@ -24,6 +25,7 @@ import {
   exhaustedUsageWindow,
   paceOf,
   paceRemainingPercent,
+  providerSyncAccountKey,
   usesChatGptSharing,
   resolveNewThreadModelSelection,
 } from "./usageLimits.ts";
@@ -2082,5 +2084,265 @@ describe("ChatGPT sharing presentation", () => {
         auth: { status: "unauthenticated", subscriptionSharing: true },
       }),
     ).toBe(false);
+  });
+});
+
+describe("providerSyncAccountKey", () => {
+  it("resolves keys by email/workspaceId first, then credentialFingerprint, else null", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const opencode = ProviderDriverKind.make("opencode");
+    expect(
+      providerSyncAccountKey(
+        provider({
+          driver: antigravity,
+          auth: { status: "authenticated", email: " Main@Example.com " },
+        }),
+      ),
+    ).toBe("antigravity:email:main@example.com");
+    expect(
+      providerSyncAccountKey(
+        provider({
+          driver: ProviderDriverKind.make("claudeAgent"),
+          auth: { status: "authenticated", email: "user@example.com", workspaceId: "org-1" },
+        }),
+      ),
+    ).toBe("claudeAgent:email:user@example.com:org-1");
+    expect(
+      providerSyncAccountKey(
+        provider({
+          driver: opencode,
+          auth: { status: "authenticated" },
+          usageLimits: {
+            checkedAt: "2026-09-03T11:00:00.000Z",
+            windows: [],
+            credentialFingerprint: "go-monthly:2027-01-09T09:42:49.000Z",
+          },
+        }),
+      ),
+    ).toBe("opencode:credential:go-monthly:2027-01-09T09:42:49.000Z");
+    expect(
+      providerSyncAccountKey(provider({ driver: opencode, auth: { status: "authenticated" } })),
+    ).toBeNull();
+  });
+});
+
+describe("cross-environment filtering and native failure suppression", () => {
+  it("filters merged accounts to selected environments while keeping the freshest reading from peers", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const opencode = ProviderDriverKind.make("opencode");
+    const envA = EnvironmentId.make("linux");
+    const envB = EnvironmentId.make("windows");
+    const envC = EnvironmentId.make("mac");
+    const presentations: LimitPresentations = new Map([
+      [
+        envA,
+        {
+          entry: { target: { label: "Linux" } },
+          serverConfig: {
+            providers: [
+              provider({
+                instanceId: ProviderInstanceId.make("ag-main"),
+                driver: antigravity,
+                displayName: "Antigravity-Main",
+                auth: { status: "authenticated", email: "main@example.com" },
+                usageLimits: {
+                  checkedAt: "2026-09-03T12:00:00.000Z",
+                  windows: [{ ...window, id: "gemini-5h", usedPercent: 15 }],
+                },
+              }),
+              provider({
+                instanceId: ProviderInstanceId.make("ag-jp"),
+                driver: antigravity,
+                displayName: "Antigravity-JP",
+                auth: { status: "authenticated", email: "jp@example.com" },
+                usageLimits: {
+                  checkedAt: "2026-09-03T12:00:00.000Z",
+                  windows: [{ ...window, id: "gemini-5h", usedPercent: 55 }],
+                },
+              }),
+            ],
+            usageLimitSources: [
+              {
+                id: UsageLimitSourceId.make("hub"),
+                kind: "cliproxy" as const,
+                label: "Shared Hub",
+                endpoint: "https://hub.example.com",
+                checkedAt: "2026-09-03T12:00:00.000Z",
+                accounts: [
+                  {
+                    id: "claude-a.json",
+                    driver: ProviderDriverKind.make("claudeAgent"),
+                    email: "hub@example.com",
+                    usageLimits: {
+                      checkedAt: "2026-09-03T12:00:00.000Z",
+                      windows: [{ ...window, usedPercent: 20 }],
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+      [
+        envB,
+        {
+          entry: { target: { label: "Windows" } },
+          serverConfig: {
+            providers: [
+              // Same email as Linux, but Windows has no reading yet (or stale/failed reading).
+              provider({
+                instanceId: ProviderInstanceId.make("ag-main-win"),
+                driver: antigravity,
+                displayName: "Antigravity-Main",
+                auth: { status: "authenticated", email: "main@example.com" },
+                usageLimits: undefined,
+              }),
+              provider({
+                instanceId: ProviderInstanceId.make("oc-win"),
+                driver: opencode,
+                displayName: "OpenCode",
+                auth: { status: "authenticated" },
+                usageLimits: {
+                  checkedAt: "2026-09-03T11:30:00.000Z",
+                  windows: [{ ...window, id: "go_rolling", usedPercent: 5 }],
+                  credentialFingerprint: "go-monthly:2027-01-09T09:42:49.000Z",
+                },
+              }),
+            ],
+          },
+        },
+      ],
+      [
+        envC,
+        {
+          entry: { target: { label: "Mac" } },
+          serverConfig: {
+            providers: [],
+            usageLimitSources: [
+              {
+                id: UsageLimitSourceId.make("hub"),
+                kind: "cliproxy" as const,
+                label: "Shared Hub",
+                endpoint: "https://hub.example.com",
+                checkedAt: "2026-09-03T11:00:00.000Z",
+                accounts: [
+                  {
+                    id: "claude-a.json",
+                    driver: ProviderDriverKind.make("claudeAgent"),
+                    email: "hub@example.com",
+                    usageLimits: {
+                      checkedAt: "2026-09-03T11:00:00.000Z",
+                      windows: [],
+                      unavailable: { reason: "probeFailed", message: "HTTP 500" },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+
+    const windowsOnly = collectLimitAccounts(presentations, {
+      includeEnvironmentIds: new Set([envB]),
+    });
+    expect(windowsOnly.map((account) => account.displayName)).toEqual([
+      "Antigravity-Main",
+      "OpenCode",
+    ]);
+    expect(windowsOnly[0]?.limits.windows[0]?.usedPercent).toBe(15);
+
+    const macHubOnly = collectLimitAccounts(presentations, {
+      includeEnvironmentIds: new Set([envC]),
+    });
+    expect(macHubOnly.map((account) => account.email)).toEqual(["hub@example.com"]);
+    expect(macHubOnly[0]?.limits.windows[0]?.usedPercent).toBe(20);
+  });
+
+  it("suppresses native probeFailed notices when another environment read the same account", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const envA = EnvironmentId.make("linux");
+    const envB = EnvironmentId.make("windows");
+    const envC = EnvironmentId.make("mac");
+    const presentations: LimitPresentations = new Map([
+      [
+        envA,
+        {
+          entry: { target: { label: "Linux" } },
+          serverConfig: {
+            providers: [
+              provider({
+                instanceId: ProviderInstanceId.make("ag-main"),
+                driver: antigravity,
+                displayName: "Antigravity-Main",
+                auth: { status: "authenticated", email: "main@example.com" },
+                usageLimits: {
+                  checkedAt: "2026-09-03T12:00:00.000Z",
+                  windows: [{ ...window, id: "gemini-5h", usedPercent: 10 }],
+                },
+              }),
+            ],
+          },
+        },
+      ],
+      [
+        envB,
+        {
+          entry: { target: { label: "Windows" } },
+          serverConfig: {
+            providers: [
+              provider({
+                instanceId: ProviderInstanceId.make("ag-main"),
+                driver: antigravity,
+                displayName: "Antigravity-Main",
+                auth: { status: "authenticated", email: "main@example.com" },
+                usageLimits: {
+                  checkedAt: "2026-09-03T11:55:00.000Z",
+                  windows: [],
+                  unavailable: { reason: "probeFailed", message: "Timeout on Windows" },
+                },
+              }),
+            ],
+          },
+        },
+      ],
+      [
+        envC,
+        {
+          entry: { target: { label: "Mac" } },
+          serverConfig: {
+            providers: [
+              provider({
+                instanceId: ProviderInstanceId.make("ag-other"),
+                driver: antigravity,
+                displayName: "Antigravity-Other",
+                auth: { status: "authenticated", email: "other@example.com" },
+                usageLimits: {
+                  checkedAt: "2026-09-03T11:55:00.000Z",
+                  windows: [],
+                  unavailable: { reason: "probeFailed", message: "Mac offline error" },
+                },
+              }),
+            ],
+          },
+        },
+      ],
+    ]);
+
+    expect(
+      collectLimitNotices(presentations, undefined, {
+        includeEnvironmentIds: new Set([envA, envB]),
+      }),
+    ).toEqual([]);
+    expect(
+      collectLimitNotices(presentations, undefined, {
+        includeEnvironmentIds: new Set([envC]),
+      }),
+    ).toEqual(["Antigravity-Other: Mac offline error"]);
+    expect(collectLimitNotices(presentations)).toEqual([
+      "Mac · Antigravity-Other: Mac offline error",
+    ]);
   });
 });

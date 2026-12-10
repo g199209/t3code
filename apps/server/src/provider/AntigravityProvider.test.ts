@@ -141,6 +141,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly enabled?: boolean;
     readonly safe?: boolean;
     readonly probeUsageLimits?: Effect.Effect<ServerProviderUsageLimits>;
+    readonly readAccountEmail?: Effect.Effect<string | undefined>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   } = {},
 ) {
@@ -158,6 +159,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
       stampIdentity: (snapshot) => Effect.succeed({ ...snapshot, instanceId, driver }),
       ...(options.auth ? { auth: options.auth } : {}),
       ...(options.probeUsageLimits ? { probeUsageLimits: options.probeUsageLimits } : {}),
+      ...(options.readAccountEmail ? { readAccountEmail: options.readAccountEmail } : {}),
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
         : {}),
@@ -1117,5 +1119,59 @@ it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
       expect(auth.slice(auth.indexOf("unauthenticated"))).not.toContain("authenticated");
       expect(auth.at(-1)).toBe("unauthenticated");
     }),
+  );
+
+  it.effect(
+    "populates auth.email at startup/sign-in and applies only fresher valid synced usageLimits",
+    () =>
+      Effect.gen(function* () {
+        const emailRef = yield* Ref.make<string | undefined>("main@example.com");
+        const harness = yield* makeHarness({
+          readAccountEmail: Ref.get(emailRef),
+        });
+        const initial = yield* harness.provider.snapshot.getSnapshot;
+        expect(initial.auth.email).toBe("main@example.com");
+
+        yield* harness.initialize;
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBe("main@example.com");
+
+        yield* harness.provider.onSessionStarted(started, "/workspace");
+        expect((yield* harness.provider.snapshot.getSnapshot).auth).toMatchObject({
+          status: "authenticated",
+          email: "main@example.com",
+        });
+
+        const fresh: ServerProviderUsageLimits = {
+          checkedAt: "2026-11-28T00:10:00.000Z",
+          windows: [
+            { id: "gemini-5h", label: "Gemini · 5-hour", kind: "session", usedPercent: 20 },
+          ],
+        };
+        const stale: ServerProviderUsageLimits = {
+          checkedAt: "2026-11-28T00:05:00.000Z",
+          windows: [
+            { id: "gemini-5h", label: "Gemini · 5-hour", kind: "session", usedPercent: 80 },
+          ],
+        };
+        const failed: ServerProviderUsageLimits = {
+          checkedAt: "2026-11-28T00:20:00.000Z",
+          windows: [],
+          unavailable: { reason: "probeFailed", message: "boom" },
+        };
+
+        expect(yield* harness.provider.snapshot.syncUsageLimits!(fresh)).toBe(true);
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(fresh);
+        expect(yield* harness.provider.snapshot.syncUsageLimits!(stale)).toBe(false);
+        expect(yield* harness.provider.snapshot.syncUsageLimits!(failed)).toBe(false);
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(fresh);
+
+        yield* harness.provider.onSignedOut;
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBeUndefined();
+        expect(yield* harness.provider.snapshot.syncUsageLimits!(fresh)).toBe(false);
+
+        yield* Ref.set(emailRef, "jp@example.com");
+        yield* harness.provider.onSignedIn;
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBe("jp@example.com");
+      }),
   );
 });

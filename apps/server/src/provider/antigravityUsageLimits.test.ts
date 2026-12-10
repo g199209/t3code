@@ -10,7 +10,11 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { antigravityCliUsageWindows, makeAntigravityUsageProbe } from "./antigravityUsageLimits.ts";
+import {
+  antigravityCliUsageWindows,
+  makeAntigravityUsageProbe,
+  readAntigravityTokenEmail,
+} from "./antigravityUsageLimits.ts";
 
 const SAMPLE_USAGE_STDOUT = JSON.stringify({
   conversation_id: "",
@@ -395,5 +399,45 @@ describe("makeAntigravityUsageProbe", () => {
           ["--log-file", "/dev/null", "usage", "--json"],
         ]);
       }),
+  );
+
+  it.effect(
+    "reads id_token_email from OAuth token JSON and ignores non-OAuth or missing files",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profileDirectory = yield* fs.makeTempDirectoryScoped();
+        const acpDirectory = path.join(profileDirectory, "antigravity-acp");
+        yield* fs.makeDirectory(acpDirectory, { recursive: true });
+        const tokenPath = path.join(acpDirectory, "antigravity-oauth-token");
+
+        expect(
+          yield* readAntigravityTokenEmail({ authMethod: "oauth-personal", profileDirectory }),
+        ).toBeUndefined();
+
+        yield* fs.writeFileString(
+          tokenPath,
+          JSON.stringify({
+            token: { access_token: "secret" },
+            auth_method: "consumer",
+            id_token_email: "Main@Example.com",
+          }),
+        );
+        expect(
+          yield* readAntigravityTokenEmail({ authMethod: "oauth-personal", profileDirectory }),
+        ).toBe("Main@Example.com");
+        expect(
+          yield* readAntigravityTokenEmail({ authMethod: "oauth-business", profileDirectory }),
+        ).toBe("Main@Example.com");
+        expect(
+          yield* readAntigravityTokenEmail({ authMethod: "gemini-api-key", profileDirectory }),
+        ).toBeUndefined();
+
+        yield* fs.writeFileString(tokenPath, "not-json");
+        expect(
+          yield* readAntigravityTokenEmail({ authMethod: "oauth-personal", profileDirectory }),
+        ).toBeUndefined();
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

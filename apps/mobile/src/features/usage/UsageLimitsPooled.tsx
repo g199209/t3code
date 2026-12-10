@@ -461,10 +461,15 @@ export function UsageLimitsSection({
     selectedEnvironmentIds === null
       ? presentations
       : new Map([...presentations].filter(([id]) => selectedEnvironmentIds.has(id)));
-  const pools = collectLimitPools(collectLimitAccounts(selected), now);
+  const pools = collectLimitPools(
+    collectLimitAccounts(presentations, { includeEnvironmentIds: selectedEnvironmentIds }),
+    now,
+  );
   const quotaSources = collectHttpQuotaSources(selected);
   const m = useMessages();
-  const notices = collectLimitNotices(selected, m);
+  const notices = collectLimitNotices(presentations, m, {
+    includeEnvironmentIds: selectedEnvironmentIds,
+  });
   const externalLinks = collectExternalUsageLinks(selected, m);
   const colors = useProviderColors();
   const gt = useGT();
@@ -603,11 +608,7 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
   const now = useNowMinuteMs();
   const selectedIds =
     environmentIds === null ? null : new Set(environmentIds.map((id) => EnvironmentId.make(id)));
-  const selected =
-    selectedIds === null
-      ? presentations
-      : new Map([...presentations].filter(([id]) => selectedIds.has(id)));
-  const accounts = collectLimitAccounts(selected);
+  const accounts = collectLimitAccounts(presentations, { includeEnvironmentIds: selectedIds });
   const account = accounts.find((candidate) => candidate.key === accountKey);
   const pool = collectLimitPools(accounts, now)
     .find((candidate) => candidate.driver === account?.driver)

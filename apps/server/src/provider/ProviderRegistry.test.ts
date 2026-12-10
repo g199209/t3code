@@ -38,6 +38,7 @@ import {
   ServerProvider,
   type ServerProviderSlashCommand,
   type ServerProviderUpdateState,
+  type ServerProviderUsageLimits,
   type ServerProviderVersionAdvisoryStatus,
   type ServerSettings as ContractServerSettings,
 } from "@t3tools/contracts";
@@ -5397,4 +5398,181 @@ it.layer(
       ),
     );
   });
+});
+
+describe("ProviderRegistry targeted usage limits refresh and cross-environment sync", () => {
+  it.effect(
+    "refreshes only requested instanceIds and applies syncUsageLimits only for matching accounts",
+    () =>
+      Effect.gen(function* () {
+        const antigravity = ProviderDriverKind.make("antigravity");
+        const idMain = ProviderInstanceId.make("ag-main");
+        const idJp = ProviderInstanceId.make("ag-jp");
+        const idSignedOut = ProviderInstanceId.make("ag-out");
+
+        const initialLimits: ServerProviderUsageLimits = {
+          checkedAt: "2026-09-03T11:00:00.000Z",
+          windows: [{ id: "gemini-5h", label: "Gemini · 5-hour", kind: "session", usedPercent: 5 }],
+        };
+        const syncedLimits: ServerProviderUsageLimits = {
+          checkedAt: "2026-09-03T12:00:00.000Z",
+          windows: [
+            { id: "gemini-5h", label: "Gemini · 5-hour", kind: "session", usedPercent: 42 },
+          ],
+        };
+
+        const baseSnapshot = (
+          instanceId: ProviderInstanceId,
+          email: string | undefined,
+          authenticated = true,
+        ): ServerProvider => ({
+          instanceId,
+          driver: antigravity,
+          status: authenticated ? "ready" : "warning",
+          enabled: true,
+          installed: true,
+          auth: authenticated
+            ? { status: "authenticated", ...(email ? { email } : {}) }
+            : { status: "unauthenticated" },
+          checkedAt: "2026-09-03T11:00:00.000Z",
+          version: "1.5.27",
+          models: [],
+          slashCommands: [],
+          skills: [],
+          usageLimits: authenticated ? initialLimits : undefined,
+        });
+
+        const makeTestInstance = Effect.fnUntraced(function* (
+          instanceId: ProviderInstanceId,
+          email: string | undefined,
+          authenticated = true,
+        ) {
+          const ref = yield* Ref.make(baseSnapshot(instanceId, email, authenticated));
+          const usageCalls = yield* Ref.make(0);
+          const manualCalls = yield* Ref.make(0);
+          const instance: ProviderInstance = {
+            instanceId,
+            driverKind: antigravity,
+            continuationIdentity: {
+              driverKind: antigravity,
+              continuationKey: `antigravity:instance:${instanceId}`,
+            },
+            displayName: instanceId,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: antigravity,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Ref.get(ref),
+              refresh: Ref.get(ref),
+              refreshUsage: Ref.update(usageCalls, (n) => n + 1),
+              syncUsageLimits: (usageLimits) =>
+                Ref.modify(ref, (current) => {
+                  if (current.auth.status === "unauthenticated") return [false, current] as const;
+                  return [true, { ...current, usageLimits }] as const;
+                }),
+              streamChanges: Stream.empty,
+              applyUsageLimits: () => Effect.void,
+            },
+            refreshManualUsageLimits: Ref.update(manualCalls, (n) => n + 1),
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          };
+          return { instance, ref, usageCalls, manualCalls };
+        });
+
+        const main = yield* makeTestInstance(idMain, "main@example.com", true);
+        const jp = yield* makeTestInstance(idJp, "jp@example.com", true);
+        const signedOut = yield* makeTestInstance(idSignedOut, "main@example.com", false);
+
+        const instances = [main.instance, jp.instance, signedOut.instance];
+        const changes = yield* PubSub.unbounded<void>();
+        const instanceRegistryLayer = Layer.succeed(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          {
+            getInstance: (requestedId: ProviderInstanceId) =>
+              Effect.succeed(instances.find((candidate) => candidate.instanceId === requestedId)),
+            listInstances: Effect.succeed(instances),
+            listUnavailable: Effect.succeed([]),
+            streamChanges: Stream.empty,
+            subscribeChanges: PubSub.subscribe(changes),
+          } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
+        );
+        const layerModelManifest = Layer.succeed(ModelManifest.ModelManifest, {
+          current: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          forceRefresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refreshOnDemand: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refreshInBackground: Effect.void,
+        });
+        const layerLatestVersions = Layer.effect(
+          ProviderLatestVersions.ProviderLatestVersions,
+          ProviderLatestVersions.make([]),
+        );
+        const scope = yield* Scope.make();
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+        const services = yield* Layer.build(
+          ProviderRegistry.layer.pipe(
+            Layer.provide(layerUnusedMutator),
+            Layer.provide(layerModelManifest),
+            Layer.provide(layerLatestVersions),
+            Layer.provideMerge(instanceRegistryLayer),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3-provider-registry-sync-limits-",
+              }),
+            ),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ).pipe(Scope.provide(scope));
+
+        yield* Effect.gen(function* () {
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          yield* registry.refreshUsageLimits([]);
+          yield* registry.refreshManualUsageLimits([]);
+          expect(yield* Ref.get(main.usageCalls)).toBe(0);
+          expect(yield* Ref.get(jp.usageCalls)).toBe(0);
+          expect(yield* Ref.get(main.manualCalls)).toBe(0);
+
+          yield* registry.refreshUsageLimits([idJp]);
+          yield* registry.refreshManualUsageLimits([idJp]);
+          expect(yield* Ref.get(main.usageCalls)).toBe(0);
+          expect(yield* Ref.get(main.manualCalls)).toBe(0);
+          expect(yield* Ref.get(jp.usageCalls)).toBe(1);
+          expect(yield* Ref.get(jp.manualCalls)).toBe(1);
+
+          const applied = yield* registry.syncUsageLimits([
+            {
+              instanceId: idMain,
+              driver: antigravity,
+              expectedAccountKey: "antigravity:email:main@example.com",
+              usageLimits: syncedLimits,
+            },
+            {
+              // Wrong account key -> rejected.
+              instanceId: idJp,
+              driver: antigravity,
+              expectedAccountKey: "antigravity:email:main@example.com",
+              usageLimits: syncedLimits,
+            },
+            {
+              // Signed out -> rejected.
+              instanceId: idSignedOut,
+              driver: antigravity,
+              expectedAccountKey: "antigravity:email:main@example.com",
+              usageLimits: syncedLimits,
+            },
+          ]);
+          expect(applied).toEqual([idMain]);
+
+          const providers = yield* registry.getProviders;
+          expect(providers.find((p) => p.instanceId === idMain)?.usageLimits).toEqual(syncedLimits);
+          expect(providers.find((p) => p.instanceId === idJp)?.usageLimits).toEqual(initialLimits);
+        }).pipe(Effect.provide(services));
+      }),
+  );
 });

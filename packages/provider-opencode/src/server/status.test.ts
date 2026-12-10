@@ -1491,3 +1491,52 @@ it.effect("publishes a catalog whose only change is a field that decides legacy 
     }
   }),
 );
+
+it.effect(
+  "shares credentialFingerprint across API keys with the same non-round-hour Go monthly reset anchor",
+  () =>
+    Effect.gen(function* () {
+      const monthlyResetsAt = "2027-01-09T09:42:49.000Z";
+      const otherMonthlyResetsAt = "2027-01-09T09:42:50.000Z";
+      const probeWithKey = (key: string, monthlyReset: string) =>
+        readOpenCodeGoUsageLimits({
+          enabled: true,
+          serverUrl: "",
+          environment: { OPENCODE_API_KEY: key },
+        }).pipe(
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.makeNoop({
+              readFileString: () => Effect.succeed("{}"),
+            }),
+          ),
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make((request) =>
+              Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({
+                    usage: {
+                      rolling: { percent: 0, resetsAt: "2026-12-10T09:48:16.644Z" },
+                      weekly: { percent: 0, resetsAt: "2026-12-14T00:00:00.000Z" },
+                      monthly: { percent: 0, resetsAt: monthlyReset },
+                    },
+                  }),
+                ),
+              ),
+            ),
+          ),
+          Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+      const first = yield* probeWithKey("go-key-wsl", monthlyResetsAt);
+      const second = yield* probeWithKey("go-key-win", monthlyResetsAt);
+      const distinctAccount = yield* probeWithKey("go-key-other", otherMonthlyResetsAt);
+
+      NodeAssert.equal(first.credentialFingerprint, `go-monthly:${monthlyResetsAt}`);
+      NodeAssert.equal(second.credentialFingerprint, first.credentialFingerprint);
+      NodeAssert.equal(distinctAccount.credentialFingerprint, `go-monthly:${otherMonthlyResetsAt}`);
+      NodeAssert.notEqual(distinctAccount.credentialFingerprint, first.credentialFingerprint);
+    }),
+);

@@ -38,7 +38,7 @@ import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import {
   limitsAutoRefreshSetAtom,
   limitsRefreshFailuresAtom,
-  refreshEnvironmentLimits,
+  refreshSelectedEnvironmentLimits,
 } from "./usageLimitsRefresh";
 import { usageProviderKind, useProviderColors } from "./usageProviders";
 
@@ -358,10 +358,7 @@ export function useRefreshLimits(
     .filter(([environmentId]) => failedIds.has(environmentId))
     .map(([, presentation]) => presentation.entry.target.label);
 
-  const refresh = () =>
-    Promise.all(
-      connectedIds.map((environmentId) => refreshEnvironmentLimits(registry, environmentId)),
-    );
+  const refresh = () => refreshSelectedEnvironmentLimits(registry, selectedEnvironmentIds);
   // Android RefreshControl needs a true-to-false cycle to stop, even with nothing to probe.
   const refreshManually = async () => {
     if (refreshingRef.current) return;

@@ -166,6 +166,24 @@ export const ProviderConsumeResetCreditResult = Schema.Struct({
 });
 export type ProviderConsumeResetCreditResult = typeof ProviderConsumeResetCreditResult.Type;
 
+export const ServerProviderUsageLimitsSyncEntry = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  expectedAccountKey: TrimmedNonEmptyString,
+  usageLimits: ServerProviderUsageLimits,
+});
+export type ServerProviderUsageLimitsSyncEntry = typeof ServerProviderUsageLimitsSyncEntry.Type;
+
+export const ServerSyncProviderUsageLimitsInput = Schema.Struct({
+  updates: Schema.Array(ServerProviderUsageLimitsSyncEntry),
+});
+export type ServerSyncProviderUsageLimitsInput = typeof ServerSyncProviderUsageLimitsInput.Type;
+
+export const ServerSyncProviderUsageLimitsResult = Schema.Struct({
+  appliedInstanceIds: Schema.Array(ProviderInstanceId),
+});
+export type ServerSyncProviderUsageLimitsResult = typeof ServerSyncProviderUsageLimitsResult.Type;
+
 export const UsageLimitsReport = Schema.Struct({
   createdAt: IsoDateTime,
   accounts: Schema.Array(

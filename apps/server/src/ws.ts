@@ -2622,22 +2622,44 @@ export const layerWsRpc = (
               return { providers: [] };
             }
             if (input.limitsOnly === true) {
+              const targetIds =
+                input.instanceIds !== undefined
+                  ? input.instanceIds
+                  : input.instanceId !== undefined
+                    ? [input.instanceId]
+                    : undefined;
+              const refreshSources =
+                input.skipUsageLimitSources === false
+                  ? true
+                  : input.skipUsageLimitSources === true
+                    ? false
+                    : input.instanceId === undefined && input.instanceIds === undefined;
               yield* Effect.all(
                 [
-                  input.instanceId === undefined ? usageLimitSources.refresh : Effect.void,
+                  refreshSources ? usageLimitSources.refresh : Effect.void,
                   providerRegistry
-                    .refreshUsageLimits(input.instanceId)
+                    .refreshUsageLimits(targetIds)
                     .pipe(
                       Effect.andThen(
                         input.refreshManualUsageLimits === true
-                          ? providerRegistry.refreshManualUsageLimits(input.instanceId)
+                          ? providerRegistry.refreshManualUsageLimits(targetIds)
                           : Effect.void,
                       ),
                     ),
                 ],
                 { concurrency: "unbounded", discard: true },
               );
-              return { providers: [] };
+              if (input.instanceIds === undefined) {
+                return { providers: [] };
+              }
+              const targetSet = new Set(input.instanceIds);
+              const refreshedUsageLimits = (yield* providerRegistry.getProviders).flatMap(
+                (provider) =>
+                  targetSet.has(provider.instanceId) && provider.usageLimits !== undefined
+                    ? [{ instanceId: provider.instanceId, usageLimits: provider.usageLimits }]
+                    : [],
+              );
+              return { providers: [], refreshedUsageLimits };
             }
             if (input.refreshModels) {
               yield* providerRegistry.invalidateModelCaches({
@@ -2794,6 +2816,13 @@ export const layerWsRpc = (
                 ),
               ),
           ),
+        [WS_METHODS.serverSyncProviderUsageLimits]:
+          /* Request instrumentation already owns the span; keep this helper in that context. */
+          Effect.fnUntraced(function* (input) {
+            return {
+              appliedInstanceIds: yield* providerRegistry.syncUsageLimits(input.updates),
+            };
+          }),
         [WS_METHODS.serverUpdateProvider]: (input) =>
           providerMaintenanceRunner.updateProvider(input),
         [WS_METHODS.providerConsumeResetCredit]:

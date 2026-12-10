@@ -8,6 +8,7 @@ import {
   type SecretReference,
   type ServerProvider,
   type ServerProviderUpdateState,
+  type ServerProviderUsageLimitsSyncEntry,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -30,6 +31,7 @@ import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { providerSyncAccountKey } from "@t3tools/shared/usageLimits";
 
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -74,7 +76,7 @@ export class ProviderRegistry extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     readonly refreshManualUsageLimits: (
-      instanceId?: ProviderInstanceId,
+      instanceIds?: ProviderInstanceId | ReadonlyArray<ProviderInstanceId>,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /** Re-reads secret-backed environments first, so a fixed secret applies without a restart. */
@@ -135,7 +137,14 @@ export class ProviderRegistry extends Context.Service<
     readonly refreshModelCatalog: Effect.Effect<void>;
 
     /** Refresh usage limits without login-shell PATH, maintenance, or full health probes. */
-    readonly refreshUsageLimits: (instanceId?: ProviderInstanceId) => Effect.Effect<void>;
+    readonly refreshUsageLimits: (
+      instanceIds?: ProviderInstanceId | ReadonlyArray<ProviderInstanceId>,
+    ) => Effect.Effect<void>;
+
+    /** Apply fresher verified usage limits fetched for the same account on a peer environment. */
+    readonly syncUsageLimits: (
+      updates: ReadonlyArray<ServerProviderUsageLimitsSyncEntry>,
+    ) => Effect.Effect<ReadonlyArray<ProviderInstanceId>>;
 
     readonly getProviderMaintenanceCapabilitiesForInstance: (
       instanceId: ProviderInstanceId,
@@ -359,7 +368,11 @@ const carrySavedAntigravityAccount = (
   }
   const status =
     nextProvider.installed && nextProvider.status === "warning" ? "ready" : nextProvider.status;
-  return { auth: previousProvider.auth, status };
+  const email = nextProvider.auth.email ?? previousProvider.auth.email;
+  return {
+    auth: email ? { ...previousProvider.auth, email } : previousProvider.auth,
+    status,
+  };
 };
 
 /** One failed check after a ready one is often transient, so its retained catalog stays offered. */
@@ -932,8 +945,21 @@ export const layer = Layer.effect(
       return yield* instanceId === undefined ? refresh() : refreshInstance(instanceId);
     });
 
+    const toInstanceIdFilter = (
+      instanceIds?: ProviderInstanceId | ReadonlyArray<ProviderInstanceId>,
+    ): ReadonlySet<ProviderInstanceId> | null =>
+      instanceIds === undefined
+        ? null
+        : typeof instanceIds === "string"
+          ? new Set([instanceIds])
+          : new Set(instanceIds);
+
     const refreshManualUsageLimits = Effect.fn("ProviderRegistry.refreshManualUsageLimits")(
-      function* (instanceId?: ProviderInstanceId) {
+      function* (instanceIds?: ProviderInstanceId | ReadonlyArray<ProviderInstanceId>) {
+        const filter = toInstanceIdFilter(instanceIds);
+        if (filter !== null && filter.size === 0) {
+          return yield* Ref.get(providersRef);
+        }
         yield* syncLiveSourcesAndContinue;
         const instances = yield* Ref.get(liveSubsRef);
         yield* Effect.forEach(
@@ -942,7 +968,7 @@ export const layer = Layer.effect(
             if (
               !instance.enabled ||
               !instance.refreshManualUsageLimits ||
-              (instanceId !== undefined && instance.instanceId !== instanceId)
+              (filter !== null && !filter.has(instance.instanceId))
             )
               return;
             yield* instance.refreshManualUsageLimits;
@@ -1580,16 +1606,59 @@ export const layer = Layer.effect(
     });
 
     const refreshUsageLimits = Effect.fn("ProviderRegistry.refreshUsageLimits")(function* (
-      instanceId?: ProviderInstanceId,
+      instanceIds?: ProviderInstanceId | ReadonlyArray<ProviderInstanceId>,
     ) {
-      if (instanceId === undefined) {
+      const filter = toInstanceIdFilter(instanceIds);
+      if (filter === null) {
         yield* refreshAllUsageLimits();
         return;
       }
+      if (filter.size === 0) {
+        return;
+      }
       yield* syncLiveSourcesAndContinue;
-      const instance = (yield* Ref.get(liveSubsRef)).get(instanceId);
-      if (!instance) return;
-      yield* refreshOneUsage(instance);
+      const instances = yield* Ref.get(liveSubsRef);
+      yield* Effect.forEach(
+        [...instances.values()].filter((instance) => filter.has(instance.instanceId)),
+        (instance) => refreshOneUsage(instance),
+        { concurrency: "unbounded", discard: true },
+      );
+    });
+
+    const syncUsageLimits = Effect.fn("ProviderRegistry.syncUsageLimits")(function* (
+      updates: ReadonlyArray<ServerProviderUsageLimitsSyncEntry>,
+    ) {
+      if (updates.length === 0) return [];
+      yield* syncLiveSourcesAndContinue;
+      const instances = yield* Ref.get(liveSubsRef);
+      const appliedInstanceIds: Array<ProviderInstanceId> = [];
+      for (const entry of updates) {
+        const instance = instances.get(entry.instanceId);
+        if (
+          !instance ||
+          !instance.enabled ||
+          instance.driverKind !== entry.driver ||
+          !instance.snapshot.syncUsageLimits
+        ) {
+          continue;
+        }
+        const source = buildSnapshotSource(instance);
+        const current = yield* source.getSnapshot;
+        if (!current.enabled || !current.installed || current.auth.status === "unauthenticated") {
+          continue;
+        }
+        if (providerSyncAccountKey(current) !== entry.expectedAccountKey) {
+          continue;
+        }
+        const applied = yield* instance.snapshot.syncUsageLimits(entry.usageLimits);
+        if (!applied) continue;
+        const snapshot = yield* source.getSnapshot;
+        if (yield* isCurrentInstance(instance)) {
+          yield* correlateSnapshotWithSource(source, snapshot).pipe(Effect.flatMap(syncProvider));
+        }
+        appliedInstanceIds.push(entry.instanceId);
+      }
+      return appliedInstanceIds;
     });
 
     return {
@@ -1598,8 +1667,8 @@ export const layer = Layer.effect(
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
         refreshInstance(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
-      refreshManualUsageLimits: (instanceId) =>
-        refreshManualUsageLimits(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
+      refreshManualUsageLimits: (instanceIds) =>
+        refreshManualUsageLimits(instanceIds).pipe(Effect.catchCause(recoverRefreshFailure)),
       reloadSecretsAndRefresh: (instanceId?: ProviderInstanceId) =>
         reloadSecretsAndRefresh(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
       rebuildMissingAndRefresh: rebuildMissingAndRefresh().pipe(
@@ -1616,10 +1685,20 @@ export const layer = Layer.effect(
         Effect.catchCause(recoverRefreshFailure),
         Effect.asVoid,
       ),
-      refreshUsageLimits: (instanceId?: ProviderInstanceId) =>
-        refreshUsageLimits(instanceId).pipe(
+      refreshUsageLimits: (instanceIds) =>
+        refreshUsageLimits(instanceIds).pipe(
           Effect.catchCause(recoverRefreshFailure),
           Effect.asVoid,
+        ),
+      syncUsageLimits: (updates) =>
+        syncUsageLimits(updates).pipe(
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterruptsOnly(cause),
+            (cause) =>
+              Effect.logWarning("provider usage limits sync failed", cause).pipe(
+                Effect.as([] as ReadonlyArray<ProviderInstanceId>),
+              ),
+          ),
         ),
       getProviderMaintenanceCapabilitiesForInstance,
       setProviderMaintenanceActionState,

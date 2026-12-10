@@ -13,10 +13,10 @@ import {
 import { CircleAlertIcon, ChevronDownIcon, InfoIcon, SlidersHorizontalIcon } from "lucide-react";
 import { T, useGT, useLocale, useMessages, Var, plural, part } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
-import * as Cause from "effect/Cause";
-import { environmentIdsKey, refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
+import {
+  environmentIdsKey,
+  refreshDeduplicatedUsageLimits,
+} from "@t3tools/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
   usageEnvironmentProgress,
@@ -231,6 +231,9 @@ export function UsagePage() {
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
+  const syncProviderUsageLimits = useAtomCommand(serverEnvironment.syncProviderUsageLimits, {
+    reportFailure: false,
+  });
 
   const accessPrompts: UsageAccessPrompt[] = selectedEnvironments.flatMap((environment) =>
     environment.accessRequests.map((request) => ({
@@ -263,30 +266,15 @@ export function UsagePage() {
     updatePreferences({ metric: nextMetric });
   };
   const refreshLimits = (automatic = false) =>
-    // Settled so the timestamp still advances when a refresh throws.
-    settlePromise(() =>
-      Promise.all(
-        Array.from(presentations, ([environmentId, presentation]) => {
-          if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) return;
-          if (presentation.connection.phase === "connected" && presentation.serverConfig !== null) {
-            return refreshUsageLimits(
-              environmentId,
-              () =>
-                refreshProviders({
-                  environmentId,
-                  input: {
-                    limitsOnly: true,
-                    ...(automatic ? {} : { refreshManualUsageLimits: true }),
-                  },
-                }),
-              automatic,
-            );
-          }
-        }),
-      ),
-    ).then((result) => {
+    refreshDeduplicatedUsageLimits({
+      getPresentations: () =>
+        appAtomRegistry.get(environmentPresentations.presentationsWithProvidersAtom),
+      selectedEnvironmentIds,
+      automatic,
+      refreshProviders: (environmentId, input) => refreshProviders({ environmentId, input }),
+      syncUsageLimits: (environmentId, input) => syncProviderUsageLimits({ environmentId, input }),
+    }).finally(() => {
       setLimitsNow(Date.now());
-      if (!AsyncResult.isSuccess(result)) throw Cause.squash(result.cause);
     });
   const onUsageKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (

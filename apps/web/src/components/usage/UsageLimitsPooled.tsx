@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_URL,
   collectHttpQuotaSources,
@@ -683,19 +684,30 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
 
 export function UsageLimitsPooled({
   presentations,
+  selectedEnvironmentIds = null,
   now,
 }: {
   readonly presentations: Parameters<typeof collectLimitAccounts>[0];
+  readonly selectedEnvironmentIds?: ReadonlySet<EnvironmentId> | null;
   readonly now: number;
 }) {
   const gt = useGT();
   const m = useMessages();
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
-  const pools = collectLimitPools(collectLimitAccounts(presentations), now);
-  const quotaSources = collectHttpQuotaSources(presentations);
-  const notices = collectLimitNotices(presentations, m);
-  const externalLinks = collectExternalUsageLinks(presentations, m);
+  const scopedPresentations =
+    selectedEnvironmentIds === null
+      ? presentations
+      : new Map([...presentations].filter(([id]) => selectedEnvironmentIds.has(id)));
+  const pools = collectLimitPools(
+    collectLimitAccounts(presentations, { includeEnvironmentIds: selectedEnvironmentIds }),
+    now,
+  );
+  const quotaSources = collectHttpQuotaSources(scopedPresentations);
+  const notices = collectLimitNotices(presentations, m, {
+    includeEnvironmentIds: selectedEnvironmentIds,
+  });
+  const externalLinks = collectExternalUsageLinks(scopedPresentations, m);
   return (
     <div className="flex flex-col gap-8">
       {pools.length === 0 &&

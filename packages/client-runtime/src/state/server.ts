@@ -1930,13 +1930,20 @@ export function createServerEnvironmentAtoms<R, E>(
           JSON.stringify([
             environmentId,
             input.instanceId ?? null,
+            input.instanceIds ?? null,
             input.cwd ?? null,
             input.fresh ?? false,
             input.refreshModels ?? false,
             input.modelCatalogOnly ?? false,
             input.limitsOnly ?? false,
+            input.skipUsageLimitSources ?? null,
+            input.refreshManualUsageLimits ?? false,
           ]),
       },
+    }),
+    syncProviderUsageLimits: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:sync-provider-usage-limits",
+      tag: WS_METHODS.serverSyncProviderUsageLimits,
     }),
     updateProvider: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:update-provider",

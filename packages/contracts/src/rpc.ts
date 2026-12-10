@@ -442,6 +442,8 @@ import {
   UsageLimitSourceError,
   ProviderConsumeResetCreditInput,
   ProviderConsumeResetCreditResult,
+  ServerSyncProviderUsageLimitsInput,
+  ServerSyncProviderUsageLimitsResult,
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
 import {
@@ -624,6 +626,7 @@ export const WS_METHODS = {
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
+  serverSyncProviderUsageLimits: "server.syncProviderUsageLimits",
   toolsList: "tools.list",
   serverGetProviderRuntimeModeLimits: "server.getProviderRuntimeModeLimits",
   serverUpdateProvider: "server.updateProvider",
@@ -850,6 +853,10 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
     reloadSecrets: Schema.optional(Schema.Boolean),
     /** Also read usage limits that are fetched only when the user refreshes the Limits page. */
     refreshManualUsageLimits: Schema.optional(Schema.Boolean),
+    /** Limit `limitsOnly` refresh to these provider instances on this environment. */
+    instanceIds: Schema.optional(Schema.Array(ProviderInstanceId)),
+    /** Skip refreshing usageLimitSources on this host when another environment already covers them. */
+    skipUsageLimitSources: Schema.optional(Schema.Boolean),
     /**
      * Reply without snapshots, or with only the requested instance's cwd snapshot. Snapshots then
      * reach the client only through these replies, so another client's scan shows on its next
@@ -874,6 +881,15 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
   success: ServerProviderUpdatedPayload,
   error: Schema.Union([EnvironmentAuthorizationError, ProviderSetupError]),
 });
+
+export const WsServerSyncProviderUsageLimitsRpc = Rpc.make(
+  WS_METHODS.serverSyncProviderUsageLimits,
+  {
+    payload: ServerSyncProviderUsageLimitsInput,
+    success: ServerSyncProviderUsageLimitsResult,
+    error: EnvironmentAuthorizationError,
+  },
+);
 
 const WsServerGetProviderRuntimeModeLimitsRpc = Rpc.make(
   WS_METHODS.serverGetProviderRuntimeModeLimits,
@@ -2744,6 +2760,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
+  WsServerSyncProviderUsageLimitsRpc,
   WsToolsListRpc,
   WsHarnessConfigGetSnapshotRpc,
   WsHarnessConfigReadSkillRpc,
