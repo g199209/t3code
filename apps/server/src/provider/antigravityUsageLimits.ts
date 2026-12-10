@@ -27,8 +27,8 @@ import type {
   AntigravityInstallationError,
 } from "./AntigravityInstallation.ts";
 
-// The native file-storage override in 1.5.16 keeps usage tied to this instance's account.
-const MIN_USAGE_CLI_VERSION = "1.5.16";
+// `agy usage --json` (1.5.22+) reads quota without print-mode prompts and honors file-token isolation.
+const MIN_USAGE_CLI_VERSION = "1.5.22";
 const OAUTH_TOKEN_FILENAME = "antigravity-oauth-token";
 const VERSION_TIMEOUT = "5 seconds";
 const USAGE_PROBE_TIMEOUT = "30 seconds";
@@ -105,11 +105,6 @@ const CliUsageEnvelope = Schema.Struct({
   }),
 });
 
-const CliModelTurnEnvelope = Schema.Struct({
-  num_turns: Schema.optional(Schema.Number),
-  conversation_id: Schema.optional(Schema.String),
-});
-
 const StructuredAgyError = Schema.Struct({
   status: Schema.optional(Schema.String),
   error_code: Schema.optional(Schema.Number),
@@ -119,7 +114,6 @@ const decodeJsonObject = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
 const decodeCliUsageEnvelope = Schema.decodeUnknownOption(CliUsageEnvelope);
-const decodeCliModelTurnEnvelope = Schema.decodeUnknownOption(CliModelTurnEnvelope);
 const decodeStructuredAgyError = Schema.decodeUnknownOption(
   Schema.fromJsonString(StructuredAgyError),
 );
@@ -176,7 +170,7 @@ function quotaWindow(
 }
 
 /**
- * Parses `agy -p /usage --output-format json` stdout into Antigravity usage windows.
+ * Parses `agy usage --json` stdout into Antigravity usage windows.
  * Returns `undefined` when stdout does not contain a valid `usage` SUCCESS envelope.
  */
 export function antigravityCliUsageWindows(
@@ -219,21 +213,6 @@ export function antigravityCliUsageWindows(
     return [...windows.values()];
   }
   return undefined;
-}
-
-/**
- * Unknown slash commands in print mode can fall back to billed model turns.
- * Any non-zero turn count or conversation ID must latch polling off for that binary.
- */
-export function antigravityOutputShowsModelTurn(stdout: string): boolean {
-  for (const candidate of parsedJsonLines(stdout)) {
-    const decoded = decodeCliModelTurnEnvelope(candidate);
-    if (Option.isNone(decoded)) continue;
-    const { num_turns, conversation_id } = decoded.value;
-    if (typeof num_turns === "number" && num_turns > 0) return true;
-    if (typeof conversation_id === "string" && conversation_id.trim().length > 0) return true;
-  }
-  return false;
 }
 
 function extractSemver(raw: string): string | undefined {
@@ -309,8 +288,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const platform = yield* HostProcess.Platform;
 
-  const disabledExecutables = new Set<string>();
-
   const checkVersion = Effect.fn("antigravityUsageLimits.checkVersion")(function* (
     executable: AntigravityExecutable,
     env: Record<string, string>,
@@ -368,14 +345,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
     const executable = executableOption.value;
 
-    if (disabledExecutables.has(executable.executablePath)) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: "Antigravity CLI did not handle /usage as a quota command.",
-      });
-    }
-
     const acpDirectory = path.join(input.profileDirectory, "antigravity-acp");
     const tokenPath = path.join(acpDirectory, OAUTH_TOKEN_FILENAME);
     if (!(yield* fileSystem.exists(tokenPath))) {
@@ -415,29 +384,18 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
 
     const nullDevice = platform === "win32" ? "NUL" : "/dev/null";
+    // `--log-file` is a root flag on `agy` and must precede the `usage` subcommand.
+    const args = ["--log-file", nullDevice, "usage", "--json"];
     const outcome = yield* Effect.scoped(
       Effect.gen(function* () {
         const child = yield* spawner.spawn(
-          ChildProcess.make(
-            executable.executablePath,
-            [
-              "-p",
-              "/usage",
-              "--output-format",
-              "json",
-              "--print-timeout",
-              "20s",
-              "--log-file",
-              nullDevice,
-            ],
-            {
-              cwd: homeDirectory,
-              env,
-              extendEnv: false,
-              shell: false,
-              stdin: "ignore",
-            },
-          ),
+          ChildProcess.make(executable.executablePath, args, {
+            cwd: homeDirectory,
+            env,
+            extendEnv: false,
+            shell: false,
+            stdin: "ignore",
+          }),
         );
         let interactiveSignIn = false;
         let stderrBytes = 0;
@@ -480,15 +438,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         };
       }),
     );
-
-    if (antigravityOutputShowsModelTurn(outcome.stdout)) {
-      disabledExecutables.add(executable.executablePath);
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: "Antigravity CLI did not handle /usage as a quota command.",
-      });
-    }
 
     if (
       outcome.interactiveSignIn ||
