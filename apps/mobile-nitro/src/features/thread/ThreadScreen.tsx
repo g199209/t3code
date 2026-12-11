@@ -37,6 +37,7 @@ import {
   buildThreadFeed,
   createThreadFeedCache,
   createWorkRowCopyCoordinator,
+  deriveFeedRetainedAssistantMessageIds,
   deriveThreadFeedPresentation,
   failedFeedRunIds,
   isContextCompactionActivityGroup,
@@ -234,6 +235,7 @@ const sameEntryRow = (
 ) =>
   left.data.entry === right.data.entry &&
   left.data.showAssistantMeta === right.data.showAssistantMeta &&
+  left.data.isMidRunAssistantReply === right.data.isMidRunAssistantReply &&
   left.data.compactionActive === right.data.compactionActive &&
   left.data.foldLoadFailed === right.data.foldLoadFailed &&
   left.data.worktreeSetupFold?.snapshot === right.data.worktreeSetupFold?.snapshot &&
@@ -1182,6 +1184,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         lastAnswerByRun.set(entry.message.runId, entry.message.id);
     }
     const terminalAnswers = new Set(lastAnswerByRun.values());
+    const retainedAnswers = deriveFeedRetainedAssistantMessageIds(feed);
     const showSetupFoldChip =
       worktreeSetupProps !== null &&
       worktreeSetupHandedOff(worktreeSetupProps) &&
@@ -1198,13 +1201,20 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
 
     const toRow = (entry: ThreadFeedEntry): ListItem<Rows> => {
       const message = entry.type === "message" ? entry.message : null;
-      const showAssistantMeta =
+      const isTerminalAnswer =
+        message !== null && message.role === "assistant" && terminalAnswers.has(message.id);
+      const isMidRunAssistantReply =
         message !== null &&
         message.role === "assistant" &&
-        terminalAnswers.has(message.id) &&
+        !isTerminalAnswer &&
         !message.streaming &&
-        !(unsettledRunId !== null && message.runId === unsettledRunId) &&
-        !(message.runId !== null && failedRunIds.has(message.runId));
+        retainedAnswers.has(message.id);
+      const showAssistantMeta =
+        (isTerminalAnswer &&
+          !message.streaming &&
+          !(unsettledRunId !== null && message.runId === unsettledRunId) &&
+          !(message.runId !== null && failedRunIds.has(message.runId))) ||
+        isMidRunAssistantReply;
       const compactionActive =
         entry.type === "activity-group" &&
         isContextCompactionActivityGroup(entry) &&
@@ -1218,6 +1228,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           entry,
           expandedRowIds: expandedIdsForEntry(entry, expandedRows),
           showAssistantMeta,
+          ...(isMidRunAssistantReply ? { isMidRunAssistantReply: true } : {}),
           compactionActive,
           foldLoadFailed: isRunFoldLoadFailed(entry, failedAnchorsByRun),
           dimmed: syncingMessages,

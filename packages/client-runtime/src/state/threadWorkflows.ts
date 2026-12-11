@@ -3,6 +3,7 @@ import {
   isCompactionCommandMessage,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ProviderCapabilities,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import { copySorted } from "@t3tools/shared/Array";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
@@ -243,12 +244,24 @@ export function deriveThreadQueueWorkflowState(
   };
 }
 
+const FORKABLE_ASSISTANT_ITEM_STATUSES = new Set<OrchestrationV2TurnItem["status"]>([
+  "completed",
+  "failed",
+  "interrupted",
+  "cancelled",
+]);
+
 export function canForkProjectedAssistantItem(input: {
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly capabilities?: OrchestrationV2ProviderCapabilities | undefined;
+  readonly requiresPortableFork?: boolean;
 }): boolean {
   const item = input.projectedItem.item;
-  if (item.type !== "assistant_message" || item.runId === null || item.status !== "completed") {
+  if (
+    item.type !== "assistant_message" ||
+    item.runId === null ||
+    !FORKABLE_ASSISTANT_ITEM_STATUSES.has(item.status)
+  ) {
     return false;
   }
   if (input.capabilities === undefined) {
@@ -258,6 +271,9 @@ export function canForkProjectedAssistantItem(input: {
     return true;
   }
   const capabilities = input.capabilities;
+  if (input.requiresPortableFork === true || item.status !== "completed") {
+    return capabilities.context.supportsFullThreadHandoff;
+  }
   const canForkNatively =
     capabilities.threads.canForkThread &&
     capabilities.threads.canForkFromTurn &&

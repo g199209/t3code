@@ -13,6 +13,7 @@ import {
   type ScopedThreadRef,
   type ThreadId,
   type RunId,
+  type TurnItemId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -187,6 +188,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   const onForkFromRun = async (input: {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
+    readonly turnItemId?: TurnItemId;
   }) => {
     if (!activeThread || activeEnvironmentUnavailable) return;
     const sourcePathname = (router.state.resolvedLocation ?? router.state.location).pathname;
@@ -198,6 +200,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
         sourceThreadId: input.sourceThreadId,
         targetThreadId,
         runId: input.runId,
+        ...(input.turnItemId === undefined ? {} : { turnItemId: input.turnItemId }),
         title: m(msg`${{ title: activeThread.title }} fork`),
       },
     });

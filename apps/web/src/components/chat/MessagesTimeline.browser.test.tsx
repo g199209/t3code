@@ -16,6 +16,7 @@ import {
   TurnItemId,
   ScheduledTaskId,
   ThreadId,
+  type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts";
 import { type LegendListRef } from "@legendapp/list/react";
@@ -2365,5 +2366,138 @@ it("renders lone in-progress tools on settled failed turns in WorkGroupSection",
     const row = screen.container.querySelector('[data-work-entry-id="cmd-trailing-running"]');
     expect(row).not.toBeNull();
     expect(row?.textContent).toContain("git status");
+  });
+});
+
+it("allows forking cancelled responses and mid-run pre-steer responses with turnItemId", async () => {
+  const threadId = ThreadId.make("thread-fork-actions");
+  const runId = RunId.make("run-fork-actions");
+  const at = (seconds: number) => DateTime.makeUnsafe(1_700_000_000_000 + seconds * 1_000);
+  const preSteerText =
+    "You can run Electron and browser apps on the integrated GPU by assigning the Power saving GPU preference in Windows Graphics settings for each executable.";
+  const makeItem = (
+    id: string,
+    ordinal: number,
+    fields:
+      | {
+          type: "user_message";
+          messageId: MessageId;
+          createdBy: "user";
+          creationSource: "web";
+          inputIntent: "turn_start" | "steer";
+          text: string;
+          attachments: [];
+        }
+      | {
+          type: "assistant_message";
+          messageId: MessageId;
+          text: string;
+          streaming: false;
+          status: "completed" | "cancelled";
+        },
+  ): OrchestrationV2ProjectedTurnItem => {
+    const { status = "completed", ...rest } =
+      "status" in fields ? fields : { ...fields, status: "completed" as const };
+    const timestamp = at(ordinal);
+    return {
+      position: ordinal,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: TurnItemId.make(id),
+      item: {
+        id: TurnItemId.make(id),
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status,
+        title: null,
+        startedAt: timestamp,
+        completedAt: timestamp,
+        updatedAt: timestamp,
+        ...rest,
+      },
+    };
+  };
+
+  const forkCalls: Array<{ sourceThreadId: ThreadId; runId: RunId; turnItemId?: TurnItemId }> = [];
+  const entries = deriveTimelineEntriesFromVisibleTurnItems({
+    visibleTurnItems: [
+      makeItem("u1", 0, {
+        type: "user_message",
+        messageId: MessageId.make("u1"),
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "turn_start",
+        text: "Can Electron run on iGPU?",
+        attachments: [],
+      }),
+      makeItem("a1", 1, {
+        type: "assistant_message",
+        messageId: MessageId.make("a1"),
+        text: preSteerText,
+        streaming: false,
+        status: "completed",
+      }),
+      makeItem("u2", 2, {
+        type: "user_message",
+        messageId: MessageId.make("u2"),
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "steer",
+        text: "Go ahead and apply it",
+        attachments: [],
+      }),
+      makeItem("a2", 3, {
+        type: "assistant_message",
+        messageId: MessageId.make("a2"),
+        text: "Cancelled after restart.",
+        streaming: false,
+        status: "cancelled",
+      }),
+    ],
+    optimisticMessages: [],
+  });
+
+  await using screen = await render(
+    <MessagesTimeline
+      {...baseProps()}
+      timelineEntries={entries}
+      latestRun={{
+        runId,
+        status: "cancelled",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: DateTime.formatIso(at(3)),
+      }}
+      onForkFromRun={async (input) => {
+        forkCalls.push(input);
+      }}
+    />,
+  );
+
+  await vi.waitFor(() => {
+    const buttons = screen.container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Fork from this response"]',
+    );
+    expect(buttons).toHaveLength(2);
+  });
+
+  const buttons = [
+    ...screen.container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Fork from this response"]',
+    ),
+  ];
+  buttons[0]!.click();
+  buttons[1]!.click();
+
+  await vi.waitFor(() => {
+    expect(forkCalls).toEqual([
+      { sourceThreadId: threadId, runId, turnItemId: TurnItemId.make("a1") },
+      { sourceThreadId: threadId, runId },
+    ]);
   });
 });

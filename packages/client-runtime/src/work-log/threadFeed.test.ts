@@ -28,6 +28,7 @@ import {
   workEntryRowLabel,
   threadFeedCompactionLabels,
   createThreadFeedCache,
+  deriveFeedRetainedAssistantMessageIds,
   deriveThreadFeedPresentation,
   messageFoldRunId,
   threadFeedEntryMatchesSource,
@@ -3498,3 +3499,125 @@ it.each(["hideAll", "hideSuccessful"] as const)(
     expect(legacyCollapsed.some((row) => row.type === "run-fold")).toBe(false);
   },
 );
+
+it("retains pre-steer mid-run assistant replies for action metadata even while the run streams", () => {
+  const runId = RunId.make("run:steered-meta");
+  const threadId = ThreadId.make("thread:steered-meta");
+  const createdAt = DateTime.makeUnsafe("2026-04-01T00:00:00.000Z");
+  const preSteerText =
+    "You can run Electron and browser apps on the integrated GPU by assigning the Power saving GPU preference in Windows Graphics settings for each executable.";
+  const projected = (
+    item: OrchestrationV2TurnItem,
+    position: number,
+  ): OrchestrationV2ProjectedTurnItem => ({
+    position,
+    visibility: "local",
+    sourceThreadId: threadId,
+    sourceItemId: item.id,
+    item,
+  });
+  const feed = buildThreadFeed([
+    projected(
+      {
+        id: TurnItemId.make("u1"),
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed",
+        title: null,
+        startedAt: createdAt,
+        completedAt: createdAt,
+        updatedAt: createdAt,
+        type: "user_message",
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "turn_start",
+        messageId: MessageId.make("u1"),
+        text: "Can Electron run on iGPU?",
+        attachments: [],
+      },
+      0,
+    ),
+    projected(
+      {
+        id: TurnItemId.make("a1"),
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed",
+        title: null,
+        startedAt: createdAt,
+        completedAt: createdAt,
+        updatedAt: createdAt,
+        type: "assistant_message",
+        messageId: MessageId.make("a1"),
+        text: preSteerText,
+        streaming: false,
+      },
+      1,
+    ),
+    projected(
+      {
+        id: TurnItemId.make("u2"),
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 3,
+        status: "completed",
+        title: null,
+        startedAt: createdAt,
+        completedAt: createdAt,
+        updatedAt: createdAt,
+        type: "user_message",
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "steer",
+        messageId: MessageId.make("u2"),
+        text: "Go ahead and apply it",
+        attachments: [],
+      },
+      2,
+    ),
+    projected(
+      {
+        id: TurnItemId.make("a2"),
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 4,
+        status: "running",
+        title: null,
+        startedAt: createdAt,
+        completedAt: null,
+        updatedAt: createdAt,
+        type: "assistant_message",
+        messageId: MessageId.make("a2"),
+        text: "Applying now...",
+        streaming: true,
+      },
+      3,
+    ),
+  ]);
+
+  const retained = deriveFeedRetainedAssistantMessageIds(feed);
+  expect(retained.has("a1")).toBe(true);
+  expect(retained.has("a2")).toBe(false);
+});

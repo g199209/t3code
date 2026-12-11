@@ -269,6 +269,7 @@ import {
   createWorkRowCopyCoordinator,
   feedEntryHistoryEndOrdinal,
   threadFeedCompactionLabels,
+  deriveFeedRetainedAssistantMessageIds,
   failedFeedRunIds,
   deriveThreadFeedPresentation,
   threadFeedRunIsUnsettled,
@@ -548,6 +549,7 @@ function AssistantForkButton(props: {
   readonly iconSize: number;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly sourceTitle: string;
+  readonly isMidRunReply?: boolean;
 }) {
   const support = useV2ItemSupport({
     environmentId: props.environmentId,
@@ -561,6 +563,7 @@ function AssistantForkButton(props: {
   const canFork = canForkProjectedAssistantItem({
     projectedItem: props.projectedItem,
     capabilities: support.providerSession?.capabilities,
+    requiresPortableFork: props.isMidRunReply === true,
   });
   const runId = props.projectedItem.item.runId;
 
@@ -582,6 +585,9 @@ function AssistantForkButton(props: {
             sourceThreadId: props.projectedItem.sourceThreadId,
             targetThreadId,
             runId,
+            ...(props.isMidRunReply === true
+              ? { turnItemId: props.projectedItem.sourceItemId }
+              : {}),
             title: gt`${{ title: props.sourceTitle }} fork`,
             creationSource: "mobile",
           },
@@ -2121,6 +2127,7 @@ function renderFeedEntry(
     readonly workRowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
     readonly workGroupScrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
     readonly terminalAssistantMessageIds: ReadonlySet<string>;
+    readonly retainedAssistantMessageIds: ReadonlySet<string>;
     readonly unsettledTurnId: RunId | null;
     readonly compactionLabelsByEntryId: ReadonlyMap<string, { title: string; compacting: string }>;
     readonly failedRunIds: ReadonlySet<RunId>;
@@ -2427,11 +2434,16 @@ function renderFeedEntry(
       message.role === "assistant" &&
       props.unsettledTurnId !== null &&
       message.runId === props.unsettledTurnId;
-    const showAssistantMeta =
+    const isTerminalAssistantMessage =
+      message.role === "assistant" && props.terminalAssistantMessageIds.has(message.id);
+    const isMidRunAssistantReply =
       message.role === "assistant" &&
-      props.terminalAssistantMessageIds.has(message.id) &&
-      !assistantTurnStillInProgress &&
-      !message.streaming;
+      !isTerminalAssistantMessage &&
+      !message.streaming &&
+      props.retainedAssistantMessageIds.has(message.id);
+    const showAssistantMeta =
+      (isTerminalAssistantMessage && !assistantTurnStillInProgress && !message.streaming) ||
+      isMidRunAssistantReply;
 
     if (isUser && props.workflowOpening?.messageId === message.id) {
       return (
@@ -2887,6 +2899,7 @@ function renderFeedEntry(
                 iconSize={props.replyActionSize.icon}
                 projectedItem={message.projectedItem}
                 sourceTitle={props.threadTitle}
+                isMidRunReply={isMidRunAssistantReply}
               />
             ) : null}
             <ReadAloudButton
@@ -4466,6 +4479,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
     return new Set(terminalIdsByTurn.values());
   })();
+  const retainedAssistantMessageIds = deriveFeedRetainedAssistantMessageIds(props.feed);
   // An interrupted run unfolds; a run that is no longer latest folds back.
   const [previousLatestRun, setPreviousLatestRun] = useState(props.latestRun);
   if (previousLatestRun !== props.latestRun) {
@@ -4896,6 +4910,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             workRowSizing,
             workGroupScrollPositions,
             terminalAssistantMessageIds,
+            retainedAssistantMessageIds,
             unsettledTurnId,
             compactionLabelsByEntryId,
             failedRunIds,
@@ -5003,7 +5018,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               if (isCompactionCommandFeedEntry(entry)) return "message:compaction";
               if (
                 entry.message.role === "assistant" &&
-                !terminalAssistantMessageIds.has(entry.message.id)
+                !terminalAssistantMessageIds.has(entry.message.id) &&
+                !retainedAssistantMessageIds.has(entry.message.id)
               ) {
                 return "message:assistant-progress";
               }

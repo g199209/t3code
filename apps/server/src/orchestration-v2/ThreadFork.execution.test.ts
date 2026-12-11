@@ -1690,3 +1690,368 @@ it.effect("the first fork of an ungrouped thread puts both in a new group", () =
     ),
   ),
 );
+
+it.effect("forks from a mid-run turnItemId with bounded timeline and portable handoff", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const { driver, instanceId, modelSelection } = forkCases[0]!;
+    const sourceThreadId = ThreadId.make("fork-item-source");
+    const targetThreadId = ThreadId.make("fork-item-target");
+    const runningTargetThreadId = ThreadId.make("fork-item-running-target");
+    const providerThreadId = ProviderThreadId.make("fork-item-native-thread");
+    const runId = RunId.make("fork-item-run");
+    const attemptId = RunAttemptId.make("fork-item-attempt");
+    const providerTurnId = ProviderTurnId.make("fork-item-turn");
+    const rootNodeId = NodeId.make("fork-item-root");
+    const preSteerItemId = TurnItemId.make("fork-item-a1");
+    const inProgressItemId = TurnItemId.make("fork-item-a2");
+
+    yield* createParent(sourceThreadId);
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("fork-item-pt"),
+          type: "provider-thread.updated",
+          threadId: sourceThreadId,
+          occurredAt: now,
+          payload: {
+            id: providerThreadId,
+            driver,
+            providerInstanceId: instanceId,
+            providerSessionId: ProviderSessionId.make("fork-item-session"),
+            appThreadId: sourceThreadId,
+            ownerNodeId: null,
+            nativeThreadRef: { driver, nativeId: "native-item-thread", strength: "strong" },
+            nativeConversationHeadRef: null,
+            status: "idle",
+            firstRunOrdinal: 1,
+            lastRunOrdinal: 1,
+            handoffIds: [],
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+        {
+          id: EventId.make("fork-item-run"),
+          type: "run.created",
+          threadId: sourceThreadId,
+          runId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId: sourceThreadId,
+            ordinal: 1,
+            providerInstanceId: instanceId,
+            modelSelection,
+            providerThreadId,
+            userMessageId: MessageId.make("fork-item-u1"),
+            rootNodeId,
+            activeAttemptId: attemptId,
+            status: "running",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        },
+        {
+          id: EventId.make("fork-item-attempt"),
+          type: "run-attempt.created",
+          threadId: sourceThreadId,
+          runId,
+          occurredAt: now,
+          payload: {
+            id: attemptId,
+            runId,
+            attemptOrdinal: 1,
+            rootNodeId,
+            providerInstanceId: instanceId,
+            providerThreadId,
+            providerTurnId,
+            reason: "initial",
+            status: "running",
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make("fork-item-turn"),
+          type: "provider-turn.updated",
+          threadId: sourceThreadId,
+          occurredAt: now,
+          payload: {
+            id: providerTurnId,
+            providerThreadId,
+            nodeId: rootNodeId,
+            runAttemptId: attemptId,
+            nativeTurnRef: { driver, nativeId: "native-item-turn", strength: "strong" },
+            ordinal: 1,
+            status: "running",
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make("fork-item-u1"),
+          type: "turn-item.updated",
+          threadId: sourceThreadId,
+          runId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("fork-item-u1"),
+            threadId: sourceThreadId,
+            runId,
+            nodeId: rootNodeId,
+            providerThreadId,
+            providerTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "user_message",
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "turn_start",
+            messageId: MessageId.make("fork-item-u1"),
+            text: "PRE_STEER_USER_MARKER",
+            attachments: [],
+          },
+        },
+        {
+          id: EventId.make("fork-item-a1"),
+          type: "turn-item.updated",
+          threadId: sourceThreadId,
+          runId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: preSteerItemId,
+            threadId: sourceThreadId,
+            runId,
+            nodeId: rootNodeId,
+            providerThreadId,
+            providerTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "assistant_message",
+            messageId: MessageId.make("fork-item-a1"),
+            text: "PRE_STEER_ASSISTANT_MARKER",
+            streaming: false,
+          },
+        },
+        {
+          id: EventId.make("fork-item-u2"),
+          type: "turn-item.updated",
+          threadId: sourceThreadId,
+          runId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("fork-item-u2"),
+            threadId: sourceThreadId,
+            runId,
+            nodeId: rootNodeId,
+            providerThreadId,
+            providerTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 3,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "user_message",
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "steer",
+            messageId: MessageId.make("fork-item-u2"),
+            text: "POST_STEER_USER_MARKER",
+            attachments: [],
+          },
+        },
+        {
+          id: EventId.make("fork-item-a2"),
+          type: "turn-item.updated",
+          threadId: sourceThreadId,
+          runId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: inProgressItemId,
+            threadId: sourceThreadId,
+            runId,
+            nodeId: rootNodeId,
+            providerThreadId,
+            providerTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 4,
+            status: "running",
+            title: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            type: "assistant_message",
+            messageId: MessageId.make("fork-item-a2"),
+            text: "POST_STEER_ASSISTANT_MARKER",
+            streaming: true,
+          },
+        },
+      ],
+    });
+
+    // Rejects an in-progress turnItemId even on an active run.
+    const rejected = yield* orchestrator
+      .dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("fork-item-reject-running"),
+        sourceThreadId,
+        targetThreadId: ThreadId.make("fork-item-rejected"),
+        sourcePoint: { type: "run", runId, turnItemId: inProgressItemId },
+        createdBy: "user",
+        creationSource: "web",
+      })
+      .pipe(Effect.flip);
+    assert.equal(rejected._tag, "OrchestratorDispatchError");
+
+    // Allows forking from a completed pre-steer reply while the source run is still running.
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("fork-item-while-running"),
+      sourceThreadId,
+      targetThreadId: runningTargetThreadId,
+      sourcePoint: { type: "run", runId, turnItemId: preSteerItemId },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const runningForkFull = yield* orchestrator.getThreadProjection(runningTargetThreadId);
+    assert.deepEqual(runningForkFull.thread.forkedFrom, {
+      type: "run",
+      threadId: sourceThreadId,
+      runId,
+      turnItemId: preSteerItemId,
+    });
+    const runningForkIds = runningForkFull.visibleTurnItems.map((row) => row.sourceItemId);
+    assert.include(runningForkIds, preSteerItemId);
+    assert.notInclude(runningForkIds, TurnItemId.make("fork-item-u2"));
+    assert.notInclude(runningForkIds, inProgressItemId);
+
+    // Mark the source run and post-steer item completed, then fork at preSteerItemId and continue.
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("fork-item-a2-done"),
+          type: "turn-item.updated",
+          threadId: sourceThreadId,
+          runId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: inProgressItemId,
+            threadId: sourceThreadId,
+            runId,
+            nodeId: rootNodeId,
+            providerThreadId,
+            providerTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 4,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "assistant_message",
+            messageId: MessageId.make("fork-item-a2"),
+            text: "POST_STEER_ASSISTANT_MARKER",
+            streaming: false,
+          },
+        },
+        {
+          id: EventId.make("fork-item-run-done"),
+          type: "run.updated",
+          threadId: sourceThreadId,
+          runId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId: sourceThreadId,
+            ordinal: 1,
+            providerInstanceId: instanceId,
+            modelSelection,
+            providerThreadId,
+            userMessageId: MessageId.make("fork-item-u1"),
+            rootNodeId,
+            activeAttemptId: attemptId,
+            status: "completed",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        },
+      ],
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("fork-item-settled"),
+      sourceThreadId,
+      targetThreadId,
+      sourcePoint: { type: "run", runId, turnItemId: preSteerItemId },
+      createdBy: "user",
+      creationSource: "web",
+    });
+
+    const windowed = yield* orchestrator.getThreadSnapshotWindow(targetThreadId, {
+      rowLimit: 50,
+      userTurnLimit: 10,
+    });
+    const windowedIds = windowed.projection.visibleTurnItems.map((row) => row.sourceItemId);
+    assert.include(windowedIds, preSteerItemId);
+    assert.notInclude(windowedIds, TurnItemId.make("fork-item-u2"));
+    assert.notInclude(windowedIds, inProgressItemId);
+
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("fork-item-continue"),
+      threadId: targetThreadId,
+      messageId: MessageId.make("fork-item-continue"),
+      text: "Branch from pre-steer answer",
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const target = yield* orchestrator.getThreadProjection(targetThreadId);
+    assert.equal(target.contextTransfers[0]?.resolution?.strategy, "portable_context");
+    assert.isNull(target.providerThreads[0]?.forkedFrom);
+    assert.lengthOf(target.contextHandoffs, 1);
+    const handoff = target.contextHandoffs[0]!;
+    const history = handoff.history?.messages.map((message) => message.text).join("\n") ?? "";
+    const combined = `${handoff.summaryText}\n${history}`;
+    assert.include(combined, "PRE_STEER_USER_MARKER");
+    assert.include(combined, "PRE_STEER_ASSISTANT_MARKER");
+    assert.notInclude(combined, "POST_STEER_USER_MARKER");
+    assert.notInclude(combined, "POST_STEER_ASSISTANT_MARKER");
+  }).pipe(Effect.provide(forkCases[0]!.layer)),
+);

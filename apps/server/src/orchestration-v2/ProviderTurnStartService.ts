@@ -1966,6 +1966,7 @@ export const layer: Layer.Layer<
           );
           let nativeForkFailure: string | undefined;
           if (
+            nativeForkTransfer.sourcePoint.turnItemId === undefined &&
             (sourceRun.status === "completed" || sourceRun.status === "waiting") &&
             (!sourceBusy ||
               canForkBusySourceNatively(

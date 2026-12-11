@@ -2,6 +2,7 @@ import * as DateTime from "effect/DateTime";
 import { msg, plural, part } from "gt-react";
 import {
   selectRetainedTurnFoldAssistantIds,
+  selectTurnFoldSteerAnswerIds,
   turnItemFoldReplyEntry,
   type TurnFoldReplyEntry,
 } from "@t3tools/client-runtime/turn-fold-replies";
@@ -673,6 +674,7 @@ type MessagesTimelineRowContent =
       message: ChatMessage;
       projectedItem?: OrchestrationV2ProjectedTurnItem;
       showAssistantMeta: boolean;
+      isMidRunAssistantReply?: boolean;
       suppressEmptyResponse?: boolean;
       showAssistantCopyButton: boolean;
       assistantCopyStreaming: boolean;
@@ -1246,6 +1248,7 @@ function turnGroupIsStreaming(group: TurnGroup): boolean {
  */
 function deriveFoldRetainedAssistantEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
+  options?: { readonly includeStreamingGroups?: boolean; readonly includeSteerAnswers?: boolean },
 ): ReadonlySet<string> {
   // Cards and events that never fold are still work in the response they sit in.
   const { groupsByRunId } = groupTimelineEntriesByTurn(
@@ -1256,7 +1259,7 @@ function deriveFoldRetainedAssistantEntryIds(
   );
   const retained = new Set<string>();
   for (const group of groupsByRunId.values()) {
-    if (turnGroupIsStreaming(group)) continue;
+    if (!options?.includeStreamingGroups && turnGroupIsStreaming(group)) continue;
     const steerIndexes = new Set(group.steerSegments.map((segment) => segment.startIndex));
     const replies: TurnFoldReplyEntry[] = [];
     for (let index = 0; index <= group.entries.length; index += 1) {
@@ -1266,6 +1269,9 @@ function deriveFoldRetainedAssistantEntryIds(
       if (reply !== null) replies.push(reply);
     }
     for (const id of selectRetainedTurnFoldAssistantIds(replies)) retained.add(id);
+    if (options?.includeSteerAnswers) {
+      for (const id of selectTurnFoldSteerAnswerIds(replies)) retained.add(id);
+    }
   }
   return retained;
 }
@@ -1482,6 +1488,7 @@ function attachTrailingToolGroupsToAssistant(
       row.kind !== "message" ||
       row.message.role !== "assistant" ||
       !row.showAssistantMeta ||
+      row.isMidRunAssistantReply === true ||
       runId === null
     ) {
       continue;
@@ -1831,6 +1838,10 @@ export function deriveMessagesTimelineRows(
   const failedRunIds = failedTimelineRunIds(timelineEntries, input.latestRun ?? null);
   const liveSubagentEntryIds = liveSubagentCardEntryIds(timelineEntries);
   const retainedAssistantReplyIds = retainedAssistantReplyEntryIds(timelineEntries);
+  const foldRetainedMetaEntryIds = deriveFoldRetainedAssistantEntryIds(input.timelineEntries, {
+    includeStreamingGroups: true,
+    includeSteerAnswers: true,
+  });
   const supersededFoldsByAnchorEntryId = deriveSupersededAttemptFolds(
     timelineEntries,
     failedRunIds,
@@ -2526,11 +2537,22 @@ export function deriveMessagesTimelineRows(
     const assistantResponseStillInProgress =
       timelineEntry.message.role === "assistant" &&
       runIdIsActiveResponse(timelineEntry.message.runId);
+    const isTerminalAssistantMessage =
+      timelineEntry.message.role === "assistant" &&
+      terminalAssistantMessageIds.has(timelineEntry.message.id);
+    const isAsyncAssistantMessage =
+      timelineEntry.projectedItem?.item.type === "assistant_message" &&
+      timelineEntry.projectedItem.item.delivery === "async";
+    const isMidRunAssistantReply =
+      timelineEntry.message.role === "assistant" &&
+      !isTerminalAssistantMessage &&
+      !isAsyncAssistantMessage &&
+      !timelineEntry.message.streaming &&
+      (retainedAssistantReplyIds.has(timelineEntry.id) ||
+        foldRetainedMetaEntryIds.has(timelineEntry.id));
 
     const showAssistantMeta =
-      timelineEntry.message.role === "assistant" &&
-      terminalAssistantMessageIds.has(timelineEntry.message.id) &&
-      !assistantResponseStillInProgress;
+      (isTerminalAssistantMessage && !assistantResponseStillInProgress) || isMidRunAssistantReply;
 
     nextRows.push({
       kind: "message",
@@ -2541,6 +2563,7 @@ export function deriveMessagesTimelineRows(
         ? {}
         : { projectedItem: timelineEntry.projectedItem }),
       showAssistantMeta,
+      ...(isMidRunAssistantReply ? { isMidRunAssistantReply: true } : {}),
       suppressEmptyResponse:
         timelineEntry.message.role === "assistant" &&
         timelineEntry.message.runId != null &&
@@ -2714,7 +2737,12 @@ function attachCreatedThreadSummaries(
   const terminalIndexes = new Map<RunId, number>();
   const createdByRun = new Map<RunId, Array<Extract<MessagesTimelineRow, { kind: "event" }>>>();
   for (const [index, row] of rows.entries()) {
-    if (row.kind === "message" && row.showAssistantMeta && row.message.runId) {
+    if (
+      row.kind === "message" &&
+      row.showAssistantMeta &&
+      row.isMidRunAssistantReply !== true &&
+      row.message.runId
+    ) {
       terminalIndexes.set(row.message.runId, index);
     }
   }
@@ -2742,7 +2770,12 @@ function attachCreatedThreadSummaries(
       )
         return [];
     }
-    if (row.kind === "message" && row.showAssistantMeta && row.message.runId) {
+    if (
+      row.kind === "message" &&
+      row.showAssistantMeta &&
+      row.isMidRunAssistantReply !== true &&
+      row.message.runId
+    ) {
       return [
         row,
         ...(createdByRun.get(row.message.runId) ?? []).map((entry) => ({
@@ -3154,6 +3187,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.message === bm.message &&
         a.projectedItem === bm.projectedItem &&
         a.showAssistantMeta === bm.showAssistantMeta &&
+        a.isMidRunAssistantReply === bm.isMidRunAssistantReply &&
         a.suppressEmptyResponse === bm.suppressEmptyResponse &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
         a.assistantCopyStreaming === bm.assistantCopyStreaming &&

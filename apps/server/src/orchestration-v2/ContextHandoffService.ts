@@ -177,7 +177,22 @@ const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHis
         ...(source.thread.historyOrigin === "v1_import" ? [null] : []),
       ],
     });
-    const bounded = turnItemsSinceContextBoundary({ runs: throughRuns, turnItems });
+    const throughTurnItemId =
+      fork.forkedFrom?.type === "run" && fork.forkedFrom.threadId === source.thread.id
+        ? fork.forkedFrom.turnItemId
+        : undefined;
+    const cutoffOrdinal =
+      throughTurnItemId === undefined
+        ? undefined
+        : turnItems.find((item) => item.id === throughTurnItemId)?.ordinal;
+    const truncatedTurnItems =
+      cutoffOrdinal === undefined
+        ? turnItems
+        : turnItems.filter((item) => item.ordinal <= cutoffOrdinal);
+    const bounded = turnItemsSinceContextBoundary({
+      runs: throughRuns,
+      turnItems: truncatedTurnItems,
+    });
     return {
       items: visibleConversationItems(
         { runs: throughRuns, attempts: source.attempts },

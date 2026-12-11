@@ -9,6 +9,7 @@ import {
   OrchestrationV2ProviderTurnTokenUsage,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
   ThreadGroup,
   ThreadId,
 } from "@t3tools/contracts";
@@ -37,6 +38,15 @@ export function isForkableSourceRunStatus(status: OrchestrationV2Run["status"]):
   return (
     status === "completed" ||
     status === "waiting" ||
+    status === "failed" ||
+    status === "interrupted" ||
+    status === "cancelled"
+  );
+}
+
+export function isForkableSourceTurnItemStatus(status: OrchestrationV2TurnItem["status"]): boolean {
+  return (
+    status === "completed" ||
     status === "failed" ||
     status === "interrupted" ||
     status === "cancelled"
@@ -95,7 +105,13 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
             : "A subagent cannot start a side chat.",
         });
       }
-      if (sourceRun !== null && !isForkableSourceRunStatus(sourceRun.status)) {
+      const isItemBoundedRunningFork =
+        input.canonicalSourcePoint.turnItemId !== undefined && sourceRun?.status === "running";
+      if (
+        sourceRun !== null &&
+        !isForkableSourceRunStatus(sourceRun.status) &&
+        !isItemBoundedRunningFork
+      ) {
         return yield* new ThreadForkPlanError({
           sourceThreadId: input.sourceProjection.thread.id,
           targetThreadId: input.targetThreadId,
@@ -136,7 +152,14 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         forkedFrom:
           sourceRun === null
             ? null
-            : { type: "run", threadId: input.sourceProjection.thread.id, runId: sourceRun.id },
+            : {
+                type: "run",
+                threadId: input.sourceProjection.thread.id,
+                runId: sourceRun.id,
+                ...(input.canonicalSourcePoint.turnItemId === undefined
+                  ? {}
+                  : { turnItemId: input.canonicalSourcePoint.turnItemId }),
+              },
         createdAt: input.createdAt,
         updatedAt: input.createdAt,
         archivedAt: null,
@@ -168,6 +191,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
           sourceRun?.providerInstanceId ?? input.sourceProjection.thread.providerInstanceId,
         // Only native forks retain this context; portable handoffs rebuild it.
         sourceTokenUsage:
+          input.canonicalSourcePoint.turnItemId === undefined &&
           (sourceRun?.status === "completed" || sourceRun?.status === "waiting") &&
           input.sourceProviderThread?.nativeThreadRef?.strength === "strong"
             ? input.sourceTokenUsage

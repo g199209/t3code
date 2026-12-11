@@ -103,6 +103,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             message={row.message}
             showCopyButton={row.showAssistantCopyButton}
             copyStreaming={row.assistantCopyStreaming}
+            isMidRunReply={row.isMidRunAssistantReply === true}
           />
         ) : null}
       </div>
@@ -148,8 +149,10 @@ export function SentMessageTimelineRow({
 
 function AssistantForkButton({
   projectedItem,
+  isMidRunReply = false,
 }: {
   readonly projectedItem: NonNullable<Extract<TimelineRow, { kind: "message" }>["projectedItem"]>;
+  readonly isMidRunReply?: boolean;
 }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
@@ -162,6 +165,7 @@ function AssistantForkButton({
   const canFork = canForkProjectedAssistantItem({
     projectedItem,
     capabilities: support.providerSession?.capabilities,
+    requiresPortableFork: isMidRunReply,
   });
 
   const onForkFromRun = ctx.onForkFromRun;
@@ -178,9 +182,11 @@ function AssistantForkButton({
           disabled={busy}
           onClick={() => {
             setBusy(true);
-            void onForkFromRun({ sourceThreadId: projectedItem.sourceThreadId, runId }).finally(
-              () => setBusy(false),
-            );
+            void onForkFromRun({
+              sourceThreadId: projectedItem.sourceThreadId,
+              runId,
+              ...(isMidRunReply ? { turnItemId: projectedItem.sourceItemId } : {}),
+            }).finally(() => setBusy(false));
           }}
           aria-label={gt`Fork from this response`}
         />
@@ -222,6 +228,7 @@ function AssistantMessageMeta({
   showCopyButton,
   copyStreaming,
   alwaysVisible = false,
+  isMidRunReply = false,
 }: {
   className?: string;
   projectedItem?: Extract<TimelineRow, { kind: "message" }>["projectedItem"];
@@ -229,6 +236,7 @@ function AssistantMessageMeta({
   showCopyButton: boolean;
   copyStreaming: boolean;
   alwaysVisible?: boolean;
+  isMidRunReply?: boolean;
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
@@ -252,7 +260,7 @@ function AssistantMessageMeta({
         streaming={copyStreaming}
       />
       {projectedItem?.item.type === "assistant_message" ? (
-        <AssistantForkButton projectedItem={projectedItem} />
+        <AssistantForkButton projectedItem={projectedItem} isMidRunReply={isMidRunReply} />
       ) : null}
       {!message.streaming && projectedItem ? (
         <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />

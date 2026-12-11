@@ -450,6 +450,38 @@ describe("thread workflows", () => {
     expect(canForkProjectedAssistantItem({ projectedItem })).toBe(true);
     expect(
       canForkProjectedAssistantItem({
+        projectedItem,
+        capabilities: capabilities({ nativeFork: true, portableFork: false }),
+        requiresPortableFork: true,
+      }),
+    ).toBe(false);
+    expect(
+      canForkProjectedAssistantItem({
+        projectedItem,
+        capabilities: capabilities({ nativeFork: false, portableFork: true }),
+        requiresPortableFork: true,
+      }),
+    ).toBe(true);
+    for (const status of ["cancelled", "interrupted", "failed"] as const) {
+      const terminalItem = {
+        item: { type: "assistant_message", runId: "run", status },
+      } as never;
+      expect(canForkProjectedAssistantItem({ projectedItem: terminalItem })).toBe(true);
+      expect(
+        canForkProjectedAssistantItem({
+          projectedItem: terminalItem,
+          capabilities: capabilities({ nativeFork: false, portableFork: true }),
+        }),
+      ).toBe(true);
+      expect(
+        canForkProjectedAssistantItem({
+          projectedItem: terminalItem,
+          capabilities: capabilities({ nativeFork: true, portableFork: false }),
+        }),
+      ).toBe(false);
+    }
+    expect(
+      canForkProjectedAssistantItem({
         projectedItem: {
           item: { type: "assistant_message", runId: "run", status: "running" },
         } as never,

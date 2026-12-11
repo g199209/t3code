@@ -1912,6 +1912,7 @@ function forkMemberRunOrdinals(
 function visibleTurnItemsThroughRun(input: {
   readonly sourceProjection: OrchestrationV2ThreadProjection;
   readonly sourceRunId: NonNullable<OrchestrationV2TurnItem["runId"]>;
+  readonly sourceTurnItemId?: TurnItemId | undefined;
   readonly inheritedRunIds: ReadonlyArray<RunId>;
 }): Array<Omit<OrchestrationV2ProjectedTurnItem, "position">> {
   const sourceRun = input.sourceProjection.runs.find((run) => run.id === input.sourceRunId);
@@ -1919,6 +1920,11 @@ function visibleTurnItemsThroughRun(input: {
     return [];
   }
 
+  const cutoffOrdinal =
+    input.sourceTurnItemId === undefined
+      ? undefined
+      : input.sourceProjection.turnItems.find((item) => item.id === input.sourceTurnItemId)
+          ?.ordinal;
   const runOrdinalById = forkMemberRunOrdinals(input.sourceProjection.runs, input.inheritedRunIds);
   const isVisible = createInheritedTurnItemVisibility({
     runs: input.sourceProjection.runs,
@@ -1939,6 +1945,7 @@ function visibleTurnItemsThroughRun(input: {
     input.sourceProjection.turnItems.filter(
       (item) =>
         isVisible(item) &&
+        (cutoffOrdinal === undefined || item.ordinal <= cutoffOrdinal) &&
         isTurnItemAtOrBeforeRun({
           historyOrigin: input.sourceProjection.thread.historyOrigin,
           itemRunId: item.runId,
@@ -1978,6 +1985,7 @@ function buildVisibleTurnItems(input: {
       : visibleTurnItemsThroughRun({
           sourceProjection: input.sourceProjection,
           sourceRunId: forkedFrom.runId,
+          sourceTurnItemId: forkedFrom.turnItemId,
           inheritedRunIds: input.inheritedRunIds ?? [],
         });
   const markerItem = makeForkMarkerTurnItem({
@@ -5896,24 +5904,36 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND run_id = ${forkedFrom.runId}
                     LIMIT 1
                   ), fork_boundary AS (
-                    SELECT (
-                      SELECT item.ordinal
-                      FROM orchestration_v2_projection_turn_items AS item
-                      WHERE item.run_id = run.run_id
-                      ORDER BY item.ordinal DESC
-                      LIMIT 1
-                    ) AS ordinal
-                    FROM orchestration_v2_projection_runs AS run
-                    WHERE run.thread_id = ${forkedFrom.threadId}
-                      AND run.ordinal <= (SELECT ordinal FROM fork_run)
-                      AND EXISTS (
-                        SELECT 1
+                    SELECT COALESCE(
+                      (
+                        SELECT item.ordinal
                         FROM orchestration_v2_projection_turn_items AS item
-                        WHERE item.run_id = run.run_id
+                        WHERE item.thread_id = ${forkedFrom.threadId}
+                          AND item.run_id = ${forkedFrom.runId}
+                          AND item.turn_item_id = ${forkedFrom.turnItemId ?? null}
+                        LIMIT 1
+                      ),
+                      (
+                        SELECT (
+                          SELECT item.ordinal
+                          FROM orchestration_v2_projection_turn_items AS item
+                          WHERE item.run_id = run.run_id
+                          ORDER BY item.ordinal DESC
+                          LIMIT 1
+                        ) AS ordinal
+                        FROM orchestration_v2_projection_runs AS run
+                        WHERE run.thread_id = ${forkedFrom.threadId}
+                          AND run.ordinal <= (SELECT ordinal FROM fork_run)
+                          AND EXISTS (
+                            SELECT 1
+                            FROM orchestration_v2_projection_turn_items AS item
+                            WHERE item.run_id = run.run_id
+                            LIMIT 1
+                          )
+                        ORDER BY run.ordinal DESC
                         LIMIT 1
                       )
-                    ORDER BY run.ordinal DESC
-                    LIMIT 1
+                    ) AS ordinal
                   ), effective_boundary AS (
                     SELECT COALESCE(
                       (SELECT ordinal FROM fork_boundary),

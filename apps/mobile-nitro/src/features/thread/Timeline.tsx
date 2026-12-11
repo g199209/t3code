@@ -145,6 +145,7 @@ export interface TimelineRow {
   /** Expanded work rows among this entry's activities, joined, so a toggle redraws the cell. */
   readonly expandedRowIds: ReadonlyArray<string>;
   readonly showAssistantMeta: boolean;
+  readonly isMidRunAssistantReply?: boolean;
   readonly compactionActive: boolean;
   readonly foldLoadFailed?: boolean;
   readonly worktreeSetupFold?: WorktreeSetupCardProps | null;
@@ -587,6 +588,7 @@ const noStreamingText = Atom.make<string | null>(null);
 const AssistantMessage = memo(function AssistantMessage(props: {
   readonly entry: Extract<ThreadFeedEntry, { type: "message" }>;
   readonly showMeta: boolean;
+  readonly isMidRunReply?: boolean;
 }) {
   const theme = useTheme();
   const { threadRef, canQuote, onQuote } = useActions();
@@ -649,7 +651,11 @@ const AssistantMessage = memo(function AssistantMessage(props: {
             </Pressable>
           ) : null}
           {message.projectedItem ? (
-            <ForkButton threadRef={threadRef} projectedItem={message.projectedItem} />
+            <ForkButton
+              threadRef={threadRef}
+              projectedItem={message.projectedItem}
+              isMidRunReply={props.isMidRunReply === true}
+            />
           ) : null}
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
             {formatMessageTime(message.updatedAt)}
@@ -1532,7 +1538,11 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
       return entry.message.role === "user" ? (
         <UserMessage entry={entry} />
       ) : (
-        <AssistantMessage entry={entry} showMeta={props.row.showAssistantMeta} />
+        <AssistantMessage
+          entry={entry}
+          showMeta={props.row.showAssistantMeta}
+          isMidRunReply={props.row.isMidRunAssistantReply === true}
+        />
       );
     case "run-fold":
       return (

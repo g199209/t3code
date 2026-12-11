@@ -239,6 +239,7 @@ import {
 import {
   forkableSourceRunStatusError,
   isForkableSourceRunStatus,
+  isForkableSourceTurnItemStatus,
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
 import { newGroupFor } from "./threadGroups.ts";
@@ -6653,6 +6654,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     const sourceRun = runForSourcePoint(sourceProjection, command.sourcePoint);
+    const requestedTurnItemId =
+      command.sourcePoint.type === "run" ? command.sourcePoint.turnItemId : undefined;
 
     // A side chat may open during the parent's first turn; it starts from a digest instead.
     if (
@@ -6665,7 +6668,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `No stable source run was found for fork source ${command.sourcePoint.type}.`,
       });
     }
-    if (sourceRun !== null && !isForkableSourceRunStatus(sourceRun.status)) {
+    if (requestedTurnItemId !== undefined && sourceRun !== null) {
+      const sourceTurnItem = yield* projectionStore
+        .getTurnItem({ threadId: command.sourceThreadId, itemId: requestedTurnItemId })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestratorProjectionError({
+                threadId: command.sourceThreadId,
+                cause,
+              }),
+          ),
+        );
+      if (sourceTurnItem === null || sourceTurnItem.runId !== sourceRun.id) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Fork source turn item ${requestedTurnItemId} was not found in run ${sourceRun.id}.`,
+        });
+      }
+      if (!isForkableSourceTurnItemStatus(sourceTurnItem.status)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Fork source turn item ${requestedTurnItemId} is ${sourceTurnItem.status}; in-progress items cannot be forked.`,
+        });
+      }
+    }
+    if (
+      sourceRun !== null &&
+      !isForkableSourceRunStatus(sourceRun.status) &&
+      !(requestedTurnItemId !== undefined && sourceRun.status === "running")
+    ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -6704,7 +6738,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         canonicalSourcePoint:
           sourceRun === null
             ? { threadId: sourceProjection.thread.id }
-            : contextSourcePointForRun(sourceProjection, sourceRun),
+            : {
+                ...contextSourcePointForRun(sourceProjection, sourceRun),
+                ...(requestedTurnItemId === undefined ? {} : { turnItemId: requestedTurnItemId }),
+              },
         transferId,
         targetThreadId: command.targetThreadId,
         ...(command.title === undefined ? {} : { title: command.title }),
@@ -9842,6 +9879,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               hasNativeTurnBoundary: sourceProviderTurn?.nativeTurnRef != null,
               sourceRunStatus: sourceRun.status,
               fromSpecificTurn: forkFromSpecificTurn,
+              ...(pendingForkTransfer.sourcePoint.turnItemId === undefined
+                ? {}
+                : { fromTurnItem: true }),
               sourceBusy: sourceRunsAfterFork.some(isActiveRun),
             }),
           );

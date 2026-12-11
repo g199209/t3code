@@ -2,6 +2,7 @@ import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/thr
 import { linkRequestTargetName } from "../linkRequest.ts";
 import {
   selectRetainedTurnFoldAssistantIds,
+  selectTurnFoldSteerAnswerIds,
   turnItemFoldReplyEntry,
   type TurnFoldReplyEntry,
 } from "../turnFoldReplies.ts";
@@ -1528,10 +1529,11 @@ function feedRunGroupIsStreaming(group: FeedRunGroup): boolean {
  */
 function deriveFeedFoldRetainedAssistantIds(
   feed: ReadonlyArray<ThreadFeedEntry>,
+  options?: { readonly includeStreamingGroups?: boolean; readonly includeSteerAnswers?: boolean },
 ): ReadonlySet<string> {
   const retained = new Set<string>();
   for (const group of groupFeedEntriesByRun(feed).groupsByRunId.values()) {
-    if (feedRunGroupIsStreaming(group)) continue;
+    if (!options?.includeStreamingGroups && feedRunGroupIsStreaming(group)) continue;
     const steerIndexes = new Set(group.steerSegments.map((segment) => segment.startIndex));
     const replies: TurnFoldReplyEntry[] = [];
     for (let index = 0; index <= group.entries.length; index += 1) {
@@ -1540,8 +1542,35 @@ function deriveFeedFoldRetainedAssistantIds(
       if (entry !== undefined) replies.push(...feedEntryToTurnFoldReplyEntries(entry));
     }
     for (const id of selectRetainedTurnFoldAssistantIds(replies)) retained.add(id);
+    if (options?.includeSteerAnswers) {
+      for (const id of selectTurnFoldSteerAnswerIds(replies)) retained.add(id);
+    }
   }
   return retained;
+}
+
+export function deriveFeedRetainedAssistantMessageIds(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+): ReadonlySet<string> {
+  const retainedEntryIds = deriveFeedFoldRetainedAssistantIds(feed, {
+    includeStreamingGroups: true,
+    includeSteerAnswers: true,
+  });
+  const messageIds = new Set<string>();
+  for (const entry of feed) {
+    if (entry.type !== "message" || entry.message.role !== "assistant" || entry.message.streaming) {
+      continue;
+    }
+    const assistantItem =
+      entry.message.projectedItem?.item.type === "assistant_message"
+        ? entry.message.projectedItem.item
+        : undefined;
+    if (assistantItem?.delivery === "async") continue;
+    if (retainedEntryIds.has(entry.id) || assistantItem?.phase === "final_answer") {
+      messageIds.add(entry.message.id);
+    }
+  }
+  return messageIds;
 }
 
 function isTerminalFeedMessage(entry: ThreadFeedEntry): boolean {

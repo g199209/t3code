@@ -57,10 +57,11 @@ const SPINNER_LAYOUT = { width: 16, height: 16 } as const;
 export const ForkButton = memo(function ForkButton(props: {
   readonly threadRef: ScopedThreadRef;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  readonly isMidRunReply?: boolean;
 }) {
   const theme = useTheme();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
-  const { projectedItem, threadRef } = props;
+  const { projectedItem, threadRef, isMidRunReply = false } = props;
   const sourceRef = useMemo(
     () =>
       projectedItem.sourceThreadId === threadRef.threadId
@@ -76,6 +77,7 @@ export const ForkButton = memo(function ForkButton(props: {
           ? undefined
           : resolveV2ItemSupport(scoped.projection, projectedItem.sourceItemId).providerSession
               ?.capabilities,
+      requiresPortableFork: isMidRunReply,
     }),
   );
   const [busy, setBusy] = useState(false);
@@ -97,6 +99,7 @@ export const ForkButton = memo(function ForkButton(props: {
         sourceThreadId: projectedItem.sourceThreadId,
         targetThreadId,
         runId,
+        ...(isMidRunReply ? { turnItemId: projectedItem.sourceItemId } : {}),
         title,
         creationSource: "mobile",
       },

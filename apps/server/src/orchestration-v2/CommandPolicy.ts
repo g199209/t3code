@@ -274,6 +274,7 @@ export interface CommandPolicyV2Shape {
       readonly hasNativeTurnBoundary: boolean;
       readonly sourceRunStatus: OrchestrationV2Run["status"];
       readonly fromSpecificTurn: boolean;
+      readonly fromTurnItem?: boolean;
       /** Later source runs are still active. */
       readonly sourceBusy: boolean;
     },
@@ -436,8 +437,9 @@ const ensureContextHandoff: CommandPolicyV2Shape["ensureContextHandoff"] = (inpu
 };
 
 const decideForkExecution: CommandPolicyV2Shape["decideForkExecution"] = (input) => {
-  // Unsuccessful runs may lack native cursors; fork bounded transcripts to exclude later turns.
+  // Unsuccessful or mid-run item-bounded forks lack native cursors; fork bounded transcripts instead.
   const canForkNatively =
+    input.fromTurnItem !== true &&
     (input.sourceRunStatus === "completed" || input.sourceRunStatus === "waiting") &&
     input.sameProvider &&
     input.hasStrongNativeSource &&

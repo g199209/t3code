@@ -31,6 +31,7 @@ import {
   type ThreadId,
   type ThreadToolOverrides,
   type ThreadEnvMode,
+  type TurnItemId,
   type UploadChatAttachment,
   type GuestMessageId,
 } from "@t3tools/contracts";
@@ -279,6 +280,7 @@ export interface ForkThreadFromRunInput extends CommandMetadata {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
   readonly runId: RunId;
+  readonly turnItemId?: TurnItemId;
   readonly title?: string;
 }
 
@@ -1217,7 +1219,11 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
     creationSource: input.creationSource ?? "web",
     sourceThreadId: input.sourceThreadId,
     targetThreadId: input.targetThreadId,
-    sourcePoint: { type: "run", runId: input.runId },
+    sourcePoint: {
+      type: "run",
+      runId: input.runId,
+      ...(input.turnItemId === undefined ? {} : { turnItemId: input.turnItemId }),
+    },
     ...(input.title === undefined ? {} : { title: input.title }),
   });
 });
