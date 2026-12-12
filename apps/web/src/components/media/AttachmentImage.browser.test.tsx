@@ -56,3 +56,42 @@ it.each([
     expect(revokeUrl).toHaveBeenCalledWith("blob:jpeg");
   },
 );
+
+it("downscales large thumbnails to thumbnailMaxEdge while keeping GIFs untouched", async () => {
+  const sourceCanvas = new OffscreenCanvas(1600, 1200);
+  const context = sourceCanvas.getContext("2d")!;
+  context.fillStyle = "#336699";
+  context.fillRect(0, 0, 1600, 1200);
+  const largeBlob = await sourceCanvas.convertToBlob({ type: "image/png" });
+  const largeUrl = URL.createObjectURL(largeBlob);
+  try {
+    await using screen = await render(
+      <AttachmentImage
+        src={largeUrl}
+        name="screenshot-4k.png"
+        mimeType="image/png"
+        thumbnailMaxEdge={256}
+      />,
+    );
+    await vi.waitFor(() => {
+      const img = screen.container.querySelector("img");
+      expect(img).not.toBeNull();
+      expect(img!.complete).toBe(true);
+      expect(img!.naturalWidth).toBe(256);
+      expect(img!.naturalHeight).toBe(192);
+      expect(img!.getAttribute("src")).not.toBe(largeUrl);
+    });
+  } finally {
+    URL.revokeObjectURL(largeUrl);
+  }
+
+  await using gifScreen = await render(
+    <AttachmentImage
+      src="https://environment.test/anim.gif"
+      name="anim.gif"
+      mimeType="image/gif"
+      thumbnailMaxEdge={256}
+    />,
+  );
+  expect(image(gifScreen).getAttribute("src")).toBe("https://environment.test/anim.gif");
+});

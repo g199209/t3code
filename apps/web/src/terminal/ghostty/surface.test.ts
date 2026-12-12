@@ -552,6 +552,30 @@ describe("GhosttyTerminalSurface visibility", () => {
       }
     },
   );
+
+  it("releases canvas backing store on hide and dispose and restores it when shown again", async () => {
+    const harness = createHarness();
+    const surface = await harness.create();
+    const { canvas } = harness;
+    harness.flushFrame();
+    const initialWidth = canvas.width;
+    const initialHeight = canvas.height;
+    expect(initialWidth).toBeGreaterThan(0);
+    expect(initialHeight).toBeGreaterThan(0);
+
+    surface.setVisible(false);
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
+
+    surface.setVisible(true);
+    harness.flushFrame();
+    expect(canvas.width).toBe(initialWidth);
+    expect(canvas.height).toBe(initialHeight);
+
+    surface.dispose();
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
+  });
 });
 
 const cell = (text: string): GhosttyCell => ({

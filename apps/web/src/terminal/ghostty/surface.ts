@@ -798,6 +798,14 @@ export class GhosttyTerminalSurface {
     }
   }
 
+  private releaseCanvasBackingStore(): void {
+    this.pendingCanvasConfiguration = null;
+    this.canvasConfigured = false;
+    this.hasSize = false;
+    this.canvas.width = 0;
+    this.canvas.height = 0;
+  }
+
   setVisible(visible: boolean): void {
     if (this.disposed || this.visible === visible) return;
     this.visible = visible;
@@ -810,6 +818,7 @@ export class GhosttyTerminalSurface {
       this.linkRowStability = [];
       this.cancelRender();
       this.setSelectionAutoscroll(0);
+      this.releaseCanvasBackingStore();
       return;
     }
     this.fit();
@@ -1139,6 +1148,7 @@ export class GhosttyTerminalSurface {
     }
     this.removeEvents();
     this.core.dispose();
+    this.releaseCanvasBackingStore();
     if (
       this.canvas.parentElement === this.mount ||
       this.input.parentElement === this.mount ||

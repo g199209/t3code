@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState, type ComponentProps, type SyntheticEvent } from "react";
 import { isHeicImageFile } from "../../lib/imageCompression";
+import {
+  acquireImageThumbnail,
+  peekImageThumbnail,
+  shouldDownscaleThumbnailSource,
+} from "./imageThumbnailCache";
 
 type AttachmentImageProps = ComponentProps<"img"> & {
   name: string;
   mimeType?: string | undefined;
   allowLargeFile?: boolean;
+  thumbnailMaxEdge?: number | undefined;
   onDecodeError?: (cause: unknown) => void;
 };
 
@@ -15,6 +21,7 @@ export function AttachmentImage({
   name,
   mimeType,
   allowLargeFile = false,
+  thumbnailMaxEdge,
   onDecodeError,
   ...props
 }: AttachmentImageProps) {
@@ -22,18 +29,66 @@ export function AttachmentImage({
     isHeicImageFile({ name, type: mimeType ?? "" }) ||
     /\.tiff?$/i.test(name) ||
     /^image\/tiff$/i.test(mimeType ?? "");
-  return fallback ? (
-    <DecodedImage
-      key={JSON.stringify([props.src, allowLargeFile])}
-      {...props}
-      name={name}
-      mimeType={mimeType}
-      allowLargeFile={allowLargeFile}
-      {...(onDecodeError ? { onDecodeError } : {})}
-    />
-  ) : (
-    <img {...props} />
+  if (fallback) {
+    return (
+      <DecodedImage
+        key={JSON.stringify([props.src, allowLargeFile])}
+        {...props}
+        name={name}
+        mimeType={mimeType}
+        allowLargeFile={allowLargeFile}
+        {...(onDecodeError ? { onDecodeError } : {})}
+      />
+    );
+  }
+  if (
+    thumbnailMaxEdge !== undefined &&
+    shouldDownscaleThumbnailSource({ src: props.src, name, mimeType, maxEdge: thumbnailMaxEdge }) &&
+    props.src
+  ) {
+    return (
+      <DownscaledThumbnailImage
+        key={JSON.stringify([props.src, thumbnailMaxEdge])}
+        {...props}
+        src={props.src}
+        maxEdge={thumbnailMaxEdge}
+      />
+    );
+  }
+  return <img {...props} />;
+}
+
+function DownscaledThumbnailImage({
+  src,
+  maxEdge,
+  ...props
+}: ComponentProps<"img"> & { readonly src: string; readonly maxEdge: number }) {
+  const [resolvedUrl, setResolvedUrl] = useState<string | undefined>(() =>
+    peekImageThumbnail(src, maxEdge),
   );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- leases a downscaled thumbnail blob URL from the LRU cache for the mounted lifetime of this img
+  useEffect(() => {
+    let active = true;
+    const lease = acquireImageThumbnail(src, maxEdge);
+    const pending =
+      lease.promise ??
+      (lease.immediateUrl !== undefined ? Promise.resolve(lease.immediateUrl) : null);
+    if (pending !== null) {
+      void pending.then((url) => {
+        if (active) setResolvedUrl(url);
+      });
+    }
+    return () => {
+      active = false;
+      lease.release();
+    };
+  }, [src, maxEdge]);
+
+  if (resolvedUrl === undefined) {
+    return <span aria-hidden="true" className={props.className} />;
+  }
+  return <img {...props} src={resolvedUrl} />;
 }
 
 type DecodeAttempt = { readonly controller: AbortController; objectUrl?: string };

@@ -136,14 +136,18 @@ function PdfPage(props: {
         viewport,
         textContentSource: page.streamTextContent(),
       });
-      const shown = paint.promise.then(() => {
-        if (cancelled || !canvas.current) return;
-        canvas.current.width = buffer.width;
-        canvas.current.height = buffer.height;
-        canvas.current.getContext("2d", { alpha: false })?.drawImage(buffer, 0, 0);
-        buffer.width = 0;
-        painted.current = pdf;
-      });
+      const shown = paint.promise
+        .then(() => {
+          if (cancelled || !canvas.current) return;
+          canvas.current.width = buffer.width;
+          canvas.current.height = buffer.height;
+          canvas.current.getContext("2d", { alpha: false })?.drawImage(buffer, 0, 0);
+          painted.current = pdf;
+        })
+        .finally(() => {
+          buffer.width = 0;
+          buffer.height = 0;
+        });
       const linked = page.getAnnotations({ intent: "display" }).then(async (annotations) => {
         const found: PdfLink[] = [];
         for (const annotation of annotations) {
@@ -182,6 +186,16 @@ function PdfPage(props: {
       void Promise.allSettled([paint?.promise]).then(() => loadedPage?.cleanup());
     };
   }, [pdf, index, width, onSize, onError]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release the PDF page canvas backing store immediately when the virtual page unmounts.
+  useEffect(
+    () => () => {
+      const target = canvas.current;
+      if (!target) return;
+      target.width = 0;
+      target.height = 0;
+    },
+    [],
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Highlight pdf.js-owned text nodes and observe asynchronous text layer mutations for the current search query.
   useEffect(() => {
     const node = text.current;

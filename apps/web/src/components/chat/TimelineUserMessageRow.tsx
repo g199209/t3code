@@ -850,7 +850,6 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                   ctx.onImageExpand(preview);
                 }}
               >
-                {/* Isolate the thumbnail raster from nearby activity repaints in Chromium. */}
                 <AttachmentImage
                   name={image.name}
                   mimeType={image.mimeType}
@@ -858,8 +857,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                   alt={image.name}
                   decoding="async"
                   loading="lazy"
+                  thumbnailMaxEdge={768}
                   className={cn(
-                    "block transform-gpu",
+                    "block",
                     standaloneMedia && image.source?.kind === "snap-shot"
                       ? "h-auto max-h-48 w-auto min-w-24 max-w-full object-contain"
                       : loneImage
