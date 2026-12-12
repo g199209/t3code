@@ -136,7 +136,7 @@ describe("HarnessConfigService", () => {
   );
 
   it.effect(
-    "promotes local skills to the global skills store, symlinks to harnesses, and flags conflicts",
+    "promotes local skills to the global skills store, syncs managed copies to harnesses, and flags conflicts",
     () =>
       Effect.gen(function* () {
         const tempRoot = yield* Effect.promise(() =>
@@ -162,8 +162,9 @@ describe("HarnessConfigService", () => {
             `---\nname: my-skill\ndescription: Local Claude version\n---\n# Local\n`,
           );
 
-          // Cursor exists without the skill
+          // Cursor and Antigravity exist without the skill
           await NodeFSP.mkdir(NodePath.join(userHome, ".cursor"), { recursive: true });
+          await NodeFSP.mkdir(NodePath.join(userHome, ".gemini", "config"), { recursive: true });
         });
 
         const layer = makeTestLayer({ userHome });
@@ -173,6 +174,7 @@ describe("HarnessConfigService", () => {
           const codexTarget = initial.targets.find((t) => t.harnessKind === "codex")!;
           const claudeTarget = initial.targets.find((t) => t.harnessKind === "claude")!;
           const cursorTarget = initial.targets.find((t) => t.harnessKind === "cursor")!;
+          const agyTarget = initial.targets.find((t) => t.harnessKind === "antigravity")!;
 
           // Promote from Codex
           const promoted = yield* service.promoteSkill({
@@ -188,21 +190,62 @@ describe("HarnessConfigService", () => {
           expect(
             globalSkill.targets.find((t) => t.targetId === cursorTarget.targetId)?.status,
           ).toBe("synced");
+          expect(globalSkill.targets.find((t) => t.targetId === agyTarget.targetId)?.status).toBe(
+            "synced",
+          );
           expect(
             globalSkill.targets.find((t) => t.targetId === claudeTarget.targetId)?.status,
           ).toBe("conflict");
 
-          // Verify Cursor got a real symlink to <stateDir>/global-skills/my-skill
-          const cursorStat = yield* Effect.promise(() =>
-            NodeFSP.lstat(NodePath.join(userHome, ".cursor", "skills", "my-skill")),
+          // Verify Cursor and Antigravity received real directory copies (not symlinks into userdata)
+          for (const skillDir of [
+            NodePath.join(userHome, ".cursor", "skills", "my-skill"),
+            NodePath.join(userHome, ".gemini", "config", "skills", "my-skill"),
+          ]) {
+            const stat = yield* Effect.promise(() => NodeFSP.lstat(skillDir));
+            expect(stat.isSymbolicLink()).toBe(false);
+            expect(stat.isDirectory()).toBe(true);
+            const content = yield* Effect.promise(() =>
+              NodeFSP.readFile(NodePath.join(skillDir, "SKILL.md"), "utf8"),
+            );
+            expect(content).toContain("# Hello");
+          }
+          expect(
+            promoted.targets
+              .find((t) => t.targetId === agyTarget.targetId)
+              ?.skills.find((s) => s.name === "my-skill")?.linkKind,
+          ).toBe("copy");
+
+          // Updating the canonical global skill refreshes managed copies on syncAll
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(
+              NodePath.join(promoted.globalSkillsDir, "my-skill", "SKILL.md"),
+              `---\nname: my-skill\ndescription: Updated version\n---\n# Updated\n`,
+            ),
           );
-          expect(cursorStat.isSymbolicLink()).toBe(true);
-          const cursorLinkTarget = yield* Effect.promise(() =>
-            NodeFSP.readlink(NodePath.join(userHome, ".cursor", "skills", "my-skill")),
+          yield* service.syncAll;
+          const refreshedAgy = yield* Effect.promise(() =>
+            NodeFSP.readFile(
+              NodePath.join(userHome, ".gemini", "config", "skills", "my-skill", "SKILL.md"),
+              "utf8",
+            ),
           );
-          expect(NodePath.resolve(cursorLinkTarget)).toBe(
-            NodePath.resolve(promoted.globalSkillsDir, "my-skill"),
-          );
+          expect(refreshedAgy).toContain("# Updated");
+
+          // Legacy symlinks pointing to global-skills are migrated to real directory copies on syncAll
+          const legacyLinkPath = NodePath.join(userHome, ".gemini", "config", "skills", "my-skill");
+          yield* Effect.promise(async () => {
+            await NodeFSP.rm(legacyLinkPath, { recursive: true, force: true });
+            await NodeFSP.symlink(
+              NodePath.join(promoted.globalSkillsDir, "my-skill"),
+              legacyLinkPath,
+              "dir",
+            );
+          });
+          yield* service.syncAll;
+          const migratedStat = yield* Effect.promise(() => NodeFSP.lstat(legacyLinkPath));
+          expect(migratedStat.isSymbolicLink()).toBe(false);
+          expect(migratedStat.isDirectory()).toBe(true);
 
           // Resolve conflict on Claude by keeping local
           const kept = yield* service.resolveSkillConflict({
@@ -227,17 +270,39 @@ describe("HarnessConfigService", () => {
               .find((s) => s.name === "my-skill")
               ?.targets.find((t) => t.targetId === claudeTarget.targetId)?.status,
           ).toBe("synced");
+          const claudeStat = yield* Effect.promise(() =>
+            NodeFSP.lstat(NodePath.join(userHome, ".claude", "skills", "my-skill")),
+          );
+          expect(claudeStat.isSymbolicLink()).toBe(false);
+          expect(claudeStat.isDirectory()).toBe(true);
 
           // Preview skill works inside managed dirs and rejects paths outside
           const preview = yield* service.readSkill({
             path: NodePath.join(promoted.globalSkillsDir, "my-skill"),
           });
-          expect(preview.content).toContain("# Hello");
+          expect(preview.content).toContain("# Updated");
 
           const rejected = yield* service
             .readSkill({ path: NodePath.join(tempRoot, "outside") })
             .pipe(Effect.exit);
           expect(rejected._tag).toBe("Failure");
+
+          // Demoting cleans up managed copies on all targets
+          yield* service.demoteSkill({ name: "my-skill", deleteGlobalCopy: true });
+          for (const skillDir of [
+            NodePath.join(userHome, ".codex", "skills", "my-skill"),
+            NodePath.join(userHome, ".claude", "skills", "my-skill"),
+            NodePath.join(userHome, ".cursor", "skills", "my-skill"),
+            NodePath.join(userHome, ".gemini", "config", "skills", "my-skill"),
+          ]) {
+            const exists = yield* Effect.promise(() =>
+              NodeFSP.lstat(skillDir).then(
+                () => true,
+                () => false,
+              ),
+            );
+            expect(exists).toBe(false);
+          }
         }).pipe(Effect.provide(layer));
 
         yield* Effect.promise(() => NodeFSP.rm(tempRoot, { recursive: true, force: true }));

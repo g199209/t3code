@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Uses lstat/readlink for legacy symlink migration and recursive dereferenced copies.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as Context from "effect/Context";
@@ -33,7 +33,6 @@ import {
   type HarnessTargetSyncSummary,
 } from "@t3tools/contracts";
 
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import {
@@ -173,6 +172,54 @@ function isPathInside(parent: string, child: string, path: Path.Path): boolean {
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
+/**
+ * Compares a canonical global skill directory (following symlinks, matching `cp({ dereference: true })`)
+ * against a target managed copy (which must contain only real files and directories, no symlinks).
+ */
+async function skillDirectoriesEqual(
+  sourceDir: string,
+  targetDir: string,
+  path: Path.Path,
+): Promise<boolean> {
+  try {
+    const [sourceNames, targetNames] = await Promise.all([
+      NodeFSP.readdir(sourceDir),
+      NodeFSP.readdir(targetDir),
+    ]);
+    if (sourceNames.length !== targetNames.length) return false;
+    const sortedSource = [...sourceNames].toSorted();
+    const sortedTarget = [...targetNames].toSorted();
+    for (let i = 0; i < sortedSource.length; i += 1) {
+      if (sortedSource[i] !== sortedTarget[i]) return false;
+    }
+    for (const entryName of sortedSource) {
+      const sourcePath = path.join(sourceDir, entryName);
+      const targetPath = path.join(targetDir, entryName);
+      const [sourceStat, targetLstat] = await Promise.all([
+        NodeFSP.stat(sourcePath),
+        NodeFSP.lstat(targetPath),
+      ]);
+      if (targetLstat.isSymbolicLink()) return false;
+      if (sourceStat.isDirectory() !== targetLstat.isDirectory()) return false;
+      if (sourceStat.isDirectory()) {
+        if (!(await skillDirectoriesEqual(sourcePath, targetPath, path))) return false;
+      } else if (sourceStat.isFile() && targetLstat.isFile()) {
+        if (sourceStat.size !== targetLstat.size) return false;
+        const [sourceBuf, targetBuf] = await Promise.all([
+          NodeFSP.readFile(sourcePath),
+          NodeFSP.readFile(targetPath),
+        ]);
+        if (!sourceBuf.equals(targetBuf)) return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface HarnessConfigServiceOptions {
   readonly userHome?: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -231,7 +278,6 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
 
   const userHome = options?.userHome ?? NodeOS.homedir();
   const env = options?.env ?? process.env;
-  const platform = options?.platform ?? (yield* HostProcess.Platform);
   const statePath = path.join(serverConfig.stateDir, "harness-config.json");
   const globalSkillsDir = path.join(serverConfig.stateDir, "global-skills");
 
@@ -334,7 +380,10 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
     },
   );
 
-  const linkGlobalSkillToTarget = Effect.fn("HarnessConfigService.linkGlobalSkillToTarget")(
+  // Sync global skills as self-contained real directory copies inside each harness's skillsDir.
+  // Cross-directory symlinks pointing into ~/.t3/userdata/global-skills trip harness realpath
+  // protection boundaries (e.g. Antigravity's hardcoded system protection boundary on read_file).
+  const syncGlobalSkillToTarget = Effect.fn("HarnessConfigService.syncGlobalSkillToTarget")(
     function* (
       target: ResolvedHarnessTarget,
       name: string,
@@ -342,14 +391,14 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
       state: MutableHarnessConfigState,
       overwriteConflict: boolean,
     ) {
-      const linkPath = path.join(target.skillsDir, name);
+      const destPath = path.join(target.skillsDir, name);
       const keptList = ensureList(state.keptLocalSkillTargets, target.targetId);
       if (!overwriteConflict && keptList.includes(name)) {
         return "kept_local" as const;
       }
 
       const lstat = yield* Effect.tryPromise({
-        try: () => NodeFSP.lstat(linkPath),
+        try: () => NodeFSP.lstat(destPath),
         catch: () => undefined,
       }).pipe(Effect.orElseSucceed(() => undefined));
 
@@ -358,29 +407,38 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
       if (lstat) {
         if (lstat.isSymbolicLink()) {
           const rawTarget = yield* Effect.tryPromise({
-            try: () => NodeFSP.readlink(linkPath),
+            try: () => NodeFSP.readlink(destPath),
             catch: () => undefined,
           }).pipe(Effect.orElseSucceed(() => undefined));
-          const resolved = rawTarget ? path.resolve(path.dirname(linkPath), rawTarget) : undefined;
-          if (resolved === path.resolve(globalSkillPath)) {
-            return "synced" as const;
-          }
-          if (!overwriteConflict) {
+          const resolved = rawTarget ? path.resolve(path.dirname(destPath), rawTarget) : undefined;
+          const isLegacyGlobalLink = resolved === path.resolve(globalSkillPath);
+          if (!isLegacyGlobalLink && !overwriteConflict) {
             return "conflict" as const;
           }
           yield* Effect.tryPromise({
-            try: () => NodeFSP.rm(linkPath, { recursive: true, force: true }),
+            try: () => NodeFSP.rm(destPath, { recursive: true, force: true }),
             catch: (cause) =>
               new HarnessConfigError({
-                message: `Failed to replace existing skill link at ${linkPath}: ${String(cause)}`,
+                message: `Failed to replace existing skill link at ${destPath}: ${String(cause)}`,
               }),
           });
         } else if (copiedList.includes(name) || overwriteConflict) {
+          const alreadyMatches =
+            lstat.isDirectory() &&
+            (yield* Effect.tryPromise({
+              try: () => skillDirectoriesEqual(globalSkillPath, destPath, path),
+              catch: () => false,
+            }).pipe(Effect.orElseSucceed(() => false)));
+          if (alreadyMatches) {
+            addUnique(copiedList, name);
+            removeItem(keptList, name);
+            return "synced" as const;
+          }
           yield* Effect.tryPromise({
-            try: () => NodeFSP.rm(linkPath, { recursive: true, force: true }),
+            try: () => NodeFSP.rm(destPath, { recursive: true, force: true }),
             catch: (cause) =>
               new HarnessConfigError({
-                message: `Failed to replace existing skill at ${linkPath}: ${String(cause)}`,
+                message: `Failed to replace existing skill at ${destPath}: ${String(cause)}`,
               }),
           });
         } else {
@@ -397,24 +455,12 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
         ),
       );
 
-      const linkType = platform === "win32" ? "junction" : "dir";
-      const symlinkExit = yield* Effect.tryPromise({
-        try: () => NodeFSP.symlink(globalSkillPath, linkPath, linkType),
-        catch: (cause) =>
-          new HarnessConfigError({
-            message: `Failed to symlink skill "${name}": ${String(cause)}`,
-          }),
-      }).pipe(Effect.exit);
-
-      if (symlinkExit._tag === "Success") {
-        removeItem(copiedList, name);
-        removeItem(keptList, name);
-        return "synced" as const;
-      }
-
-      // Fallback to directory copy when symlink/junction is unavailable (e.g. restricted Windows environments).
       yield* Effect.tryPromise({
-        try: () => NodeFSP.cp(globalSkillPath, linkPath, { recursive: true }),
+        try: () =>
+          NodeFSP.cp(globalSkillPath, destPath, {
+            recursive: true,
+            dereference: true,
+          }),
         catch: (cause) =>
           new HarnessConfigError({
             message: `Failed to sync skill "${name}" to ${target.label}: ${String(cause)}`,
@@ -475,7 +521,7 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
       if (!exists) continue;
 
       for (const target of activeTargets) {
-        yield* linkGlobalSkillToTarget(target, skillName, globalSkillPath, state, false).pipe(
+        yield* syncGlobalSkillToTarget(target, skillName, globalSkillPath, state, false).pipe(
           Effect.orElseSucceed(() => "error" as const),
         );
       }
@@ -1033,8 +1079,8 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
                 }),
             });
           }
-          // Replace the source harness directory with a symlink to the canonical global copy.
-          yield* linkGlobalSkillToTarget(sourceTarget, skillName, globalSkillPath, state, true);
+          // Ensure the source harness directory is tracked as a managed copy of the canonical global store.
+          yield* syncGlobalSkillToTarget(sourceTarget, skillName, globalSkillPath, state, true);
         } else {
           const hasGlobal = yield* fileSystem
             .exists(path.join(globalSkillPath, "SKILL.md"))
@@ -1200,12 +1246,14 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
           );
           if (path.resolve(sourceDir) !== path.resolve(destPath)) {
             yield* Effect.tryPromise({
-              try: () =>
-                NodeFSP.cp(sourceDir, destPath, {
+              try: async () => {
+                await NodeFSP.rm(destPath, { recursive: true, force: true });
+                await NodeFSP.cp(sourceDir, destPath, {
                   recursive: true,
                   dereference: true,
                   force: true,
-                }),
+                });
+              },
               catch: (cause) =>
                 new HarnessConfigError({
                   message: `Failed to import skill "${skillName}": ${String(cause)}`,
@@ -1271,7 +1319,7 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
         }
         const globalSkillPath = path.join(globalSkillsDir, skillName);
         if (input.resolution === "overwrite_with_global") {
-          yield* linkGlobalSkillToTarget(target, skillName, globalSkillPath, state, true);
+          yield* syncGlobalSkillToTarget(target, skillName, globalSkillPath, state, true);
         } else {
           addUnique(ensureList(state.keptLocalSkillTargets, target.targetId), skillName);
         }
