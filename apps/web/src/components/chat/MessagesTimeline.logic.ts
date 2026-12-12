@@ -1802,6 +1802,7 @@ export function deriveMessagesTimelineRows(
     threadStartCheckpointAvailable?: boolean;
     historyGaps?: ReadonlyArray<ThreadHistoryGapSeam> | undefined;
     availableRevertTurnCounts?: ReadonlyMap<RunId | null, number> | undefined;
+    revertPredecessorRunIdByRunId?: ReadonlyMap<RunId, RunId> | undefined;
     worktreeSetup?: WorktreeSetupSnapshot | null;
     toolCallVisibility?: ToolCallVisibility;
     revealedMessageId?: MessageId | null;
@@ -1831,6 +1832,7 @@ export function deriveMessagesTimelineRows(
         threadStartCheckpointAvailable: input.threadStartCheckpointAvailable === true,
         unsettledRunId,
         availableRevertTurnCounts: input.availableRevertTurnCounts,
+        predecessorRunIdByRunId: input.revertPredecessorRunIdByRunId,
       })
     : new Map<MessageId, number>();
   const nextRows: MessagesTimelineRow[] = [];
@@ -2846,6 +2848,7 @@ function replaceStreamingMessageRows(
     expandedWorkGroupIds: previousExpandedGroups,
     pendingApprovalRequestIds: previousPendingApprovalRequestIds,
     availableRevertTurnCounts: previousAvailableRevertTurnCounts,
+    revertPredecessorRunIdByRunId: previousRevertPredecessorRunIdByRunId,
     ...previousContext
   } = previous.input;
   const {
@@ -2857,6 +2860,7 @@ function replaceStreamingMessageRows(
     expandedWorkGroupIds,
     pendingApprovalRequestIds,
     availableRevertTurnCounts,
+    revertPredecessorRunIdByRunId,
     ...context
   } = input;
   // Shell/checkpoint selectors rebuild summaries per event; compare contents.
@@ -2869,6 +2873,7 @@ function replaceStreamingMessageRows(
     !shallow(previousExpandedGroups, expandedWorkGroupIds) ||
     !shallow(previousPendingApprovalRequestIds, pendingApprovalRequestIds) ||
     !shallow(previousAvailableRevertTurnCounts, availableRevertTurnCounts) ||
+    !shallow(previousRevertPredecessorRunIdByRunId, revertPredecessorRunIdByRunId) ||
     !sameCheckpointSummaries(previousCheckpoints, turnDiffSummaries)
   ) {
     return null;

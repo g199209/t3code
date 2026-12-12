@@ -222,9 +222,10 @@ export const layer: Layer.Layer<
       if (intermediateBaseline && (restoreFiles || rewindHandoff?.delivery?.status !== "inline")) {
         return yield* invalidTarget();
       }
+      const isInlineHandoffBoundary = rewindHandoff?.delivery?.status === "inline";
       const targetOrdinal = checkpoint.appRunOrdinal ?? checkpoint.ordinalWithinScope;
       const rollbackTarget: ProviderAdapter.ProviderAdapterV2RollbackTarget =
-        targetOrdinal === 0 || intermediateBaseline
+        targetOrdinal === 0 || intermediateBaseline || isInlineHandoffBoundary
           ? {
               type: "thread_start",
               checkpointId: checkpoint.id,
@@ -511,7 +512,7 @@ export const layer: Layer.Layer<
                 ...snapshot.providerThread,
                 // Usage measured before the rewind counts discarded turns; the kept turns' reports remain.
                 contextUsage: null,
-                ...(intermediateBaseline
+                ...(intermediateBaseline || isInlineHandoffBoundary
                   ? { firstRunOrdinal: providerThread.firstRunOrdinal }
                   : {}),
                 lastRunOrdinal: targetOrdinal === 0 ? null : targetOrdinal,

@@ -7810,7 +7810,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
             const targetOrdinal = checkpoint.appRunOrdinal ?? checkpoint.ordinalWithinScope;
             let rewindHandoff: ProjectionCheckpointRollbackContext["rewindHandoff"];
-            if (scope.kind === "root_run" && isIntermediateCheckpointBaseline(checkpoint)) {
+            const intermediateBaseline = isIntermediateCheckpointBaseline(checkpoint);
+            if (
+              scope.kind === "root_run" &&
+              targetOrdinal > 0 &&
+              providerThread.firstRunOrdinal === targetOrdinal + 1
+            ) {
               const rows = yield* sql<{ source: string; handoff: string }>`
                 SELECT source.payload_json AS source, handoff.payload_json AS handoff
                 FROM orchestration_v2_projection_runs AS source
@@ -7819,8 +7824,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 JOIN orchestration_v2_projection_context_handoffs AS handoff
                   ON handoff.context_handoff_id = json_extract(destination.payload_json, '$.contextHandoffId')
                 WHERE source.thread_id = ${threadId} AND source.ordinal = ${targetOrdinal}
-                  AND source.status = 'failed' AND handoff.thread_id = source.thread_id
-                  AND json_extract(destination.payload_json, '$.rootNodeId') = ${checkpoint.nodeId}
+                  AND source.status IN ('completed', 'interrupted', 'cancelled', 'failed')
+                  AND handoff.thread_id = source.thread_id
+                  AND (
+                    ${intermediateBaseline ? 1 : 0} = 0
+                    OR json_extract(destination.payload_json, '$.rootNodeId') = ${checkpoint.nodeId}
+                  )
               `;
               if (rows[0] !== undefined) {
                 rewindHandoff = findProviderHandoffAtRewindBoundary(

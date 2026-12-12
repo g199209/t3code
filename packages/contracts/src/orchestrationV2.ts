@@ -1802,9 +1802,14 @@ export function findProviderHandoffAtRewindBoundary(
   predecessor: OrchestrationV2Run | undefined,
   handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>,
 ): OrchestrationV2ContextHandoff | undefined {
+  const isSettledPredecessor =
+    predecessor !== undefined &&
+    (predecessor.status === "completed" ||
+      predecessor.status === "interrupted" ||
+      predecessor.status === "cancelled" ||
+      predecessor.status === "failed");
   if (
-    predecessor?.status !== "failed" ||
-    predecessor.checkpointId !== null ||
+    !isSettledPredecessor ||
     predecessor.providerThreadId === null ||
     predecessor.providerThreadId === providerThread.id ||
     providerThread.firstRunOrdinal !== predecessor.ordinal + 1

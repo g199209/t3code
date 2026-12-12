@@ -371,6 +371,46 @@ describe("V2 session presentation", () => {
       expect(rewindTargets([1, 99, 100, 101], false)["user-100"]).toBe(99);
     });
 
+    it("resolves the top visible run in a paged window when predecessorRunIdByRunId is provided", () => {
+      expect(
+        Object.fromEntries(
+          deriveRevertTurnCountByUserMessageId({
+            timelineEntries: [4, 5].flatMap(turn),
+            checkpoints: [checkpoint(3), checkpoint(4), checkpoint(5)],
+            threadStartCheckpointAvailable: false,
+            availableRevertTurnCounts: new Map([
+              [null, 0],
+              [runId(3), 3],
+              [runId(4), 4],
+            ]),
+            predecessorRunIdByRunId: new Map([
+              [runId(4), runId(3)],
+              [runId(5), runId(4)],
+            ]),
+          }),
+        ),
+      ).toEqual({ "user-4": 3, "user-5": 4 });
+
+      // Still hides edit when the paged-out predecessor itself is not revertable.
+      expect(
+        Object.fromEntries(
+          deriveRevertTurnCountByUserMessageId({
+            timelineEntries: [4, 5].flatMap(turn),
+            checkpoints: [checkpoint(4), checkpoint(5)],
+            threadStartCheckpointAvailable: false,
+            availableRevertTurnCounts: new Map([
+              [null, 0],
+              [runId(4), 4],
+            ]),
+            predecessorRunIdByRunId: new Map([
+              [runId(4), runId(3)],
+              [runId(5), runId(4)],
+            ]),
+          }),
+        ),
+      ).toEqual({ "user-5": 4 });
+    });
+
     it("can edit a cancelled run but cannot target its checkpoint without a provider turn", () => {
       expect(
         Object.fromEntries(

@@ -13,6 +13,7 @@ import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import {
   planComposerTurn,
   deriveAvailableRevertTurnCounts,
+  deriveRevertPredecessorRunIdByRunId,
   deriveThreadPendingBackgroundTasks,
   snapshotComposerSend,
   resolveProactiveSubagentsOfferRevision,
@@ -881,11 +882,116 @@ describe("deriveAvailableRevertTurnCounts", () => {
     },
   );
 
+  it.each(["inline", "injected"] as const)(
+    "offers edit with file restore after a completed predecessor before a handoff (handoff=%s)",
+    (handoffDelivery) => {
+      const base = projection({ providerSessionId: ProviderSessionId.make("session") });
+      const [a, b, c] = [base.runs[0]!, base.runs[1]!, base.runs[2]!];
+      const handoffId = ContextHandoffId.make("handoff-completed");
+      const state: typeof base = {
+        ...base,
+        providerThreads: base.providerThreads.map((pt) => ({ ...pt, firstRunOrdinal: 2 })),
+        runs: [
+          {
+            ...a,
+            status: "completed",
+            checkpointId: CheckpointId.make("cp-1"),
+            providerThreadId: otherProviderThreadId,
+          },
+          { ...b, status: "completed", contextHandoffId: handoffId },
+          { ...c, status: "completed" },
+        ],
+        providerTurns: base.providerTurns
+          .filter(
+            (turn) =>
+              turn.runAttemptId !== b.activeAttemptId || turn.providerThreadId === providerThreadId,
+          )
+          .map((turn) =>
+            turn.runAttemptId === a.activeAttemptId
+              ? { ...turn, providerThreadId: otherProviderThreadId }
+              : turn,
+          ),
+        checkpoints: [
+          {
+            ...base.checkpoints[0]!,
+            id: CheckpointId.make("cp-1"),
+            scopeId: CheckpointScopeId.make("root"),
+            runId: a.id,
+            ordinalWithinScope: 1,
+            appRunOrdinal: 1,
+            status: "ready",
+          },
+          ...base.checkpoints.slice(1),
+        ],
+        contextHandoffs: [
+          {
+            id: handoffId,
+            threadId: base.thread.id,
+            createdAt: base.updatedAt,
+            updatedAt: base.updatedAt,
+            createdByProviderInstanceId: null,
+            summaryMessageId: null,
+            summaryText: "",
+            targetRunId: b.id,
+            toProviderThreadId: providerThreadId,
+            fromProviderThreadIds: [otherProviderThreadId],
+            coveredRunOrdinals: { from: 1, to: 1 },
+            strategy: "full_thread_summary",
+            status: "ready",
+            delivery: { nativeThreadId: "native", status: handoffDelivery, itemIds: [] },
+          },
+        ],
+      };
+      const available = deriveAvailableRevertTurnCounts(state);
+      expect(available.get(a.id)).toBe(handoffDelivery === "inline" ? 1 : undefined);
+      expect(available.get(b.id)).toBe(2);
+      const checkpoint = findRevertCheckpoint(state, 1);
+      expect(checkpoint?.id).toBe("cp-1");
+      expect(
+        rewindFileRestore({
+          projection: state,
+          checkpoint,
+          taskFolder: { projectIsWorktree: false },
+        }),
+      ).toBe("files");
+    },
+  );
+
   it("offers the thread start and runs whose latest turn is on the active provider thread", () => {
     const available = deriveAvailableRevertTurnCounts(
       projection({ providerSessionId: ProviderSessionId.make("session") }),
     );
     expect([...available.values()].toSorted()).toEqual([0, 1, 3]);
+  });
+});
+
+describe("deriveRevertPredecessorRunIdByRunId", () => {
+  it("maps non-rolled-back runs to their preceding executed run while skipping rolled-back and never-started cancelled runs", () => {
+    const run = (
+      ordinal: number,
+      status: string,
+      options?: { startedAt?: string | null; checkpointId?: string | null },
+    ) => ({
+      id: RunId.make(`run-${ordinal}`),
+      ordinal,
+      status,
+      startedAt: options?.startedAt === undefined ? now : options.startedAt,
+      checkpointId: options?.checkpointId ?? null,
+    });
+    const predecessors = deriveRevertPredecessorRunIdByRunId({
+      runs: [
+        run(1, "completed"),
+        run(2, "rolled_back"),
+        run(3, "cancelled", { startedAt: null, checkpointId: null }),
+        run(4, "failed"),
+        run(5, "completed"),
+      ],
+    } as unknown as ReturnType<typeof makeThreadProjectionFixture>);
+
+    expect(Object.fromEntries(predecessors)).toEqual({
+      "run-4": "run-1",
+      "run-5": "run-4",
+    });
   });
 });
 

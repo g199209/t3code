@@ -332,6 +332,7 @@ interface MessagesTimelineProps {
   supportsConversationRollback: boolean;
   threadStartCheckpointAvailable?: boolean;
   availableRevertTurnCounts?: ReadonlyMap<RunId | null, number> | undefined;
+  revertPredecessorRunIdByRunId?: ReadonlyMap<RunId, RunId> | undefined;
   onRevertToTurnCount: (targetTurnCount: number, messageId: MessageId) => void;
   onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   onSendAppMessage?: (text: string) => Promise<void>;
@@ -446,6 +447,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   supportsConversationRollback,
   threadStartCheckpointAvailable = false,
   availableRevertTurnCounts,
+  revertPredecessorRunIdByRunId,
   onRevertToTurnCount,
   onUseArtifactTemplate = NOOP_USE_ARTIFACT_TEMPLATE,
   onSendAppMessage,
@@ -749,6 +751,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     threadStartCheckpointAvailable,
     historyGaps: historyControls?.gaps?.length ? historyControls.gaps : undefined,
     availableRevertTurnCounts,
+    revertPredecessorRunIdByRunId,
     worktreeSetup,
     toolCallVisibility,
     revealedMessageId,

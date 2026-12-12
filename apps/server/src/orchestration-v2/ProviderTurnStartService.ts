@@ -188,7 +188,7 @@ export const findBaselineSourceOrdinal = Effect.fn("findBaselineSourceOrdinal")(
       owners.length > 0 &&
       owners.every((owner) => owner === previous.id) &&
       previous.checkpointId !== null &&
-      ["completed", "interrupted", "cancelled"].includes(previous.status)
+      ["completed", "interrupted", "cancelled", "failed"].includes(previous.status)
         ? (yield* readCheckpoints(previous.checkpointId)).checkpoints
         : [];
     return checkpoint?.status === "ready" &&

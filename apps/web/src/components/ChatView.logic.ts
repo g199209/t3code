@@ -1796,7 +1796,7 @@ export function deriveAvailableRevertTurnCounts(projection: ThreadStructure | nu
       providerThread.firstRunOrdinal === run.ordinal + 1 &&
       findProviderHandoffAtRewindBoundary(providerThread, run, projection.contextHandoffs)?.delivery
         ?.status === "inline" &&
-      findRevertCheckpoint(projection, run.ordinal)?.conversationOnly
+      findRevertCheckpoint(projection, run.ordinal) !== undefined
     ) {
       available.set(run.id, run.ordinal);
     }
@@ -1809,6 +1809,35 @@ export function deriveAvailableRevertTurnCounts(projection: ThreadStructure | nu
     if (providerTurn?.providerThreadId === providerThread.id) available.set(run.id, run.ordinal);
   }
   return available;
+}
+
+/** Maps each non-rolled-back run to its immediately preceding non-rolled-back run for paged history windows. */
+export function deriveRevertPredecessorRunIdByRunId(
+  projection: Pick<ThreadStructure, "runs"> | null,
+): ReadonlyMap<RunId, RunId> {
+  const predecessors = new Map<RunId, RunId>();
+  const rawRuns = projection?.runs;
+  if (!rawRuns || rawRuns.length < 2) return predecessors;
+  let sorted = true;
+  for (let index = 1; index < rawRuns.length; index += 1) {
+    if (rawRuns[index]!.ordinal < rawRuns[index - 1]!.ordinal) {
+      sorted = false;
+      break;
+    }
+  }
+  const runs = sorted ? rawRuns : [...rawRuns].toSorted((a, b) => a.ordinal - b.ordinal);
+  let previousRunId: RunId | null = null;
+  for (const run of runs) {
+    if (run.status === "rolled_back") continue;
+    if (run.status === "cancelled" && run.startedAt === null && run.checkpointId === null) {
+      continue;
+    }
+    if (previousRunId !== null) {
+      predecessors.set(run.id, previousRunId);
+    }
+    previousRunId = run.id;
+  }
+  return predecessors;
 }
 
 /** An imported native session is bound before it has messages or runs, and its cwd is fixed. */

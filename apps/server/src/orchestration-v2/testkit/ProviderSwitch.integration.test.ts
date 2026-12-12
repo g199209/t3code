@@ -747,7 +747,11 @@ describe("orchestration v2 provider switching", () => {
             before.runs.map((run) => run.status),
             ["failed", "completed", "completed"],
           );
-          assert.isNull(before.runs[0]!.checkpointId);
+          if (scenario.failOpenSession) {
+            assert.isNull(before.runs[0]!.checkpointId);
+          } else {
+            assert.isNotNull(before.runs[0]!.checkpointId);
+          }
           assert.equal(
             before.providerTurns.some(
               (turn) => turn.providerThreadId === before.runs[0]!.providerThreadId,
@@ -757,14 +761,27 @@ describe("orchestration v2 provider switching", () => {
           const [handoff] = before.contextHandoffs;
           assert.equal(handoff?.targetRunId, before.runs[1]!.id);
           assert.equal(handoff?.delivery?.status, "inline");
-          const checkpoint = before.checkpoints.find(
-            (record) => record.appRunOrdinal === null && record.ordinalWithinScope === 1,
-          )!;
-          assert.isTrue(
-            projectThreadProjectionForWire(before).checkpoints.find(
-              (record) => record.id === checkpoint.id,
-            )?.conversationOnly,
-          );
+          const checkpoint = scenario.failOpenSession
+            ? before.checkpoints.find(
+                (record) => record.appRunOrdinal === null && record.ordinalWithinScope === 1,
+              )!
+            : before.checkpoints.find(
+                (record) =>
+                  record.id === before.runs[0]!.checkpointId && record.appRunOrdinal === 1,
+              )!;
+          if (scenario.failOpenSession) {
+            assert.isTrue(
+              projectThreadProjectionForWire(before).checkpoints.find(
+                (record) => record.id === checkpoint.id,
+              )?.conversationOnly,
+            );
+          } else {
+            assert.isUndefined(
+              projectThreadProjectionForWire(before).checkpoints.find(
+                (record) => record.id === checkpoint.id,
+              )?.conversationOnly,
+            );
+          }
           const rollback = (restoreFiles: boolean) =>
             orchestrator.dispatch({
               type: "checkpoint.rollback",
@@ -777,8 +794,10 @@ describe("orchestration v2 provider switching", () => {
           const fs = yield* FileSystem.FileSystem;
           const file = (yield* Path.Path).join(cwd, "README.md");
           yield* fs.writeFileString(file, "keep workspace edits");
-          const denied = yield* Effect.flip(rollback(true));
-          assert.include(userFacingDispatchErrorMessage(denied), "no file checkpoint");
+          if (scenario.failOpenSession) {
+            const denied = yield* Effect.flip(rollback(true));
+            assert.include(userFacingDispatchErrorMessage(denied), "no file checkpoint");
+          }
           yield* rollback(false);
           yield* orchestrator.streamStoredEvents.pipe(
             Stream.filter(
@@ -1004,6 +1023,264 @@ describe("orchestration v2 provider switching", () => {
           ),
         );
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("edits the first handoff prompt after a completed predecessor with file restore", () =>
+    Effect.gen(function* () {
+      const name = "completed-predecessor-inline-handoff-rewind";
+      const cwd = yield* checkpointWorkspace(name);
+      const fs = yield* FileSystem.FileSystem;
+      const file = (yield* Path.Path).join(cwd, "README.md");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const rollbackTargets: Array<ProviderAdapter.ProviderAdapterV2RollbackTarget> = [];
+      const source = CODEX_MODEL_SELECTION;
+      const target = CLAUDE_MODEL_SELECTION;
+      const registry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: source.instanceId,
+          driver: CODEX_DRIVER,
+          capabilities: CodexProviderCapabilitiesV2,
+          modelSelection: source,
+          responseByRunOrdinal: { 1: "completed on source" },
+          capturedTurns,
+        }),
+        makeTestAdapter({
+          instanceId: target.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: target,
+          responseByRunOrdinal: { 4: "edited reply on target" },
+          capturedTurns,
+          rollback: "truncates",
+          rollbackTargets,
+        }),
+      ]);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId,
+          createdBy: "user",
+          creationSource: "web",
+          title: name,
+          modelSelection: source,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        const send = Effect.fnUntraced(function* (text: string, modelSelection: ModelSelection) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(text),
+            threadId,
+            messageId: MessageId.make(text),
+            createdBy: "user",
+            creationSource: "web",
+            text,
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* waitForIdle(threadId);
+          yield* worker.drain();
+        });
+        yield* fs.writeFileString(file, "after run 1");
+        yield* send("retain my teal notebook", source);
+        yield* fs.writeFileString(file, "after run 2");
+        yield* send("original destination", target);
+        yield* send("discard later prompt", target);
+
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          before.runs.map((run) => run.status),
+          ["completed", "completed", "completed"],
+        );
+        const checkpoint = before.checkpoints.find(
+          (record) => record.id === before.runs[0]!.checkpointId && record.appRunOrdinal === 1,
+        )!;
+        assert.isDefined(checkpoint);
+        assert.isUndefined(
+          projectThreadProjectionForWire(before).checkpoints.find(
+            (record) => record.id === checkpoint.id,
+          )?.conversationOnly,
+        );
+
+        yield* orchestrator.dispatch({
+          type: "checkpoint.rollback",
+          threadId,
+          commandId: CommandId.make("rewind-completed-handoff"),
+          checkpointId: checkpoint.id,
+          scopeId: checkpoint.scopeId,
+          restoreFiles: true,
+        });
+        yield* orchestrator.streamStoredEvents.pipe(
+          Stream.filter(
+            ({ event }) =>
+              (event.type === "run.updated" &&
+                event.payload.ordinal === 3 &&
+                event.payload.status === "rolled_back") ||
+              (event.type === "thread.metadata-updated" && event.payload.rollbackFailure != null),
+          ),
+          Stream.runHead,
+        );
+        yield* worker.drain();
+
+        assert.equal(yield* fs.readFileString(file), "after run 1");
+        assert.deepEqual(rollbackTargets, [
+          { type: "thread_start", checkpointId: checkpoint.id, appRunOrdinal: 0 },
+        ]);
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          after.runs.map((run) => run.status),
+          ["completed", "rolled_back", "rolled_back"],
+        );
+        assert.isUndefined(after.contextHandoffs[0]?.delivery);
+
+        yield* send("edited destination", target);
+        const turns = yield* Ref.get(capturedTurns);
+        const edited = turns.at(-1)!;
+        assert.include(edited.text, "retain my teal notebook");
+        assert.include(edited.text, "edited destination");
+        assert.notInclude(edited.text, "original destination");
+        assert.notInclude(edited.text, "discard later prompt");
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name,
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly" },
+              },
+            },
+            registry,
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("edits a same-provider prompt following a mid-turn failed run", () =>
+    Effect.gen(function* () {
+      const name = "same-provider-failed-run-checkpoint-rewind";
+      const cwd = yield* checkpointWorkspace(name);
+      const fs = yield* FileSystem.FileSystem;
+      const file = (yield* Path.Path).join(cwd, "README.md");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const rollbackTargets: Array<ProviderAdapter.ProviderAdapterV2RollbackTarget> = [];
+      const model = CLAUDE_MODEL_SELECTION;
+      const registry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: model.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: model,
+          responseByRunOrdinal: {},
+          failedRunOrdinals: new Set([2]),
+          capturedTurns,
+          rollback: "truncates",
+          rollbackTargets,
+        }),
+      ]);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId,
+          createdBy: "user",
+          creationSource: "web",
+          title: name,
+          modelSelection: model,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        const send = Effect.fnUntraced(function* (text: string) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(text),
+            threadId,
+            messageId: MessageId.make(text),
+            createdBy: "user",
+            creationSource: "web",
+            text,
+            attachments: [],
+            modelSelection: model,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* waitForIdle(threadId);
+          yield* worker.drain();
+        });
+        yield* send("first ok turn");
+        yield* fs.writeFileString(file, "partial work before failure");
+        yield* send("mid-turn failed turn");
+        yield* fs.writeFileString(file, "later turn edit");
+        yield* send("continue after failure");
+
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          before.runs.map((run) => run.status),
+          ["completed", "failed", "completed"],
+        );
+        const failedRunCheckpoint = before.checkpoints.find(
+          (record) => record.id === before.runs[1]!.checkpointId && record.appRunOrdinal === 2,
+        )!;
+        assert.isDefined(failedRunCheckpoint);
+
+        yield* orchestrator.dispatch({
+          type: "checkpoint.rollback",
+          threadId,
+          commandId: CommandId.make("rewind-to-failed-run"),
+          checkpointId: failedRunCheckpoint.id,
+          scopeId: failedRunCheckpoint.scopeId,
+          restoreFiles: true,
+        });
+        yield* orchestrator.streamStoredEvents.pipe(
+          Stream.filter(
+            ({ event }) =>
+              (event.type === "run.updated" &&
+                event.payload.ordinal === 3 &&
+                event.payload.status === "rolled_back") ||
+              (event.type === "thread.metadata-updated" && event.payload.rollbackFailure != null),
+          ),
+          Stream.runHead,
+        );
+        yield* worker.drain();
+
+        assert.equal(yield* fs.readFileString(file), "partial work before failure");
+        assert.equal(rollbackTargets.length, 1);
+        assert.equal(rollbackTargets[0]!.type, "provider_turn");
+        assert.equal(rollbackTargets[0]!.appRunOrdinal, 2);
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          after.runs.map((run) => run.status),
+          ["completed", "failed", "rolled_back"],
+        );
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name,
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly" },
+              },
+            },
+            registry,
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.live.each([

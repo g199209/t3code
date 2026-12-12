@@ -882,12 +882,14 @@ export const layer: Layer.Layer<
         const checkpointCaptureCommandId = CommandId.make(
           `command:effect:checkpoint.capture:${input.run.id}`,
         );
-        // Stopped runs capture rollback points for the next message; enqueue before later starts on this effect lane.
+        // Settled runs (including mid-turn failures whose prompt was consumed) capture rollback
+        // points for the next message; enqueue before later starts on this effect lane.
         const finalization = {
           effects:
             input.terminal.status === "completed" ||
             input.terminal.status === "interrupted" ||
-            input.terminal.status === "cancelled"
+            input.terminal.status === "cancelled" ||
+            (input.terminal.status === "failed" && input.terminal.promptDropped !== true)
               ? [
                   {
                     id: `effect:checkpoint.capture:${input.run.id}`,
