@@ -3062,7 +3062,10 @@ export const layerWithOptions = (
                 }),
               ),
               Effect.andThen(
-                isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
+                input.sourceProviderInstanceId !== undefined &&
+                  input.sourceProviderInstanceId !== runtime.instanceId
+                  ? Effect.succeed(false)
+                  : isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
               ),
               Effect.flatMap((loaded) =>
                 loaded

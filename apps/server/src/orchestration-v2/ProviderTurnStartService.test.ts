@@ -1207,18 +1207,22 @@ function makeLocalCommandHarness(input: {
     updatedAt: now,
     lastError: null,
   };
+  const fallbackResumeThread = vi.fn<
+    ProviderAdapter.ProviderAdapterV2SessionRuntime["resumeThread"]
+  >(() =>
+    Effect.fail(
+      input.resumeFailure ??
+        new ProviderAdapter.ProviderAdapterEventStreamError({
+          driver: providerThread.driver,
+          providerSessionId,
+          cause: "native thread is gone",
+        }),
+    ),
+  );
   const resumeFallbackSession = {
     driver: providerThread.driver,
     providerSession,
-    resumeThread: () =>
-      Effect.fail(
-        input.resumeFailure ??
-          new ProviderAdapter.ProviderAdapterEventStreamError({
-            driver: providerThread.driver,
-            providerSessionId,
-            cause: "native thread is gone",
-          }),
-      ),
+    resumeThread: fallbackResumeThread,
     ensureThread: fallbackEnsureThread,
   };
   const startTurn = vi.fn((_turn: ProviderAdapter.ProviderAdapterV2TurnInput) => Effect.void);
@@ -1359,15 +1363,19 @@ function makeLocalCommandHarness(input: {
   const prepareProviderHandoff = vi.fn<
     ContextHandoffService.ContextHandoffServiceV2["Service"]["prepareProviderHandoff"]
   >((handoff) =>
-    input.sideChat?.nativeForkFrom === undefined
+    input.sideChat?.nativeForkFrom === undefined && input.resumeFailure === undefined
       ? Effect.die("history read must fail first")
       : Effect.succeed({
           ...handoff,
-          id: ContextHandoffId.make("side-chat-fork-context"),
+          id: ContextHandoffId.make(
+            input.resumeFailure !== undefined
+              ? "resume-fallback-context"
+              : "side-chat-fork-context",
+          ),
           createdByProviderInstanceId: handoff.toProviderInstanceId,
           status: "ready",
           summaryMessageId: null,
-          summaryText: "PARENT_HISTORY",
+          summaryText: input.resumeFailure !== undefined ? "RECOVERED_SUMMARY" : "PARENT_HISTORY",
           updatedAt: handoff.createdAt,
         }),
   );
@@ -1440,7 +1448,9 @@ function makeLocalCommandHarness(input: {
             }),
         }),
         IdAllocator.layer,
-        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
+          allocate: () => Effect.succeed(1),
+        }),
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
           runForThread: input.runSetup ?? (() => Effect.succeed({ status: "no-script" })),
         }),
@@ -1488,7 +1498,9 @@ function makeLocalCommandHarness(input: {
           getThread,
           getRun,
           getTurnStartHistory: () =>
-            input.sideChat !== undefined || input.previousTurn !== undefined
+            input.sideChat !== undefined ||
+            input.previousTurn !== undefined ||
+            input.historyReadFailureAfterFallback === undefined
               ? Effect.succeed([])
               : Effect.fail(
                   new ProjectionStore.ProjectionStoreReadError({
@@ -1499,6 +1511,7 @@ function makeLocalCommandHarness(input: {
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           open,
+          forgetLoadedProviderThread: () => Effect.void,
           get: () =>
             Effect.succeed(
               input.previousTurn?.liveSession === false
@@ -1544,6 +1557,7 @@ function makeLocalCommandHarness(input: {
     markSetupPending,
     setupDone,
     open,
+    fallbackResumeThread,
     fallbackEnsureThread,
     writeIfRunCurrent,
     startRootRun,
@@ -2903,4 +2917,97 @@ effectIt.effect.each([
       expect.objectContaining({ sentByPerson: false }),
     );
   }),
+);
+
+effectIt.effect(
+  "passes sourceProviderInstanceId on cross-account resume and emits an explicit system_notice when it falls back to summary handoff",
+  () =>
+    Effect.gen(function* () {
+      const failureDetail =
+        "Native Antigravity session database was rejected by the target account";
+      const harness = makeLocalCommandHarness({
+        text: "Continue on backup account",
+        goalDriver: "antigravity",
+        resumeFailure: new ProviderAdapter.ProviderAdapterResumeThreadError({
+          driver: ProviderDriverKind.make("antigravity"),
+          providerSessionId: ProviderSessionId.make("new-provider-session"),
+          providerThreadId: ProviderThreadId.make("new-provider-thread"),
+          cause: new Error(failureDetail),
+        }),
+      });
+      const initial = harness.projection();
+      const currentRun = initial.runs[0]!;
+      const currentAttempt = initial.attempts[0]!;
+      const previousRunId = RunId.make("previous-account-run");
+      const previousAttemptId = RunAttemptId.make("previous-account-attempt");
+      const previousNodeId = NodeId.make("previous-account-node");
+      const previousMessageId = MessageId.make("previous-account-message");
+      harness.setProjection({
+        ...initial,
+        runs: [
+          {
+            ...currentRun,
+            id: previousRunId,
+            ordinal: 1,
+            providerInstanceId: harness.oldInstanceId,
+            modelSelection: {
+              ...currentRun.modelSelection,
+              instanceId: harness.oldInstanceId,
+            },
+            userMessageId: previousMessageId,
+            rootNodeId: previousNodeId,
+            activeAttemptId: previousAttemptId,
+            status: "completed",
+            startedAt: currentRun.requestedAt,
+            completedAt: currentRun.requestedAt,
+          },
+          {
+            ...currentRun,
+            ordinal: 2,
+          },
+        ],
+        attempts: [
+          {
+            ...currentAttempt,
+            id: previousAttemptId,
+            runId: previousRunId,
+            rootNodeId: previousNodeId,
+            providerInstanceId: harness.oldInstanceId,
+            nativeThreadId: "native-resume-thread",
+            status: "completed",
+            startedAt: currentRun.requestedAt,
+            completedAt: currentRun.requestedAt,
+          },
+          currentAttempt,
+        ],
+      });
+
+      yield* harness.start;
+
+      expect(harness.fallbackResumeThread).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          sourceProviderInstanceId: harness.oldInstanceId,
+        }),
+      );
+      expect(harness.fallbackEnsureThread).toHaveBeenCalledOnce();
+      const projection = harness.projection();
+      const notice = projection.turnItems.find((item) => item.type === "system_notice");
+      expect(notice).toBeDefined();
+      expect(notice?.type === "system_notice" ? notice.title : undefined).toBe(
+        "Cross-account native resume failed",
+      );
+      expect(notice?.type === "system_notice" ? notice.message : undefined).toContain(
+        String(harness.oldInstanceId),
+      );
+      expect(notice?.type === "system_notice" ? notice.message : undefined).toContain(
+        String(currentRun.providerInstanceId),
+      );
+      expect(notice?.type === "system_notice" ? notice.message : undefined).toContain(
+        failureDetail,
+      );
+      const handoff = projection.turnItems.find((item) => item.type === "handoff");
+      expect(handoff?.type === "handoff" ? handoff.fromProviderInstanceIds : undefined).toEqual([
+        harness.oldInstanceId,
+      ]);
+    }),
 );

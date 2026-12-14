@@ -1,4 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- node:sqlite reads the native session database read-only.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
@@ -198,4 +201,214 @@ export const retireAntigravityRuntimeTempDirs = Effect.fn("retireAntigravityRunt
     );
   },
   Effect.catch(() => warnRuntimeTempLeftovers.pipe(Effect.as(Effect.void))),
+);
+
+export class AntigravitySessionTransferError extends Schema.TaggedError<AntigravitySessionTransferError>()(
+  "AntigravitySessionTransferError",
+  {
+    sessionId: Schema.String,
+    detail: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+function uniqueSyncSuffix(): string {
+  return `sync-${process.pid}-${NodeCrypto.randomUUID().slice(0, 8)}`;
+}
+
+async function copyFileAtomically(
+  sourcePath: string,
+  targetPath: string,
+  mode = 0o600,
+): Promise<void> {
+  const stagedPath = NodePath.join(
+    NodePath.dirname(targetPath),
+    `.${NodePath.basename(targetPath)}.${uniqueSyncSuffix()}`,
+  );
+  try {
+    await NodeFSP.copyFile(sourcePath, stagedPath);
+    await NodeFSP.chmod(stagedPath, mode).catch(() => undefined);
+    await NodeFSP.rename(stagedPath, targetPath);
+  } catch (error) {
+    await NodeFSP.rm(stagedPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function copyDirectoryAtomically(sourcePath: string, targetPath: string): Promise<void> {
+  const parent = NodePath.dirname(targetPath);
+  const base = NodePath.basename(targetPath);
+  const suffix = uniqueSyncSuffix();
+  const stagedPath = NodePath.join(parent, `.${base}.${suffix}`);
+  const backupPath = NodePath.join(parent, `.${base}.bak-${suffix}`);
+  let movedTargetToBackup = false;
+  try {
+    await NodeFSP.cp(sourcePath, stagedPath, {
+      recursive: true,
+      dereference: true,
+      errorOnExist: true,
+    });
+    const targetExists = await NodeFSP.lstat(targetPath)
+      .then(() => true)
+      .catch(() => false);
+    if (targetExists) {
+      await NodeFSP.rename(targetPath, backupPath);
+      movedTargetToBackup = true;
+    }
+    await NodeFSP.rename(stagedPath, targetPath);
+    if (movedTargetToBackup) {
+      await NodeFSP.rm(backupPath, { recursive: true, force: true }).catch(() => undefined);
+    }
+  } catch (error) {
+    if (movedTargetToBackup) {
+      await NodeFSP.rename(backupPath, targetPath).catch(() => undefined);
+    }
+    await NodeFSP.rm(stagedPath, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Copies a single Antigravity native session (`.db` merged via read-only `VACUUM INTO`, plus
+ * `brain/<id>` and `annotations/<id>.pbtxt`) from one account's profile directory to another so
+ * the target account can `session/load` the exact native trajectory losslessly.
+ */
+export const syncAntigravitySessionFiles = Effect.fn("syncAntigravitySessionFiles")(
+  function* (input: {
+    readonly sourceProfileDirectory: string;
+    readonly targetProfileDirectory: string;
+    readonly sessionId: string;
+  }) {
+    const { sourceProfileDirectory, targetProfileDirectory, sessionId } = input;
+    if (!isNativeSessionId(sessionId)) {
+      return yield* new AntigravitySessionTransferError({
+        sessionId,
+        detail: `Cannot transfer Antigravity session "${sessionId}": invalid native session ID.`,
+      });
+    }
+    const sourceRoot = yield* Effect.promise(() => antigravityProfileRoot(sourceProfileDirectory));
+    if (sourceRoot === undefined) {
+      return yield* new AntigravitySessionTransferError({
+        sessionId,
+        detail: `Source Antigravity profile directory does not exist for session ${sessionId}.`,
+      });
+    }
+    yield* Effect.tryPromise({
+      try: () => NodeFSP.mkdir(targetProfileDirectory, { recursive: true, mode: 0o700 }),
+      catch: (cause) =>
+        new AntigravitySessionTransferError({
+          sessionId,
+          detail: `Could not prepare target Antigravity profile directory for session ${sessionId}.`,
+          cause,
+        }),
+    });
+    const targetRoot = yield* Effect.promise(() => antigravityProfileRoot(targetProfileDirectory));
+    if (targetRoot === undefined) {
+      return yield* new AntigravitySessionTransferError({
+        sessionId,
+        detail: `Could not resolve target Antigravity profile directory for session ${sessionId}.`,
+      });
+    }
+    if (sourceRoot === targetRoot) {
+      return;
+    }
+
+    const sourceDb = yield* Effect.promise(() =>
+      antigravityManagedPath(
+        sourceRoot,
+        ["antigravity-acp", "conversations", `${sessionId}.db`],
+        "file",
+      ),
+    );
+    if (sourceDb === undefined) {
+      return yield* new AntigravitySessionTransferError({
+        sessionId,
+        detail: `Native Antigravity session database (${sessionId}.db) was not found in the previous account profile.`,
+      });
+    }
+
+    const targetAcpDir = NodePath.join(targetRoot, "antigravity-acp");
+    const targetConversationsDir = NodePath.join(targetAcpDir, "conversations");
+    const targetBrainDir = NodePath.join(targetAcpDir, "brain");
+    const targetAnnotationsDir = NodePath.join(targetAcpDir, "annotations");
+
+    yield* Effect.tryPromise({
+      try: async () => {
+        await NodeFSP.mkdir(targetConversationsDir, { recursive: true, mode: 0o700 });
+        const targetDbPath = NodePath.join(targetConversationsDir, `${sessionId}.db`);
+        const stagedDbPath = NodePath.join(
+          targetConversationsDir,
+          `.${sessionId}.db.${uniqueSyncSuffix()}`,
+        );
+
+        let database: NodeSqlite.DatabaseSync | undefined;
+        try {
+          database = new NodeSqlite.DatabaseSync(sourceDb.path, { readOnly: true });
+          database.exec("PRAGMA busy_timeout = 2000");
+          database.prepare("VACUUM INTO ?").run(stagedDbPath);
+        } catch (error) {
+          await NodeFSP.rm(stagedDbPath, { force: true }).catch(() => undefined);
+          throw error;
+        } finally {
+          database?.close();
+        }
+
+        try {
+          for (const suffix of ["-wal", "-shm", "-journal"]) {
+            await NodeFSP.rm(`${targetDbPath}${suffix}`, { force: true }).catch(() => undefined);
+          }
+          await NodeFSP.chmod(stagedDbPath, 0o600).catch(() => undefined);
+          await NodeFSP.rename(stagedDbPath, targetDbPath);
+        } catch (error) {
+          await NodeFSP.rm(stagedDbPath, { force: true }).catch(() => undefined);
+          throw error;
+        }
+
+        const sourceMeta = await antigravityManagedPath(
+          sourceRoot,
+          ["antigravity-acp", "conversations", `${sessionId}.meta`],
+          "file",
+        );
+        if (sourceMeta !== undefined) {
+          await copyFileAtomically(
+            sourceMeta.path,
+            NodePath.join(targetConversationsDir, `${sessionId}.meta`),
+          );
+        }
+
+        const sourceBrain = await antigravityManagedPath(
+          sourceRoot,
+          ["antigravity-acp", "brain", sessionId],
+          "directory",
+        );
+        if (sourceBrain !== undefined) {
+          await NodeFSP.mkdir(targetBrainDir, { recursive: true, mode: 0o700 });
+          await copyDirectoryAtomically(sourceBrain.path, NodePath.join(targetBrainDir, sessionId));
+        }
+
+        const sourceAnnotation = await antigravityManagedPath(
+          sourceRoot,
+          ["antigravity-acp", "annotations", `${sessionId}.pbtxt`],
+          "file",
+        );
+        if (sourceAnnotation !== undefined) {
+          await NodeFSP.mkdir(targetAnnotationsDir, { recursive: true, mode: 0o700 });
+          await copyFileAtomically(
+            sourceAnnotation.path,
+            NodePath.join(targetAnnotationsDir, `${sessionId}.pbtxt`),
+          );
+        }
+      },
+      catch: (cause) =>
+        new AntigravitySessionTransferError({
+          sessionId,
+          detail: `Failed to copy native Antigravity session ${sessionId} between account profiles: ${cause instanceof Error ? cause.message : String(cause)}`,
+          cause,
+        }),
+    });
+  },
 );

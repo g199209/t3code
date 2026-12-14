@@ -80,8 +80,10 @@ import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshot
 import {
   removeAntigravitySessionFiles,
   retireAntigravityRuntimeTempDirs,
+  syncAntigravitySessionFiles,
 } from "../acp/AntigravitySessionFiles.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
   makeAntigravityAdapterV2,
@@ -483,10 +485,16 @@ export const AntigravityDriver: ProviderDriver<
       );
       yield* Effect.forkScoped(removeRetired);
     }
-    const continuationIdentity = defaultProviderContinuationIdentity({
-      driverKind: DRIVER,
-      instanceId,
-    });
+    const continuationIdentity =
+      auth.authMethod === "oauth-personal" || auth.authMethod === "oauth-business"
+        ? {
+            driverKind: DRIVER,
+            continuationKey: `${DRIVER}:shared:${auth.authMethod}`,
+          }
+        : defaultProviderContinuationIdentity({
+            driverKind: DRIVER,
+            instanceId,
+          });
     const stampIdentity = withInstanceIdentity({
       instanceId,
       driverKind: DRIVER,
@@ -1188,6 +1196,34 @@ export const AntigravityDriver: ProviderDriver<
         ),
       ),
       profileDirectory,
+      prepareSessionForResume: ({ sessionId, sourceProviderInstanceId }) =>
+        sourceProviderInstanceId === undefined || sourceProviderInstanceId === instanceId
+          ? Effect.void
+          : resolveAntigravityInstanceDirectories(
+              host.paths.stateDir,
+              sourceProviderInstanceId,
+            ).pipe(
+              Effect.provideService(Digest.Digest, digest),
+              Effect.provideService(Path.Path, path),
+              Effect.flatMap((sourceDirectories) =>
+                syncAntigravitySessionFiles({
+                  sourceProfileDirectory: sourceDirectories.profile,
+                  targetProfileDirectory: profileDirectory,
+                  sessionId,
+                }),
+              ),
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: DRIVER,
+                    detail:
+                      cause instanceof Error
+                        ? cause.message
+                        : `Could not sync Antigravity session ${sessionId} from ${sourceProviderInstanceId}.`,
+                    cause,
+                  }),
+              ),
+            ),
       onSessionStarted: (started, cwd, session) =>
         provider
           .onSessionStarted(started, cwd, session)

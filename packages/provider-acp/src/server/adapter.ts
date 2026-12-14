@@ -483,6 +483,11 @@ export interface AcpAdapterV2Flavor {
     turnStart?: AcpPromptOutcomeCheck,
   ) => Effect.Effect<AcpPromptOutcomeCheck>;
   readonly requiresSignIn?: (cause: unknown) => boolean;
+  /** Runs before `session/load` when resuming a native session (e.g. syncing cross-account session files). */
+  readonly prepareSessionForResume?: (input: {
+    readonly sessionId: string;
+    readonly sourceProviderInstanceId?: ProviderInstanceId;
+  }) => Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   /**
    * Runs before attachment paths, T3 instructions and native slash-command detection,
    * so a rewrite can turn the user's text into a native command.
@@ -12604,6 +12609,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               readonly providerThread: OrchestrationV2ProviderThread;
               readonly modelSelection?: ModelSelection;
               readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+              readonly sourceProviderInstanceId?: ProviderInstanceId;
             }) {
               if (threadInput.providerThread.status === "error") {
                 // A broken turn left this native history unusable; the caller recovers in a fresh session.
@@ -12624,7 +12630,24 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
                     threadInput.providerThread.appThreadId,
                   ).pipe(Effect.tapError(() => restorePreviousItemIdentity));
-                  if ((yield* Ref.get(activeSessionId)) !== sessionId || restartAfterInterrupt) {
+                  const crossAccountResume =
+                    threadInput.sourceProviderInstanceId !== undefined &&
+                    threadInput.sourceProviderInstanceId !== options.instanceId;
+                  if (
+                    (yield* Ref.get(activeSessionId)) !== sessionId ||
+                    restartAfterInterrupt ||
+                    crossAccountResume
+                  ) {
+                    if (flavor.prepareSessionForResume !== undefined) {
+                      yield* flavor
+                        .prepareSessionForResume({
+                          sessionId,
+                          ...(threadInput.sourceProviderInstanceId === undefined
+                            ? {}
+                            : { sourceProviderInstanceId: threadInput.sourceProviderInstanceId }),
+                        })
+                        .pipe(Effect.tapError(() => restorePreviousItemIdentity));
+                    }
                     yield* Ref.set(snapshot, emptySnapshotState());
                     const activated = yield* activateSession(
                       sessionId,

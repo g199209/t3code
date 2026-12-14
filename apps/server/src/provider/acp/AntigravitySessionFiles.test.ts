@@ -9,8 +9,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import {
+  AntigravitySessionTransferError,
   removeAntigravitySessionFiles,
   retireAntigravityRuntimeTempDirs,
+  syncAntigravitySessionFiles,
 } from "./AntigravitySessionFiles.ts";
 
 const SESSION_ID = "047c62f6-607b-44db-bfbe-f83b67e9e8b1";
@@ -186,6 +188,108 @@ it.layer(NodeServices.layer)("retireAntigravityRuntimeTempDirs", (it) => {
 
       yield* removeRetired;
       expect((yield* fs.readDirectory(parent)).toSorted()).toEqual(["other-instance"]);
+    }),
+  );
+});
+
+it.layer(NodeServices.layer)("syncAntigravitySessionFiles", (it) => {
+  it.effect(
+    "copies WAL-committed session DB, brain directory, and annotations between account profiles and overwrites stale target copies",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-sync-" });
+        const sourceProfile = path.join(root, "account-a");
+        const targetProfile = path.join(root, "account-b");
+        const srcAcp = path.join(sourceProfile, "antigravity-acp");
+        const dstAcp = path.join(targetProfile, "antigravity-acp");
+
+        yield* fs.makeDirectory(path.join(srcAcp, "conversations"), { recursive: true });
+        yield* fs.makeDirectory(path.join(srcAcp, "brain", SESSION_ID), { recursive: true });
+        yield* fs.makeDirectory(path.join(srcAcp, "annotations"), { recursive: true });
+
+        // Leave an uncheckpointed WAL write in account-a's DB.
+        const srcDbPath = path.join(srcAcp, "conversations", `${SESSION_ID}.db`);
+        const writer = new NodeSqlite.DatabaseSync(srcDbPath);
+        try {
+          writer.exec(
+            "PRAGMA journal_mode=WAL; CREATE TABLE steps (idx INTEGER PRIMARY KEY, payload TEXT);",
+          );
+          writer.prepare("INSERT INTO steps (idx, payload) VALUES (?, ?)").run(1, "from-account-a");
+          yield* fs.writeFileString(
+            path.join(srcAcp, "brain", SESSION_ID, "note.md"),
+            "latest-brain",
+          );
+          yield* fs.writeFileString(
+            path.join(srcAcp, "annotations", `${SESSION_ID}.pbtxt`),
+            "ann-a",
+          );
+
+          // Pre-populate stale data + stale WAL/SHM in account-b (simulating A -> B -> A round-trip).
+          yield* fs.makeDirectory(path.join(dstAcp, "conversations"), { recursive: true });
+          yield* fs.makeDirectory(path.join(dstAcp, "brain", SESSION_ID), { recursive: true });
+          const dstDbPath = path.join(dstAcp, "conversations", `${SESSION_ID}.db`);
+          const stale = new NodeSqlite.DatabaseSync(dstDbPath);
+          try {
+            stale.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, payload TEXT);");
+            stale.prepare("INSERT INTO steps (idx, payload) VALUES (?, ?)").run(0, "stale-copy");
+          } finally {
+            stale.close();
+          }
+          yield* fs.writeFileString(`${dstDbPath}-wal`, "stale-wal");
+          yield* fs.writeFileString(`${dstDbPath}-shm`, "stale-shm");
+          yield* fs.writeFileString(path.join(dstAcp, "brain", SESSION_ID, "stale.md"), "old");
+
+          yield* syncAntigravitySessionFiles({
+            sourceProfileDirectory: sourceProfile,
+            targetProfileDirectory: targetProfile,
+            sessionId: SESSION_ID,
+          });
+        } finally {
+          writer.close();
+        }
+
+        const dstDbPath = path.join(dstAcp, "conversations", `${SESSION_ID}.db`);
+        expect(yield* fs.exists(`${dstDbPath}-wal`)).toBe(false);
+        expect(yield* fs.exists(`${dstDbPath}-shm`)).toBe(false);
+
+        const reader = new NodeSqlite.DatabaseSync(dstDbPath, { readOnly: true });
+        try {
+          const rows = reader.prepare("SELECT idx, payload FROM steps ORDER BY idx").all();
+          expect(rows).toEqual([{ idx: 1, payload: "from-account-a" }]);
+        } finally {
+          reader.close();
+        }
+        expect(yield* fs.readFileString(path.join(dstAcp, "brain", SESSION_ID, "note.md"))).toBe(
+          "latest-brain",
+        );
+        expect(yield* fs.exists(path.join(dstAcp, "brain", SESSION_ID, "stale.md"))).toBe(false);
+        expect(
+          yield* fs.readFileString(path.join(dstAcp, "annotations", `${SESSION_ID}.pbtxt`)),
+        ).toBe("ann-a");
+      }),
+  );
+
+  it.effect("fails explicitly with AntigravitySessionTransferError when source DB is missing", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-sync-missing-" });
+      const sourceProfile = path.join(root, "account-a");
+      const targetProfile = path.join(root, "account-b");
+      yield* fs.makeDirectory(path.join(sourceProfile, "antigravity-acp", "conversations"), {
+        recursive: true,
+      });
+
+      const error = yield* syncAntigravitySessionFiles({
+        sourceProfileDirectory: sourceProfile,
+        targetProfileDirectory: targetProfile,
+        sessionId: SESSION_ID,
+      }).pipe(Effect.flip);
+
+      expect(error).toBeInstanceOf(AntigravitySessionTransferError);
+      expect(error.message).toContain(`${SESSION_ID}.db`);
     }),
   );
 });
