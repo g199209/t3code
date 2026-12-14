@@ -149,6 +149,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -158,6 +159,7 @@ import {
   type ComponentPropsWithRef,
   type Dispatch,
   type ReactNode,
+  type Ref,
   type RefObject,
   type SetStateAction,
 } from "react";
@@ -303,6 +305,10 @@ import {
   type ThreadFeedReflowAnchor,
   type ThreadWorkGroupScrollPosition,
 } from "./thread-feed-scroll-position";
+import {
+  resolvePreviousMessageScrollTarget,
+  resolveScrollOffsetForRowTop,
+} from "./threadScrollUpTarget";
 import {
   collapsedWorkLogHeight,
   ThreadDisclosureChevron,
@@ -487,10 +493,16 @@ export interface ThreadFeedProps {
   readonly usesAutomaticContentInsets?: boolean;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onIsAtEndChange?: (isAtEnd: boolean) => void;
+  readonly onCanScrollUpChange?: (canScrollUp: boolean) => void;
+  readonly scrollActionsRef?: Ref<ThreadFeedScrollActions>;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
   readonly onAttachPreviewFile?: AttachPreviewFile | undefined;
+}
+
+export interface ThreadFeedScrollActions {
+  readonly scrollToPreviousMessage: (options?: { readonly animated?: boolean }) => void;
 }
 
 const USER_MESSAGE_COPY_MENU_ACTIONS = [
@@ -3346,7 +3358,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     },
     [readsHere],
   );
-  const { listRef, onIsAtEndChange, onHeaderMaterialVisibilityChange } = props;
+  const {
+    listRef,
+    onIsAtEndChange,
+    onCanScrollUpChange,
+    scrollActionsRef,
+    onHeaderMaterialVisibilityChange,
+  } = props;
   const workflowOpening = useWorkflowOpening(props.detailRef);
   const guestShare = useThreadGuestShare(props.detailRef);
   const deviceType = useDeviceType();
@@ -4086,21 +4104,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
   const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const reportMetrics = (ready: boolean) => {
-    const state = listRef.current?.getState();
-    if (!state) return;
-    if (
-      settling &&
-      ready &&
-      (state.distanceFromEnd <= 2 || !state.isFollowingEnd || props.jumpToMessageId)
-    ) {
-      setLandedListKey(feedThreadKey);
-    }
-    // Offset 0 before the first positioning, and the gaps while rows measure in, are not the
-    // user leaving the end; only a scroll away stops end following.
-    onIsAtEndChange?.(settling || state.isAtEnd || state.isFollowingEnd);
-  };
-  const handleMetricsChange = () => reportMetrics(loadedListKey === feedThreadKey);
+  const canScrollUpRef = useRef<boolean | null>(null);
+  const canScrollUpThreadKeyRef = useRef(feedThreadKey);
   const historyAutoLoadRef = useRef<ThreadHistoryAutoLoadState>(
     INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
   );
@@ -4280,6 +4285,72 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     { anchorOffset: anchorTopInset + CHAT_LIST_ANCHOR_OFFSET },
   );
   const contentTopInsetOffset = usesNativeAutomaticInsets ? anchorTopInset : 0;
+  const resolveScrollUpTarget = (state: ReturnType<LegendListRef["getState"]>) =>
+    resolvePreviousMessageScrollTarget({
+      rows: groupedFeed.map((entry) => ({
+        id: entry.id,
+        isMessage: entry.type === "message",
+      })),
+      visibleTop: state.scroll + anchorTopInset,
+      headerSize: headerSizeRef.current,
+      positionByKey: (key) => state.positionByKey(key),
+    });
+  const reportCanScrollUp = (next: boolean) => {
+    if (canScrollUpThreadKeyRef.current !== feedThreadKey) {
+      canScrollUpThreadKeyRef.current = feedThreadKey;
+      canScrollUpRef.current = null;
+    }
+    if (canScrollUpRef.current === next) return;
+    canScrollUpRef.current = next;
+    onCanScrollUpChange?.(next);
+  };
+  const reportMetrics = (ready: boolean) => {
+    const state = listRef.current?.getState();
+    if (!state) return;
+    const landedNow =
+      settling &&
+      ready &&
+      (state.distanceFromEnd <= 2 ||
+        !state.isFollowingEnd ||
+        Boolean(props.jumpToMessageId) ||
+        Boolean(resumeScroll));
+    if (landedNow) {
+      setLandedListKey(feedThreadKey);
+    }
+    const nextSettling = settling && !landedNow;
+    // Offset 0 before the first positioning, and the gaps while rows measure in, are not the
+    // user leaving the end; only a scroll away stops end following.
+    onIsAtEndChange?.(settling || state.isAtEnd || state.isFollowingEnd);
+    reportCanScrollUp(!nextSettling && resolveScrollUpTarget(state) !== null);
+  };
+  const handleMetricsChange = () => reportMetrics(loadedListKey === feedThreadKey);
+  const scrollToPreviousMessage = (options?: { readonly animated?: boolean }) => {
+    const list = listRef.current;
+    const state = list?.getState();
+    if (!list || !state) return;
+    const target = resolveScrollUpTarget(state);
+    if (!target) return;
+    list.cancelScroll();
+    const animated = options?.animated ?? true;
+    if (target.rowTop !== undefined) {
+      list.scrollToOffset({
+        offset: resolveScrollOffsetForRowTop({
+          rowTop: target.rowTop,
+          anchorTopInset,
+          contentTopInsetOffset,
+        }),
+        animated,
+      });
+      return;
+    }
+    void list.scrollToIndex({
+      index: target.index,
+      viewPosition: 0,
+      viewOffset: anchorTopInset + 12 - contentTopInsetOffset,
+      animated,
+    });
+  };
+  useImperativeHandle(scrollActionsRef, () => ({ scrollToPreviousMessage }));
   const historyAutoLoadSuppressed =
     settling ||
     loadedListKey !== feedThreadKey ||

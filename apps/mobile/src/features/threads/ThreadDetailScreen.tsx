@@ -234,7 +234,11 @@ import {
   type ThreadComposerProps,
 } from "./ThreadComposer";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
-import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
+import {
+  ThreadFeed,
+  type ThreadFeedHistoryControls,
+  type ThreadFeedScrollActions,
+} from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
 import { useThreadTurnSubagents } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
@@ -582,6 +586,7 @@ function ThreadDetailBody(
     return () => cancelAnimationFrame(frame);
   }, [editingRunId, composerEditorRef]);
   const listRef = useRef<LegendListRef>(null);
+  const scrollActionsRef = useRef<ThreadFeedScrollActions>(null);
   // The workspace's own return to this chat, from another tab, opens it where it was read.
   const [resumePosition] = useState(() =>
     workspaceThreadReturnPosition(props.environmentId, props.selectedThread.id),
@@ -629,6 +634,7 @@ function ThreadDetailBody(
   };
   const [anchorMessageId, setAnchorMessageId] = useState<MessageId | null>(null);
   const [isAtEnd, setIsAtEnd] = useState(true);
+  const [canScrollUp, setCanScrollUp] = useState(false);
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
@@ -1028,9 +1034,12 @@ function ThreadDetailBody(
     }
     return null;
   })();
+  const showScrollToMessageStartButton =
+    !props.draftMode && contentPresentationKind === "ready" && canScrollUp;
   const showWorkingControl = floatingStatus !== null;
   const showFloatingStatus =
     showWorkingControl ||
+    showScrollToMessageStartButton ||
     queuedCount > 0 ||
     agentsSegment !== null ||
     devicePreviewCount > 0 ||
@@ -1578,6 +1587,11 @@ function ThreadDetailBody(
     });
   };
 
+  const handleScrollToMessageStart = () => {
+    void Haptics.selectionAsync();
+    scrollActionsRef.current?.scrollToPreviousMessage({ animated: !reduceMotion });
+  };
+
   const showScrollToEndButton = !props.draftMode && contentPresentationKind === "ready" && !isAtEnd;
   const { themeAppearance } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
@@ -1749,6 +1763,8 @@ function ThreadDetailBody(
                     usesAutomaticContentInsets={props.usesAutomaticContentInsets}
                     onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
                     onIsAtEndChange={setIsAtEnd}
+                    onCanScrollUpChange={setCanScrollUp}
+                    scrollActionsRef={scrollActionsRef}
                     skills={selectedProviderSkills}
                     onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
                     onAttachPreviewFile={
@@ -1863,6 +1879,8 @@ function ThreadDetailBody(
                     }
                     showScrollToEnd={showScrollToEndButton}
                     onScrollToEnd={handleScrollToEnd}
+                    showScrollToMessageStart={showScrollToMessageStartButton}
+                    onScrollToMessageStart={handleScrollToMessageStart}
                     agents={agentsSegment}
                     onOpenAgents={() => {
                       Keyboard.dismiss();
