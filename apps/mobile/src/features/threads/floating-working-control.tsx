@@ -639,7 +639,7 @@ function ScrollNavigationButtons(props: {
         className={`h-11 flex-row items-center rounded-full ${props.transparent ? "" : surfaceClassName}`}
       >
         <ControlPill
-          accessibilityLabel={gt`Scroll to message start`}
+          accessibilityLabel={gt`Previous user message`}
           className="h-11 w-10 bg-transparent"
           disabled={props.disabled}
           icon={{ ios: "chevron.up", android: "keyboard_arrow_up" }}
@@ -647,7 +647,7 @@ function ScrollNavigationButtons(props: {
         />
         <View className="h-4 w-px bg-border" />
         <ControlPill
-          accessibilityLabel={gt`Scroll to end`}
+          accessibilityLabel={gt`Next user message`}
           className="h-11 w-10 bg-transparent"
           disabled={props.disabled}
           icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
@@ -659,7 +659,7 @@ function ScrollNavigationButtons(props: {
   if (props.showUp && props.onPressUp) {
     return (
       <ControlPill
-        accessibilityLabel={gt`Scroll to message start`}
+        accessibilityLabel={gt`Previous user message`}
         className={`h-11 w-11 ${surfaceClassName}`}
         disabled={props.disabled}
         icon={{ ios: "chevron.up", android: "keyboard_arrow_up" }}
@@ -669,7 +669,7 @@ function ScrollNavigationButtons(props: {
   }
   return (
     <ControlPill
-      accessibilityLabel={gt`Scroll to end`}
+      accessibilityLabel={gt`Next user message`}
       className={`h-11 w-11 ${surfaceClassName}`}
       disabled={props.disabled}
       icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}

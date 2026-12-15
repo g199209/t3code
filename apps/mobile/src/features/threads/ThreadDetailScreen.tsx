@@ -1582,6 +1582,9 @@ function ThreadDetailBody(
 
   const handleScrollToEnd = () => {
     void Haptics.selectionAsync();
+    if (scrollActionsRef.current?.scrollToNextUserMessage({ animated: !reduceMotion })) {
+      return;
+    }
     void scrollMessageToEnd({ animated: !reduceMotion, closeKeyboard: false }).catch(() => {
       freeze.set(false);
     });
@@ -1589,7 +1592,7 @@ function ThreadDetailBody(
 
   const handleScrollToMessageStart = () => {
     void Haptics.selectionAsync();
-    scrollActionsRef.current?.scrollToPreviousMessage({ animated: !reduceMotion });
+    scrollActionsRef.current?.scrollToPreviousUserMessage({ animated: !reduceMotion });
   };
 
   const showScrollToEndButton = !props.draftMode && contentPresentationKind === "ready" && !isAtEnd;

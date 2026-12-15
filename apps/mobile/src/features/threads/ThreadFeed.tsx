@@ -306,9 +306,11 @@ import {
   type ThreadWorkGroupScrollPosition,
 } from "./thread-feed-scroll-position";
 import {
-  resolvePreviousMessageScrollTarget,
+  resolveNextAnchorScrollTarget,
+  resolvePreviousAnchorScrollTarget,
   resolveScrollOffsetForRowTop,
-} from "./threadScrollUpTarget";
+  type ThreadScrollTarget,
+} from "./threadMessageNavigation";
 import {
   collapsedWorkLogHeight,
   ThreadDisclosureChevron,
@@ -502,7 +504,8 @@ export interface ThreadFeedProps {
 }
 
 export interface ThreadFeedScrollActions {
-  readonly scrollToPreviousMessage: (options?: { readonly animated?: boolean }) => void;
+  readonly scrollToPreviousUserMessage: (options?: { readonly animated?: boolean }) => boolean;
+  readonly scrollToNextUserMessage: (options?: { readonly animated?: boolean }) => boolean;
 }
 
 const USER_MESSAGE_COPY_MENU_ACTIONS = [
@@ -4285,15 +4288,25 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     { anchorOffset: anchorTopInset + CHAT_LIST_ANCHOR_OFFSET },
   );
   const contentTopInsetOffset = usesNativeAutomaticInsets ? anchorTopInset : 0;
+  const userMessageAnchorRows = () =>
+    groupedFeed.map((entry) => ({
+      id: entry.id,
+      isAnchor: entry.type === "message" && entry.message.role === "user",
+    }));
   const resolveScrollUpTarget = (state: ReturnType<LegendListRef["getState"]>) =>
-    resolvePreviousMessageScrollTarget({
-      rows: groupedFeed.map((entry) => ({
-        id: entry.id,
-        isMessage: entry.type === "message",
-      })),
+    resolvePreviousAnchorScrollTarget({
+      rows: userMessageAnchorRows(),
       visibleTop: state.scroll + anchorTopInset,
       headerSize: headerSizeRef.current,
       positionByKey: (key) => state.positionByKey(key),
+    });
+  const resolveScrollDownTarget = (state: ReturnType<LegendListRef["getState"]>) =>
+    resolveNextAnchorScrollTarget({
+      rows: userMessageAnchorRows(),
+      visibleTop: state.scroll + anchorTopInset,
+      headerSize: headerSizeRef.current,
+      positionByKey: (key) => state.positionByKey(key),
+      sizeByKey: (key) => state.sizes.get(key),
     });
   const reportCanScrollUp = (next: boolean) => {
     if (canScrollUpThreadKeyRef.current !== feedThreadKey) {
@@ -4324,14 +4337,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     reportCanScrollUp(!nextSettling && resolveScrollUpTarget(state) !== null);
   };
   const handleMetricsChange = () => reportMetrics(loadedListKey === feedThreadKey);
-  const scrollToPreviousMessage = (options?: { readonly animated?: boolean }) => {
-    const list = listRef.current;
-    const state = list?.getState();
-    if (!list || !state) return;
-    const target = resolveScrollUpTarget(state);
-    if (!target) return;
+  const scrollToAnchorTarget = (
+    list: LegendListRef,
+    target: ThreadScrollTarget,
+    animated: boolean,
+  ) => {
     list.cancelScroll();
-    const animated = options?.animated ?? true;
     if (target.rowTop !== undefined) {
       list.scrollToOffset({
         offset: resolveScrollOffsetForRowTop({
@@ -4350,7 +4361,28 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       animated,
     });
   };
-  useImperativeHandle(scrollActionsRef, () => ({ scrollToPreviousMessage }));
+  const scrollToPreviousUserMessage = (options?: { readonly animated?: boolean }) => {
+    const list = listRef.current;
+    const state = list?.getState();
+    if (!list || !state) return false;
+    const target = resolveScrollUpTarget(state);
+    if (!target) return false;
+    scrollToAnchorTarget(list, target, options?.animated ?? true);
+    return true;
+  };
+  const scrollToNextUserMessage = (options?: { readonly animated?: boolean }) => {
+    const list = listRef.current;
+    const state = list?.getState();
+    if (!list || !state) return false;
+    const target = resolveScrollDownTarget(state);
+    if (!target) return false;
+    scrollToAnchorTarget(list, target, options?.animated ?? true);
+    return true;
+  };
+  useImperativeHandle(scrollActionsRef, () => ({
+    scrollToPreviousUserMessage,
+    scrollToNextUserMessage,
+  }));
   const historyAutoLoadSuppressed =
     settling ||
     loadedListKey !== feedThreadKey ||
