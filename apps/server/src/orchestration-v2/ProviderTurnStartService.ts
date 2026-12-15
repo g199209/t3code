@@ -1273,6 +1273,37 @@ export const layer: Layer.Layer<
       });
       const brokenNativeThread = providerThread.status === "error";
       const sharedNative = providerThread.nativeMetadata?.sharedRuntime === true;
+      const previousNativeRun = projection.runs.findLast(
+        (candidate) =>
+          candidate.providerThreadId === providerThread.id &&
+          candidate.ordinal < run.ordinal &&
+          candidate.startedAt !== null &&
+          candidate.status !== "rolled_back",
+      );
+      const previousNativeAttempt =
+        providerThread.nativeThreadRef === null
+          ? undefined
+          : projection.attempts.findLast((candidate) => {
+              if (
+                candidate.providerThreadId !== providerThread.id ||
+                candidate.runId === run.id ||
+                candidate.nativeThreadId !== providerThread.nativeThreadRef?.nativeId ||
+                candidate.startedAt === null
+              ) {
+                return false;
+              }
+              const candidateRun = projection.runs.find((item) => item.id === candidate.runId);
+              return (
+                candidateRun !== undefined &&
+                candidateRun.ordinal < run.ordinal &&
+                candidateRun.status !== "rolled_back"
+              );
+            });
+      const crossAccountResumeSourceInstanceId = (() => {
+        const sourceId =
+          previousNativeAttempt?.providerInstanceId ?? previousNativeRun?.providerInstanceId;
+        return sourceId !== undefined && sourceId !== run.providerInstanceId ? sourceId : undefined;
+      })();
       // Opened without the broken native id, a session that was not live starts fresh.
       const opensFreshSession =
         !sharedNative &&
@@ -1292,7 +1323,14 @@ export const layer: Layer.Layer<
           ...(providerThread.nativeThreadRef?.nativeId == null ||
           (brokenNativeThread && !sharedNative)
             ? {}
-            : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
+            : {
+                initialNativeThreadId: providerThread.nativeThreadRef.nativeId,
+                ...(crossAccountResumeSourceInstanceId === undefined
+                  ? {}
+                  : {
+                      initialNativeThreadSourceInstanceId: crossAccountResumeSourceInstanceId,
+                    }),
+              }),
           ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
             ? {}
             : {
@@ -1817,37 +1855,6 @@ export const layer: Layer.Layer<
       };
       let resumedRetryHandoff: Effect.Success<ReturnType<typeof prepareRetryHandoff>> | undefined;
       let resumedHandoffContext: ReturnType<typeof handoffContextForThread> | undefined;
-      const previousNativeRun = projection.runs.findLast(
-        (candidate) =>
-          candidate.providerThreadId === providerThread.id &&
-          candidate.ordinal < run.ordinal &&
-          candidate.startedAt !== null &&
-          candidate.status !== "rolled_back",
-      );
-      const previousNativeAttempt =
-        providerThread.nativeThreadRef === null
-          ? undefined
-          : projection.attempts.findLast((candidate) => {
-              if (
-                candidate.providerThreadId !== providerThread.id ||
-                candidate.runId === run.id ||
-                candidate.nativeThreadId !== providerThread.nativeThreadRef?.nativeId ||
-                candidate.startedAt === null
-              ) {
-                return false;
-              }
-              const candidateRun = projection.runs.find((item) => item.id === candidate.runId);
-              return (
-                candidateRun !== undefined &&
-                candidateRun.ordinal < run.ordinal &&
-                candidateRun.status !== "rolled_back"
-              );
-            });
-      const crossAccountResumeSourceInstanceId = (() => {
-        const sourceId =
-          previousNativeAttempt?.providerInstanceId ?? previousNativeRun?.providerInstanceId;
-        return sourceId !== undefined && sourceId !== run.providerInstanceId ? sourceId : undefined;
-      })();
       let portableForkFallback: OrchestrationV2ContextHandoff | undefined;
       let recoveryTurnItem: OrchestrationV2TurnItem | undefined;
       // The summary handoff, its transfer and the item showing it, for a turn moved to a fresh session.

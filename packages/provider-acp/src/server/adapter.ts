@@ -3002,7 +3002,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const plansBySessionId = new Map<string, ActiveAcpTurn["plans"]>();
         const initialSessionActivationFailure = yield* Ref.make<{
           readonly sessionId: string;
-          readonly error: EffectAcpErrors.AcpError;
+          readonly error: EffectAcpErrors.AcpError | ProviderAdapter.ProviderAdapterProtocolError;
+        } | null>(null);
+        const initialCrossAccountPrepare = yield* Ref.make<{
+          readonly sessionId: string;
+          readonly sourceProviderInstanceId: ProviderInstanceId;
+          readonly succeeded: boolean;
         } | null>(null);
         const activeSessionSetup =
           yield* Ref.make<AcpSessionRuntime.AcpSessionRuntimeStartResult | null>(null);
@@ -10017,29 +10022,62 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         // Read before the session exists: its own config updates replace what the client showed.
         const unsetOptionDefaults = yield* flavor.unsetOptionDefaults ?? Effect.succeed([]);
-        const initialStart = yield* Effect.result(
-          startAcpRuntime(input.threadId, input.initialNativeThreadId),
-        );
-        const started = Result.isSuccess(initialStart)
-          ? initialStart.success
-          : yield* Effect.gen(function* () {
-              const failedMethod =
-                "method" in initialStart.failure ? initialStart.failure.method : undefined;
-              if (
-                input.initialNativeThreadId === undefined ||
-                (failedMethod !== "session/load" && failedMethod !== "session/resume")
-              ) {
-                return yield* initialStart.failure;
-              }
-              yield* Ref.set(initialSessionActivationFailure, {
+        const initialCrossAccountSource =
+          input.initialNativeThreadId !== undefined &&
+          input.initialNativeThreadSourceInstanceId !== undefined &&
+          input.initialNativeThreadSourceInstanceId !== options.instanceId &&
+          flavor.prepareSessionForResume !== undefined
+            ? {
                 sessionId: input.initialNativeThreadId,
-                error: initialStart.failure,
+                sourceProviderInstanceId: input.initialNativeThreadSourceInstanceId,
+              }
+            : undefined;
+        const initialPrepareResult =
+          initialCrossAccountSource !== undefined && flavor.prepareSessionForResume !== undefined
+            ? yield* Effect.result(flavor.prepareSessionForResume(initialCrossAccountSource))
+            : undefined;
+        if (initialCrossAccountSource !== undefined) {
+          yield* Ref.set(initialCrossAccountPrepare, {
+            ...initialCrossAccountSource,
+            succeeded: initialPrepareResult !== undefined && Result.isSuccess(initialPrepareResult),
+          });
+        }
+        const startFallbackFreshRuntime = Effect.gen(function* () {
+          itemIdentityVersion = 2;
+          yield* Ref.set(runtimeRestartRequired, false);
+          prepareClaimableTerminalEnvironment(yield* readMcpContext(input.threadId));
+          return yield* startAcpRuntime(input.threadId);
+        });
+        const started =
+          initialPrepareResult !== undefined && Result.isFailure(initialPrepareResult)
+            ? yield* Effect.gen(function* () {
+                yield* Ref.set(initialSessionActivationFailure, {
+                  sessionId: initialCrossAccountSource!.sessionId,
+                  error: initialPrepareResult.failure,
+                });
+                return yield* startFallbackFreshRuntime;
+              })
+            : yield* Effect.gen(function* () {
+                const initialStart = yield* Effect.result(
+                  startAcpRuntime(input.threadId, input.initialNativeThreadId),
+                );
+                if (Result.isSuccess(initialStart)) {
+                  return initialStart.success;
+                }
+                const failedMethod =
+                  "method" in initialStart.failure ? initialStart.failure.method : undefined;
+                if (
+                  input.initialNativeThreadId === undefined ||
+                  (failedMethod !== "session/load" && failedMethod !== "session/resume")
+                ) {
+                  return yield* initialStart.failure;
+                }
+                yield* Ref.set(initialSessionActivationFailure, {
+                  sessionId: input.initialNativeThreadId,
+                  error: initialStart.failure,
+                });
+                return yield* startFallbackFreshRuntime;
               });
-              itemIdentityVersion = 2;
-              yield* Ref.set(runtimeRestartRequired, false);
-              prepareClaimableTerminalEnvironment(yield* readMcpContext(input.threadId));
-              return yield* startAcpRuntime(input.threadId);
-            });
         yield* Ref.set(activeSessionId, started.sessionId);
         yield* Ref.set(loadingSessionId, null);
         yield* setActiveSessionSetup(started);
@@ -12633,12 +12671,24 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const crossAccountResume =
                     threadInput.sourceProviderInstanceId !== undefined &&
                     threadInput.sourceProviderInstanceId !== options.instanceId;
-                  if (
-                    (yield* Ref.get(activeSessionId)) !== sessionId ||
-                    restartAfterInterrupt ||
-                    crossAccountResume
-                  ) {
-                    if (flavor.prepareSessionForResume !== undefined) {
+                  const consumedInitialPrepare = yield* Ref.modify(
+                    initialCrossAccountPrepare,
+                    (entry) =>
+                      entry !== null &&
+                      entry.sessionId === sessionId &&
+                      entry.sourceProviderInstanceId === threadInput.sourceProviderInstanceId
+                        ? [entry, null]
+                        : [null, entry],
+                  );
+                  const activeMatchesSession = (yield* Ref.get(activeSessionId)) === sessionId;
+                  const needsCrossAccountSync =
+                    crossAccountResume && consumedInitialPrepare === null;
+                  if (!activeMatchesSession || restartAfterInterrupt || needsCrossAccountSync) {
+                    if (
+                      flavor.prepareSessionForResume !== undefined &&
+                      (consumedInitialPrepare === null ||
+                        (restartAfterInterrupt && consumedInitialPrepare.succeeded))
+                    ) {
                       yield* flavor
                         .prepareSessionForResume({
                           sessionId,
@@ -12647,6 +12697,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                             : { sourceProviderInstanceId: threadInput.sourceProviderInstanceId }),
                         })
                         .pipe(Effect.tapError(() => restorePreviousItemIdentity));
+                      yield* Ref.update(initialSessionActivationFailure, (failure) =>
+                        failure?.sessionId === sessionId ? null : failure,
+                      );
                     }
                     yield* Ref.set(snapshot, emptySnapshotState());
                     const activated = yield* activateSession(

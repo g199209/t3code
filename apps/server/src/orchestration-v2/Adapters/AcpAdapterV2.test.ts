@@ -5304,6 +5304,157 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live(
+    "runs prepareSessionForResume before initial session/resume during cross-account openSession",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const selfInvocation = yield* resolveSelfInvocation();
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
+        const instanceId = ProviderInstanceId.make("acp-cross-account-target");
+        const sourceInstanceId = ProviderInstanceId.make("acp-cross-account-source");
+        let synced = false;
+        const prepareCalls: Array<{
+          readonly sessionId: string;
+          readonly sourceProviderInstanceId?: ProviderInstanceId;
+        }> = [];
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            preferResumeSession: true,
+            prepareSessionForResume: (prepareInput) =>
+              Effect.sync(() => {
+                prepareCalls.push(prepareInput);
+                synced = true;
+              }),
+            makeRuntime: makeMockRuntime({
+              childProcessSpawner,
+              mockAgentPath,
+              protocolEvents,
+              environment: () => (synced ? {} : { T3_ACP_FAIL_LOAD_SESSION: "1" }),
+            }),
+          },
+          selfInvocation,
+        });
+        const threadId = ThreadId.make("thread-acp-cross-account-open");
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-cross-account-open"),
+          modelSelection,
+          runtimePolicy,
+          initialNativeThreadId: "cross-account-session",
+          initialNativeThreadSourceInstanceId: sourceInstanceId,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+
+        assert.deepEqual(prepareCalls, [
+          { sessionId: "cross-account-session", sourceProviderInstanceId: sourceInstanceId },
+        ]);
+        const startupMethods = yield* pollProtocolMethods(protocolEvents);
+        assert.equal(startupMethods.filter((method) => method === "session/resume").length, 1);
+        assert.equal(startupMethods.filter((method) => method === "session/new").length, 0);
+
+        const resumed = yield* runtime.resumeThread({
+          providerThread,
+          modelSelection,
+          runtimePolicy,
+          sourceProviderInstanceId: sourceInstanceId,
+        });
+        assert.equal(resumed.nativeThreadRef?.nativeId, "cross-account-session");
+        assert.equal(prepareCalls.length, 1);
+        assert.notInclude(yield* pollProtocolMethods(protocolEvents), "session/resume");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live(
+    "clears stale pre-sync initialSessionActivationFailure when cross-account resumeThread prepares the session",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const selfInvocation = yield* resolveSelfInvocation();
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
+        const instanceId = ProviderInstanceId.make("acp-cross-account-retry-target");
+        const sourceInstanceId = ProviderInstanceId.make("acp-cross-account-retry-source");
+        let synced = false;
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            preferResumeSession: true,
+            prepareSessionForResume: () =>
+              Effect.sync(() => {
+                synced = true;
+              }),
+            makeRuntime: makeMockRuntime({
+              childProcessSpawner,
+              mockAgentPath,
+              protocolEvents,
+              environment: (runtimeOrdinal) =>
+                runtimeOrdinal === 1 && !synced ? { T3_ACP_FAIL_LOAD_SESSION: "1" } : {},
+            }),
+          },
+          selfInvocation,
+        });
+        const threadId = ThreadId.make("thread-acp-cross-account-retry");
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        // Open without initialNativeThreadSourceInstanceId so the initial session/resume fails
+        // before files exist and records initialSessionActivationFailure.
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-cross-account-retry"),
+          modelSelection,
+          runtimePolicy,
+          initialNativeThreadId: "cross-account-retry-session",
+        });
+        const replacementThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const startupMethods = yield* pollProtocolMethods(protocolEvents);
+        assert.equal(startupMethods.filter((method) => method === "session/resume").length, 1);
+        assert.equal(startupMethods.filter((method) => method === "session/new").length, 1);
+
+        const resumed = yield* runtime.resumeThread({
+          providerThread: {
+            ...replacementThread,
+            nativeMetadata: null,
+            nativeThreadRef: {
+              driver: ACP_TEST_DRIVER,
+              nativeId: "cross-account-retry-session",
+              strength: "strong",
+            },
+          },
+          modelSelection,
+          runtimePolicy,
+          sourceProviderInstanceId: sourceInstanceId,
+        });
+        assert.isTrue(synced);
+        assert.equal(resumed.nativeThreadRef?.nativeId, "cross-account-retry-session");
+        assert.include(yield* pollProtocolMethods(protocolEvents), "session/resume");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live("replaces an unexpectedly terminated ACP runtime before the next turn", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;

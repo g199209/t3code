@@ -2984,6 +2984,12 @@ effectIt.effect(
 
       yield* harness.start;
 
+      expect(harness.open).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          initialNativeThreadId: "native-resume-thread",
+          initialNativeThreadSourceInstanceId: harness.oldInstanceId,
+        }),
+      );
       expect(harness.fallbackResumeThread).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           sourceProviderInstanceId: harness.oldInstanceId,
