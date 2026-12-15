@@ -14,7 +14,6 @@ import androidx.core.view.WindowCompat
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
-import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
@@ -24,10 +23,31 @@ import kotlinx.coroutines.withContext
 
 class T3NativeControlsModule : Module() {
   private var filePreviewPromise: Promise? = null
+  private var removeAndroidUpdateListener: (() -> Unit)? = null
 
   @Suppress("TooGenericExceptionCaught") // Clear the pending promise before rethrowing.
   override fun definition() = ModuleDefinition {
     Name("T3NativeControls")
+
+    Events("androidUpdateStatusChange")
+
+    OnStartObserving("androidUpdateStatusChange") {
+      removeAndroidUpdateListener?.invoke()
+      removeAndroidUpdateListener = T3AndroidUpdateManager.addListener { status ->
+        sendEvent("androidUpdateStatusChange", status.toMap())
+      }
+      sendEvent("androidUpdateStatusChange", T3AndroidUpdateManager.currentStatus().toMap())
+    }
+
+    OnStopObserving("androidUpdateStatusChange") {
+      removeAndroidUpdateListener?.invoke()
+      removeAndroidUpdateListener = null
+    }
+
+    OnDestroy {
+      removeAndroidUpdateListener?.invoke()
+      removeAndroidUpdateListener = null
+    }
 
     // React Native sets this once, at launch, from the system theme rather than the app's.
     AsyncFunction("setNavigationBarStyle") { light: Boolean ->
@@ -53,9 +73,32 @@ class T3NativeControlsModule : Module() {
 
     AsyncFunction("signDpop") { key: ByteArray, input: ByteArray -> T3DpopKeys.sign(key, input) }
 
-    AsyncFunction("installAndroidUpdate") Coroutine { url: String, versionCode: Double, size: Double, sha256: String ->
+    AsyncFunction("installAndroidUpdate") Coroutine { url: String, versionCode: Double, size: Double, sha256: String, versionName: String? ->
       val context = appContext.reactContext ?: error("The app is not active.")
-      installAndroidUpdate(context, url, versionCode.toLong(), size.toLong(), sha256)
+      T3AndroidUpdateManager.startUpdate(
+        context,
+        AndroidUpdateRequest(
+          url = url,
+          versionName = versionName?.takeIf { it.isNotBlank() } ?: versionCode.toLong().toString(),
+          versionCode = versionCode.toLong(),
+          size = size.toLong(),
+          sha256 = sha256,
+        ),
+      )
+    }
+
+    Function("getAndroidUpdateStatus") {
+      T3AndroidUpdateManager.currentStatus().toMap()
+    }
+
+    Function("cancelAndroidUpdate") {
+      val context = appContext.reactContext ?: return@Function Unit
+      T3AndroidUpdateManager.cancelUpdate(context)
+    }
+
+    AsyncFunction("installReadyAndroidUpdate").Coroutine<String> {
+      val context = appContext.reactContext ?: error("The app is not active.")
+      T3AndroidUpdateManager.installReadyUpdate(context)
     }
 
     AsyncFunction("openFile") { uri: String, mimeType: String, promise: Promise ->

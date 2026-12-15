@@ -72,17 +72,44 @@ export const listen = Effect.fn("desktop.androidUpdate.listen")(function* (input
       if (request.url === ANDROID_UPDATE_MANIFEST_PATH) {
         response.writeHead(200, { "Content-Type": "application/json" }).end(manifest);
       } else if (request.url === apkUrl) {
-        const headers = {
+        const rangeHeader = request.headers.range;
+        let start = 0;
+        let end = release.size - 1;
+        let partial = false;
+        if (typeof rangeHeader === "string" && rangeHeader.trim().length > 0) {
+          const match = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader.trim());
+          if (match === null) {
+            response.writeHead(416, { "Content-Range": `bytes */${release.size}` }).end();
+            return;
+          }
+          start = Number(match[1]);
+          end = match[2] === "" ? release.size - 1 : Math.min(Number(match[2]), release.size - 1);
+          if (
+            !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(end) ||
+            start < 0 ||
+            start >= release.size ||
+            end < start
+          ) {
+            response.writeHead(416, { "Content-Range": `bytes */${release.size}` }).end();
+            return;
+          }
+          partial = true;
+        }
+        const headers: NodeHttp.OutgoingHttpHeaders = {
+          "Accept-Ranges": "bytes",
           "Content-Type": ANDROID_APK_MIME_TYPE,
-          "Content-Length": release.size,
+          "Content-Length": end - start + 1,
+          ...(partial ? { "Content-Range": `bytes ${start}-${end}/${release.size}` } : {}),
         };
+        const statusCode = partial ? 206 : 200;
         if (request.method === "HEAD") {
-          response.writeHead(200, headers).end();
+          response.writeHead(statusCode, headers).end();
           return;
         }
-        const file = NodeFS.createReadStream(apkPath);
+        const file = NodeFS.createReadStream(apkPath, partial ? { start, end } : undefined);
         file.once("open", () => {
-          response.writeHead(200, headers);
+          response.writeHead(statusCode, headers);
           NodeStream.pipeline(file, response, (error) => {
             if (error) response.destroy(error);
           });

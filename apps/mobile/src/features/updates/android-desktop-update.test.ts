@@ -1,13 +1,31 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { ANDROID_UPDATE_MANIFEST_PATH, androidUpdateApkPath } from "@t3tools/shared/androidUpdate";
 
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), install: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  fetch: vi.fn(),
+  install: vi.fn(),
+  getStatus: vi.fn(),
+  cancel: vi.fn(),
+  addListener: vi.fn(),
+}));
 vi.mock("expo", () => ({
-  requireOptionalNativeModule: () => ({ installAndroidUpdate: mocks.install }),
+  requireOptionalNativeModule: () => ({
+    installAndroidUpdate: mocks.install,
+    getAndroidUpdateStatus: mocks.getStatus,
+    cancelAndroidUpdate: mocks.cancel,
+    addListener: mocks.addListener,
+  }),
 }));
 vi.mock("expo/fetch", () => ({ fetch: mocks.fetch }));
 
-import { checkAndroidUpdate, installAndroidUpdate } from "./android-desktop-update";
+import {
+  cancelAndroidUpdate,
+  checkAndroidUpdate,
+  formatAndroidUpdateProgress,
+  getAndroidUpdateStatus,
+  installAndroidUpdate,
+  subscribeAndroidUpdateStatus,
+} from "./android-desktop-update";
 
 const origin = "http://desk.home:38659";
 const manifestUrl = `${origin}${ANDROID_UPDATE_MANIFEST_PATH}`;
@@ -24,6 +42,9 @@ describe("manual Desktop Android updates", () => {
   beforeEach(() => {
     mocks.fetch.mockReset();
     mocks.install.mockReset();
+    mocks.getStatus.mockReset();
+    mocks.cancel.mockReset();
+    mocks.addListener.mockReset();
   });
 
   it("only downloads when requested and compares the Android version code", async () => {
@@ -41,7 +62,56 @@ describe("manual Desktop Android updates", () => {
       release.versionCode,
       release.size,
       release.sha256,
+      release.versionName,
     );
+  });
+
+  it("reads, subscribes to, formats, and cancels native download status", () => {
+    mocks.getStatus.mockReturnValue({
+      phase: "downloading",
+      versionName: release.versionName,
+      versionCode: release.versionCode,
+      sha256: release.sha256,
+      downloadedBytes: 5 * 1024 * 1024,
+      totalBytes: 10 * 1024 * 1024,
+      errorMessage: null,
+    });
+    expect(getAndroidUpdateStatus()).toEqual({
+      phase: "downloading",
+      versionName: release.versionName,
+      versionCode: release.versionCode,
+      sha256: release.sha256,
+      downloadedBytes: 5 * 1024 * 1024,
+      totalBytes: 10 * 1024 * 1024,
+      errorMessage: null,
+    });
+    expect(formatAndroidUpdateProgress(5 * 1024 * 1024, 10 * 1024 * 1024)).toBe(
+      "50% · 5.0 / 10.0 MB",
+    );
+
+    const remove = vi.fn();
+    let emit: ((event: Record<string, unknown>) => void) | undefined;
+    mocks.addListener.mockImplementation((_event, listener) => {
+      emit = listener;
+      return { remove };
+    });
+    const observed: Array<ReturnType<typeof getAndroidUpdateStatus>> = [];
+    const unsubscribe = subscribeAndroidUpdateStatus((next) => observed.push(next));
+    emit?.({
+      phase: "ready",
+      versionName: release.versionName,
+      versionCode: release.versionCode,
+      sha256: release.sha256,
+      downloadedBytes: release.size,
+      totalBytes: release.size,
+    });
+    expect(observed).toHaveLength(1);
+    expect(observed[0]?.phase).toBe("ready");
+    unsubscribe();
+    expect(remove).toHaveBeenCalledOnce();
+
+    cancelAndroidUpdate();
+    expect(mocks.cancel).toHaveBeenCalledOnce();
   });
 
   it("refuses an older or equal release", async () => {

@@ -46,8 +46,27 @@ it.live("publishes one explicit APK and releases its LAN listener", () =>
       expect(manifest.headers.get("Cache-Control")).toBe("no-store");
       expect(await manifest.json()).toEqual(release);
       const download = await fetch(`${update.url}${androidUpdateApkPath(release)}`);
+      expect(download.headers.get("Accept-Ranges")).toBe("bytes");
       expect(download.headers.get("Content-Type")).toBe(ANDROID_APK_MIME_TYPE);
       expect(await download.text()).toBe(bytes);
+      const resumed = await fetch(`${update.url}${androidUpdateApkPath(release)}`, {
+        headers: { Range: "bytes=7-" },
+      });
+      expect(resumed.status).toBe(206);
+      expect(resumed.headers.get("Content-Range")).toBe(`bytes 7-9/${bytes.length}`);
+      expect(resumed.headers.get("Content-Length")).toBe("3");
+      expect(await resumed.text()).toBe("APK");
+      const slice = await fetch(`${update.url}${androidUpdateApkPath(release)}`, {
+        headers: { Range: "bytes=0-5" },
+      });
+      expect(slice.status).toBe(206);
+      expect(slice.headers.get("Content-Range")).toBe(`bytes 0-5/${bytes.length}`);
+      expect(await slice.text()).toBe("sample");
+      const invalidRange = await fetch(`${update.url}${androidUpdateApkPath(release)}`, {
+        headers: { Range: `bytes=${bytes.length}-` },
+      });
+      expect(invalidRange.status).toBe(416);
+      expect(invalidRange.headers.get("Content-Range")).toBe(`bytes */${bytes.length}`);
       const unrelated = await fetch(`${update.url}/t3-code.apk`);
       expect(unrelated.status).toBe(404);
       const outdated = await fetch(

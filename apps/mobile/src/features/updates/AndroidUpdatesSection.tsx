@@ -6,7 +6,7 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import * as Application from "expo-application";
 import { useGT } from "gt-react-native";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
@@ -14,9 +14,15 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsRow } from "../settings/components/SettingsRow";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import {
+  type AndroidUpdateDownloadStatus,
   canInstallAndroidUpdates,
+  cancelAndroidUpdate,
   checkAndroidUpdate,
+  formatAndroidUpdateProgress,
+  getAndroidUpdateStatus,
   installAndroidUpdate,
+  installReadyAndroidUpdate,
+  subscribeAndroidUpdateStatus,
 } from "./android-desktop-update";
 
 export function AndroidUpdatesSection() {
@@ -29,16 +35,40 @@ export function AndroidUpdatesSection() {
   const [[releaseOrigin, available], setAvailable] = useState<
     readonly [string, AndroidUpdateRelease] | readonly [null, null]
   >([null, null]);
-  const [status, setStatus] = useState<"idle" | "checking" | "current" | "downloading">("idle");
+  const [checkStatus, setCheckStatus] = useState<"idle" | "checking" | "current">("idle");
+  const [downloadStatus, setDownloadStatus] = useState<AndroidUpdateDownloadStatus>(() =>
+    getAndroidUpdateStatus(),
+  );
   const inFlight = useRef(false);
-  if (!canInstallAndroidUpdates) return null;
+  const previousPhaseRef = useRef(downloadStatus.phase);
 
-  function showError(error: unknown) {
+  const showError = useEffectEvent((error: unknown) => {
     Dialog.alert(
       gt`Android update failed`,
       error instanceof Error ? error.message : gt`Try again.`,
     );
-  }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to native Android foreground download status events
+  useEffect(() => {
+    if (!canInstallAndroidUpdates) return;
+    const syncStatus = (next: AndroidUpdateDownloadStatus) => {
+      const previousPhase = previousPhaseRef.current;
+      previousPhaseRef.current = next.phase;
+      setDownloadStatus(next);
+      if (
+        next.phase === "error" &&
+        (previousPhase === "downloading" || previousPhase === "verifying") &&
+        next.errorMessage
+      ) {
+        showError(new Error(next.errorMessage));
+      }
+    };
+    syncStatus(getAndroidUpdateStatus());
+    return subscribeAndroidUpdateStatus(syncStatus);
+  }, []);
+
+  if (!canInstallAndroidUpdates) return null;
 
   function changeSource() {
     Dialog.prompt({
@@ -50,7 +80,7 @@ export function AndroidUpdatesSection() {
         try {
           const next = input.trim() ? normalizeAndroidUpdateOrigin(input) : "";
           setAvailable([null, null]);
-          setStatus("idle");
+          setCheckStatus("idle");
           void save({ androidUpdateOrigin: next }).then((result) => {
             if (result._tag === "Failure")
               showError(new Error(gt`Could not save the update source.`));
@@ -66,7 +96,7 @@ export function AndroidUpdatesSection() {
     if (!origin || inFlight.current) return;
     inFlight.current = true;
     setAvailable([null, null]);
-    setStatus("checking");
+    setCheckStatus("checking");
     try {
       const applicationId = Application.applicationId;
       const versionCode = Number(Application.nativeBuildVersion);
@@ -75,9 +105,9 @@ export function AndroidUpdatesSection() {
       }
       const release = await checkAndroidUpdate(origin, { applicationId, versionCode });
       setAvailable(release === null ? [null, null] : [origin, release]);
-      setStatus(release === null ? "current" : "idle");
+      setCheckStatus(release === null ? "current" : "idle");
     } catch (error) {
-      setStatus("idle");
+      setCheckStatus("idle");
       showError(error);
     } finally {
       inFlight.current = false;
@@ -87,9 +117,9 @@ export function AndroidUpdatesSection() {
   async function install() {
     if (!origin || releaseOrigin !== origin || !available || inFlight.current) return;
     inFlight.current = true;
-    setStatus("downloading");
     try {
-      if ((await installAndroidUpdate(origin, available)) === "permission-required") {
+      const outcome = await installAndroidUpdate(origin, available);
+      if (outcome === "permission-required") {
         Dialog.alert(
           gt`Allow app installation`,
           gt`Allow T3 Code to install apps in Android settings, then tap the update again.`,
@@ -98,12 +128,54 @@ export function AndroidUpdatesSection() {
     } catch (error) {
       showError(error);
     } finally {
-      setStatus("idle");
       inFlight.current = false;
     }
   }
 
-  const busy = status === "checking" || status === "downloading";
+  async function installReady() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    try {
+      const outcome = await installReadyAndroidUpdate();
+      if (outcome === "permission-required") {
+        Dialog.alert(
+          gt`Allow app installation`,
+          gt`Allow T3 Code to install apps in Android settings, then tap the update again.`,
+        );
+      }
+    } catch (error) {
+      showError(error);
+    } finally {
+      inFlight.current = false;
+    }
+  }
+
+  const isBackgroundBusy =
+    downloadStatus.phase === "downloading" || downloadStatus.phase === "verifying";
+  const busy = checkStatus === "checking" || isBackgroundBusy;
+  const availableMatchesNative =
+    available !== null &&
+    releaseOrigin === origin &&
+    downloadStatus.sha256 === available.sha256 &&
+    downloadStatus.versionCode === available.versionCode;
+
+  const progressText = formatAndroidUpdateProgress(
+    downloadStatus.downloadedBytes,
+    downloadStatus.totalBytes,
+  );
+  const installRowValue = (() => {
+    if (!availableMatchesNative) return gt`Download and install`;
+    if (downloadStatus.phase === "downloading") {
+      return progressText ? gt`Downloading ${{ progress: progressText }}` : gt`Downloading…`;
+    }
+    if (downloadStatus.phase === "verifying") return gt`Verifying…`;
+    if (downloadStatus.phase === "ready") return gt`Tap to install`;
+    if (downloadStatus.phase === "error" && downloadStatus.downloadedBytes > 0) {
+      return gt`Tap to resume`;
+    }
+    return gt`Download and install`;
+  })();
+
   return (
     <SettingsSection title={gt`Android updates`}>
       <SettingsRow
@@ -116,7 +188,13 @@ export function AndroidUpdatesSection() {
       <SettingsRow
         icon="arrow.clockwise"
         label={gt`Check for updates`}
-        value={status === "checking" ? gt`Checking…` : status === "current" ? gt`Up to date` : ""}
+        value={
+          checkStatus === "checking"
+            ? gt`Checking…`
+            : checkStatus === "current"
+              ? gt`Up to date`
+              : ""
+        }
         disabled={!origin || busy}
         onPress={() => void check()}
       />
@@ -124,9 +202,33 @@ export function AndroidUpdatesSection() {
         <SettingsRow
           icon="arrow.down.circle"
           label={gt`Install ${{ version: available.versionName }}`}
-          value={status === "downloading" ? gt`Downloading…` : gt`Download and install`}
+          value={installRowValue}
           disabled={busy}
           onPress={() => void install()}
+        />
+      ) : isBackgroundBusy ? (
+        <SettingsRow
+          icon="arrow.down.circle"
+          label={gt`Updating ${{ version: downloadStatus.versionName ?? "" }}`}
+          value={
+            downloadStatus.phase === "verifying" ? gt`Verifying…` : progressText || gt`Downloading…`
+          }
+          disabled
+        />
+      ) : downloadStatus.phase === "ready" && downloadStatus.versionName ? (
+        <SettingsRow
+          icon="arrow.down.circle"
+          label={gt`Install ${{ version: downloadStatus.versionName }}`}
+          value={gt`Tap to install`}
+          disabled={busy}
+          onPress={() => void installReady()}
+        />
+      ) : null}
+      {isBackgroundBusy ? (
+        <SettingsRow
+          icon="xmark.circle"
+          label={gt`Cancel download`}
+          onPress={() => cancelAndroidUpdate()}
         />
       ) : null}
     </SettingsSection>
