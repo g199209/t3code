@@ -201,6 +201,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     moveThread,
     renameThread,
     regenerateThreadTitle,
+    restartThreadSession,
   } = threadListActions;
   const [selection, setSelection] = useState<ThreadSelectionState>(IDLE_THREAD_SELECTION);
   const pendingTasks = usePendingNewTasks();
@@ -662,6 +663,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onArchiveThread={archiveThread}
             onRenameThread={renameThread}
             onRegenerateThreadTitle={regenerateThreadTitle}
+            onRestartThreadSession={restartThreadSession}
             titleRegenerationSupported={titleRegenerationEnvironmentIds.has(thread.environmentId)}
             canOperateThread={rowPermissions.canOperateThread}
             triageOnly={rowPermissions.triageOnly}

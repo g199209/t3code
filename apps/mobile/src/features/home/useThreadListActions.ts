@@ -18,7 +18,8 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { refreshArchivedThreadsForEnvironment } from "../archive/useArchivedThreadSnapshots";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentServerConfigsAtom } from "../../state/server";
+import { environmentProjects } from "../../state/projects";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "../../state/session";
 import { clearComposerDraft } from "../../state/use-composer-drafts";
@@ -289,6 +290,7 @@ export function useThreadListActions(): {
   ) => Promise<boolean>;
   readonly renameThread: (thread: EnvironmentThreadShell) => void;
   readonly regenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  readonly restartThreadSession: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly settleThreads: (threads: ReadonlyArray<EnvironmentThreadShell>) => Promise<number>;
   readonly unsettleThreads: (threads: ReadonlyArray<EnvironmentThreadShell>) => Promise<number>;
   readonly snoozeThreads: (
@@ -328,8 +330,15 @@ export function useThreadListActions(): {
   const regenerateTitle = useAtomCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
+  const stopSessionMutation = useAtomCommand(threadEnvironment.stopSession, {
+    reportFailure: false,
+  });
+  const refreshProvidersMutation = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
   const snoozeInFlightThreadKeys = useRef(new Set<string>());
   const titleRegenerationInFlightThreadKeys = useRef(new Set<string>());
+  const restartSessionInFlightThreadKeys = useRef(new Set<string>());
   const bulkDeleteInFlight = useRef(false);
 
   const archiveThread = (thread: EnvironmentThreadShell) => executeAction("archive", thread);
@@ -780,6 +789,62 @@ export function useThreadListActions(): {
       return true;
     })().finally(() => {
       titleRegenerationInFlightThreadKeys.current.delete(key);
+    });
+  };
+  const restartThreadSession = async (thread: EnvironmentThreadShell) => {
+    if (!checkThreadOperationPermission(thread, m(msg("Could not restart agent session")))) {
+      return false;
+    }
+    const key = scopedThreadKey(thread.environmentId, thread.id);
+    if (restartSessionInFlightThreadKeys.current.has(key)) {
+      return false;
+    }
+
+    restartSessionInFlightThreadKeys.current.add(key);
+    selectionHaptic();
+    return (async () => {
+      if (thread.runtime !== null) {
+        const stopped = await stopSessionMutation({
+          environmentId: thread.environmentId,
+          input: { threadId: thread.id },
+        });
+        if (stopped._tag === "Failure") {
+          Dialog.alert(
+            m(msg("Could not restart agent session")),
+            causeErrorText(stopped.cause, m(msg("The agent session could not be restarted."))),
+          );
+          return false;
+        }
+      }
+      Dialog.alert(
+        m(msg("Agent session will restart")),
+        m(msg("Your next message restarts the agent. This conversation is kept.")),
+      );
+      const project = appAtomRegistry
+        .get(environmentProjects.projectsAtom)
+        .find(
+          (candidate) =>
+            candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
+        );
+      if (!project) return true;
+      const refreshed = await refreshProvidersMutation({
+        environmentId: thread.environmentId,
+        input: {
+          instanceId: thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId,
+          cwd: thread.worktreePath ?? project.workspaceRoot,
+          fresh: true,
+        },
+      });
+      if (refreshed._tag === "Failure") {
+        Dialog.alert(
+          m(msg("Could not refresh providers")),
+          causeErrorText(refreshed.cause, m(msg("Provider configuration could not be refreshed."))),
+        );
+        return false;
+      }
+      return true;
+    })().finally(() => {
+      restartSessionInFlightThreadKeys.current.delete(key);
     });
   };
   const renameThread = (thread: EnvironmentThreadShell) => {
@@ -1765,6 +1830,9 @@ export function useThreadListActions(): {
     ),
     regenerateThreadTitle: useStableCallback((thread: EnvironmentThreadShell) =>
       regenerateThreadTitle(liveThread(thread)),
+    ),
+    restartThreadSession: useStableCallback((thread: EnvironmentThreadShell) =>
+      restartThreadSession(liveThread(thread)),
     ),
     settleThreads: useStableCallback(settleThreads),
     unsettleThreads: useStableCallback(unsettleThreads),

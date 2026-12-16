@@ -27,6 +27,19 @@ const state = vi.hoisted(() => ({
   onArchivedRefresh: undefined as (() => void) | undefined,
   scopes: new Map<string, Set<string>>(),
   shells: [] as EnvironmentThreadShell[],
+  projects: [] as {
+    readonly environmentId: EnvironmentId;
+    readonly id: ProjectId;
+    readonly workspaceRoot: string;
+  }[],
+  refreshRequests: [] as {
+    readonly environmentId: string;
+    readonly input: {
+      readonly instanceId?: string;
+      readonly cwd?: string;
+      readonly fresh?: boolean;
+    };
+  }[],
   requests: [] as {
     action: string;
     environmentId: string;
@@ -80,8 +93,25 @@ vi.mock("../../state/session", () => ({
 vi.mock("../../state/presentation", () => ({
   connectedEnvironmentIdsAtom: "connected-environments",
 }));
+vi.mock("../../state/projects", () => ({
+  environmentProjects: {
+    projectsAtom: "projects",
+  },
+}));
 vi.mock("../../state/server", () => ({
   environmentServerConfigsAtom: "server-configs",
+  serverEnvironment: {
+    refreshProviders: async (request: {
+      environmentId: string;
+      input: { instanceId?: string; cwd?: string; fresh?: boolean };
+    }) => {
+      state.refreshRequests.push(request);
+      if (state.failedAction === "refreshProviders") {
+        return AsyncResult.failure(Cause.fail(new Error(state.failedMessage)));
+      }
+      return AsyncResult.success(undefined);
+    },
+  },
 }));
 vi.mock("../../state/atom-registry", async () => {
   const registry = (await import("effect/reactivity")).AtomRegistry.make();
@@ -98,24 +128,26 @@ vi.mock("../../state/atom-registry", async () => {
             ? state.holdingRows
             : atom === "thread-shells"
               ? state.shells
-              : atom === "queued-thread-keys" || atom === "pending-sync"
-                ? new Set<string>()
-                : new Map(
-                    [...state.scopes.keys()].map((environmentId) => [
-                      environmentId,
-                      {
-                        environment: {
-                          capabilities: {
-                            threadSettlement: true,
-                            threadSnooze: true,
-                            threadPinning: true,
-                            threadPinReorder: true,
-                            threadTitleRegeneration: true,
+              : atom === "projects"
+                ? state.projects
+                : atom === "queued-thread-keys" || atom === "pending-sync"
+                  ? new Set<string>()
+                  : new Map(
+                      [...state.scopes.keys()].map((environmentId) => [
+                        environmentId,
+                        {
+                          environment: {
+                            capabilities: {
+                              threadSettlement: true,
+                              threadSnooze: true,
+                              threadPinning: true,
+                              threadPinReorder: true,
+                              threadTitleRegeneration: true,
+                            },
                           },
                         },
-                      },
-                    ]),
-                  ),
+                      ]),
+                    ),
   };
   // Real atoms such as composerDraftsAtom go to a real registry; strings are stubbed state.
   return {
@@ -175,6 +207,7 @@ vi.mock("../../state/threads", () => ({
         "reorderActive",
         "updateMetadata",
         "regenerateTitle",
+        "stopSession",
         "markUnread",
       ].map((action) => [
         action,
@@ -250,7 +283,9 @@ beforeEach(() => {
     [otherEnvironmentId, new Set<string>()],
   ]);
   state.requests = [];
+  state.refreshRequests = [];
   state.shells = [];
+  state.projects = [];
   state.dialogs = [];
   state.alerts = [];
   state.afterRequest = undefined;
@@ -852,5 +887,107 @@ describe("bulk thread actions", () => {
 
     actions.confirmDeleteThreads([first]);
     expect(state.dialogs).toHaveLength(2);
+  });
+
+  it("stops live agent sessions and refreshes providers in restartThreadSession", async () => {
+    const actions = useThreadListActions();
+    state.projects = [
+      {
+        environmentId: primaryEnvironmentId,
+        id: ProjectId.make("project"),
+        workspaceRoot: "/workspace/project",
+      },
+    ];
+    const runningThread = makeThread({
+      id: ThreadId.make("live-thread"),
+      worktreePath: "/workspace/worktree",
+      runtime: {
+        status: "idle",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex-main"),
+        providerName: "codex",
+        lastError: null,
+        updatedAt: "2026-06-01T23:50:00.000Z",
+      },
+    });
+
+    expect(await actions.restartThreadSession(runningThread)).toBe(true);
+    expect(state.requests).toEqual([
+      {
+        action: "stopSession",
+        environmentId: primaryEnvironmentId,
+        input: { threadId: runningThread.id },
+      },
+    ]);
+    expect(state.refreshRequests).toEqual([
+      {
+        environmentId: primaryEnvironmentId,
+        input: {
+          instanceId: ProviderInstanceId.make("codex-main"),
+          cwd: "/workspace/worktree",
+          fresh: true,
+        },
+      },
+    ]);
+    expect(state.alerts.at(-1)?.title).toBe("Agent session will restart");
+
+    state.requests = [];
+    state.refreshRequests = [];
+    state.alerts = [];
+    const stoppedThread = makeThread({
+      id: ThreadId.make("idle-thread"),
+      worktreePath: null,
+      runtime: null,
+    });
+    expect(await actions.restartThreadSession(stoppedThread)).toBe(true);
+    expect(state.requests).toEqual([]);
+    expect(state.refreshRequests).toEqual([
+      {
+        environmentId: primaryEnvironmentId,
+        input: {
+          instanceId: ProviderInstanceId.make("codex"),
+          cwd: "/workspace/project",
+          fresh: true,
+        },
+      },
+    ]);
+    expect(state.alerts.at(-1)?.title).toBe("Agent session will restart");
+  });
+
+  it("checks permissions and handles stopSession failures in restartThreadSession", async () => {
+    const actions = useThreadListActions();
+    state.projects = [
+      {
+        environmentId: primaryEnvironmentId,
+        id: ProjectId.make("project"),
+        workspaceRoot: "/workspace/project",
+      },
+    ];
+    const denied = makeThread({
+      id: ThreadId.make("denied-restart"),
+      environmentId: otherEnvironmentId,
+    });
+
+    expect(await actions.restartThreadSession(denied)).toBe(false);
+    expect(state.requests).toEqual([]);
+    expect(state.refreshRequests).toEqual([]);
+    expect(state.alerts.at(-1)?.title).toBe("Could not restart agent session");
+
+    state.alerts = [];
+    state.failedAction = "stopSession";
+    const failingThread = makeThread({
+      id: ThreadId.make("failing-restart"),
+      runtime: {
+        status: "idle",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "codex",
+        lastError: null,
+        updatedAt: "2026-06-01T23:50:00.000Z",
+      },
+    });
+    expect(await actions.restartThreadSession(failingThread)).toBe(false);
+    expect(state.refreshRequests).toEqual([]);
+    expect(state.alerts.at(-1)?.title).toBe("Could not restart agent session");
   });
 });

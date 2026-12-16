@@ -127,6 +127,7 @@ export function HomeRouteScreen() {
     moveThread,
     renameThread,
     regenerateThreadTitle,
+    restartThreadSession,
     unsettleThread,
   } = threadListActions;
   const pendingTasks = usePendingNewTasks();
@@ -241,6 +242,7 @@ export function HomeRouteScreen() {
         onMoveThread={moveThread}
         onRenameThread={renameThread}
         onRegenerateThreadTitle={regenerateThreadTitle}
+        onRestartThreadSession={restartThreadSession}
         onEnvironmentChange={setSelectedEnvironmentId}
         onProjectChange={setSelectedProjectKey}
         onOpenSettings={() => selectTab("settings")}
