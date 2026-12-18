@@ -161,7 +161,12 @@ async function createCachedAttachmentFile(attachment: AttachmentFileMetadata) {
           shared = true;
         } catch (cause) {
           if (!signal.aborted) {
-            throw new Error(m(msg("Could not open the share sheet. Try again.")), { cause });
+            console.warn("[attachment-downloads] could not open share sheet", cause);
+            const fallback = m(msg("Could not open the share sheet. Try again."));
+            const detail = cause instanceof Error ? cause.message.trim() : "";
+            throw new Error(detail && detail !== fallback ? `${fallback}\n\n${detail}` : fallback, {
+              cause,
+            });
           }
         } finally {
           endHandoff();

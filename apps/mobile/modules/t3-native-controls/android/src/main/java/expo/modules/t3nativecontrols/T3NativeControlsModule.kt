@@ -23,7 +23,15 @@ import kotlinx.coroutines.withContext
 
 class T3NativeControlsModule : Module() {
   private var filePreviewPromise: Promise? = null
+  private var filePreviewLeftForeground = false
   private var removeAndroidUpdateListener: (() -> Unit)? = null
+
+  private fun resolvePendingFilePreview() {
+    val pending = filePreviewPromise ?: return
+    filePreviewPromise = null
+    filePreviewLeftForeground = false
+    pending.resolve(null)
+  }
 
   @Suppress("TooGenericExceptionCaught") // Clear the pending promise before rethrowing.
   override fun definition() = ModuleDefinition {
@@ -116,13 +124,15 @@ class T3NativeControlsModule : Module() {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       }
       filePreviewPromise = promise
+      filePreviewLeftForeground = false
       try {
         activity.startActivityForResult(intent, 7343)
       } catch (error: Exception) {
         filePreviewPromise = null
+        filePreviewLeftForeground = false
         throw error
       }
-    }
+    }.runOnQueue(Queues.MAIN)
 
     // Off the shared module queue: copying a long video must not hold up other native calls.
     AsyncFunction("saveToMediaLibrary").Coroutine { uri: String, mimeType: String, name: String ->
@@ -136,9 +146,24 @@ class T3NativeControlsModule : Module() {
 
     OnActivityResult { _, (requestCode) ->
       if (requestCode == 7343) {
-        filePreviewPromise?.resolve(null)
-        filePreviewPromise = null
+        resolvePendingFilePreview()
       }
+    }
+
+    OnActivityEntersBackground {
+      if (filePreviewPromise != null) {
+        filePreviewLeftForeground = true
+      }
+    }
+
+    OnActivityEntersForeground {
+      if (filePreviewPromise != null && filePreviewLeftForeground) {
+        resolvePendingFilePreview()
+      }
+    }
+
+    OnActivityDestroys {
+      resolvePendingFilePreview()
     }
 
     Function("getShowcasePairingUrl") {

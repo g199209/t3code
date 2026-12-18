@@ -176,4 +176,17 @@ describe("attachment preview files", () => {
     expect(mocks.download).not.toHaveBeenCalled();
     expect(mocks.deleted).not.toHaveBeenCalled();
   });
+
+  it("includes the underlying native error detail when opening the share sheet fails", async () => {
+    mocks.share.mockRejectedValueOnce(new Error("Another share request is being processed now."));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await expect(
+      downloadAndShareAttachment({ ...input, signal: new AbortController().signal }),
+    ).rejects.toThrow(
+      "Could not open the share sheet. Try again.\n\nAnother share request is being processed now.",
+    );
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(mocks.deleted).toHaveBeenCalledTimes(1);
+  });
 });

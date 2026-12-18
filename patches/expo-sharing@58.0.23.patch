@@ -1,3 +1,82 @@
+diff --git a/android/src/main/java/expo/modules/sharing/SharingModule.kt b/android/src/main/java/expo/modules/sharing/SharingModule.kt
+--- a/android/src/main/java/expo/modules/sharing/SharingModule.kt
++++ b/android/src/main/java/expo/modules/sharing/SharingModule.kt
+@@ -8,6 +8,7 @@
+ import expo.modules.core.errors.InvalidArgumentException
+ import expo.modules.kotlin.Promise
+ import expo.modules.kotlin.exception.Exceptions
++import expo.modules.kotlin.functions.Queues
+ import expo.modules.kotlin.modules.Module
+ import expo.modules.kotlin.modules.ModuleDefinition
+ import expo.modules.kotlin.services.FilePermissionService
+@@ -18,6 +19,14 @@
+   private val context: Context
+     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+   private var pendingPromise: Promise? = null
++  private var shareLeftForeground = false
++
++  private fun resolvePendingShare() {
++    val pending = pendingPromise ?: return
++    pendingPromise = null
++    shareLeftForeground = false
++    pending.resolve(null)
++  }
+ 
+   override fun definition() = ModuleDefinition {
+     Name("ExpoSharing")
+@@ -49,13 +58,22 @@
+           context.grantUriPermission(packageName, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+         }
+         pendingPromise = promise
++        shareLeftForeground = false
+         appContext.throwingActivity.startActivityForResult(intent, REQUEST_CODE)
+       } catch (e: InvalidArgumentException) {
++        if (pendingPromise === promise) {
++          pendingPromise = null
++          shareLeftForeground = false
++        }
+         throw SharingInvalidArgsException(e.message, e)
+       } catch (e: Exception) {
++        if (pendingPromise === promise) {
++          pendingPromise = null
++          shareLeftForeground = false
++        }
+         throw SharingFailedException("Failed to share the file: ${e.message}", e)
+       }
+-    }
++    }.runOnQueue(Queues.MAIN)
+ 
+     Function("getSharedPayloads") {
+       val intent = SharingSingleton.intent
+@@ -79,10 +97,25 @@
+     }
+ 
+     OnActivityResult { _, (requestCode) ->
+-      if (requestCode == REQUEST_CODE && pendingPromise != null) {
+-        pendingPromise?.resolve(null)
+-        pendingPromise = null
++      if (requestCode == REQUEST_CODE) {
++        resolvePendingShare()
+       }
++    }
++
++    OnActivityEntersBackground {
++      if (pendingPromise != null) {
++        shareLeftForeground = true
++      }
++    }
++
++    OnActivityEntersForeground {
++      if (pendingPromise != null && shareLeftForeground) {
++        resolvePendingShare()
++      }
++    }
++
++    OnActivityDestroys {
++      resolvePendingShare()
+     }
+   }
+ 
 diff --git a/android/src/main/java/expo/modules/sharing/SharingReactActivityLifecycleListener.kt b/android/src/main/java/expo/modules/sharing/SharingReactActivityLifecycleListener.kt
 index 905790a6bd0cd3325ddaab7189fcf333157c1921..5bdb6656ef949d04cf2ab6761d4ec8b6f78751c7 100644
 --- a/android/src/main/java/expo/modules/sharing/SharingReactActivityLifecycleListener.kt
