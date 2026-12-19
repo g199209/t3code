@@ -78,6 +78,7 @@ function cursorThread(id: string) {
 function Picker(props: {
   thread: EnvironmentThreadShell;
   runtime: Parameters<typeof useComposerSelection>[0]["activeRuntime"];
+  targetInstanceId?: ProviderInstanceId;
   model?: string;
   settings?: UnifiedSettings;
   providers?: ReadonlyArray<ServerProvider>;
@@ -107,7 +108,7 @@ function Picker(props: {
       type="button"
       onClick={() =>
         onProviderModelSelectStable(
-          props.thread.modelSelection.instanceId,
+          props.targetInstanceId ?? props.thread.modelSelection.instanceId,
           props.model ?? stored.model,
         )
       }
@@ -206,4 +207,71 @@ it("keeps a started thread's hidden model when its checked row is picked again",
   for (const [call] of setModelSelection.mock.calls) {
     expect(call).not.toMatchObject({ input: { modelSelection: { model: "gpt-6-astra" } } });
   }
+});
+
+it("carries over thought_level when switching to another Antigravity account with the same model", async () => {
+  const { setModelSelection } = setup();
+  setModelSelection.mockResolvedValue(AsyncResult.success(undefined));
+  const agTb = ProviderInstanceId.make("antigravity_antigravity_tb");
+  const agJp = ProviderInstanceId.make("antigravity_antigravity_jp");
+  const neonCapabilities = {
+    optionDescriptors: [
+      {
+        id: "thought_level",
+        label: "Thought Level",
+        type: "select" as const,
+        options: [
+          { id: "low", label: "Low" },
+          { id: "medium", label: "Medium", isDefault: true },
+          { id: "high", label: "High" },
+        ],
+      },
+    ],
+  };
+  const agProviders: ReadonlyArray<ServerProvider> = [agTb, agJp].map((instanceId) => ({
+    ...providers[0]!,
+    instanceId,
+    driver: ProviderDriverKind.make("antigravity"),
+    models: [
+      {
+        slug: "gemini-4-neon",
+        name: "Neon",
+        isCustom: false,
+        capabilities: neonCapabilities,
+      },
+    ],
+  }));
+  const thread = {
+    environmentId,
+    id: ThreadId.make("thread-ag-cross-account-options"),
+    modelSelection: createModelSelection(agTb, "gemini-4-neon", [
+      { id: "thought_level", value: "high" },
+    ]),
+  } as EnvironmentThreadShell;
+  useComposerDraftStore.setState((state) => ({
+    stickyOptionsByModelByProvider: {
+      ...state.stickyOptionsByModelByProvider,
+      [agJp]: { "gemini-4-neon": [{ id: "thought_level", value: "medium" }] },
+    },
+  }));
+  appAtomRegistry.set(shellAtom(thread.id), thread);
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Picker
+        thread={thread}
+        runtime={null}
+        targetInstanceId={agJp}
+        model="gemini-4-neon"
+        providers={agProviders}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+
+  const draft = useComposerDraftStore
+    .getState()
+    .getComposerDraft(scopeThreadRef(environmentId, thread.id));
+  expect(draft?.modelSelectionByProvider[agJp]).toEqual(
+    createModelSelection(agJp, "gemini-4-neon", [{ id: "thought_level", value: "high" }]),
+  );
 });

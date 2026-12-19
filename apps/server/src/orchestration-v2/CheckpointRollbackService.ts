@@ -546,6 +546,14 @@ export const layer: Layer.Layer<
               occurredAt: now,
               payload: {
                 ...snapshot.providerThread,
+                ...(snapshot.providerThread.nativeThreadRef !== null
+                  ? {
+                      nativeMetadata: {
+                        ...snapshot.providerThread.nativeMetadata,
+                        nativeThreadOwnerInstanceId: providerThread.providerInstanceId,
+                      },
+                    }
+                  : {}),
                 // Usage measured before the rewind counts discarded turns; the kept turns' reports remain.
                 contextUsage: null,
                 ...(intermediateBaseline || isInlineHandoffBoundary

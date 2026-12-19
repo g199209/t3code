@@ -305,6 +305,30 @@ async function copyDirectoryAtomically(sourcePath: string, targetPath: string): 
   }
 }
 
+function readAntigravityStepCount(database: NodeSqlite.DatabaseSync): number | undefined {
+  try {
+    const row = database.prepare("SELECT COUNT(*) AS count FROM steps").get() as
+      | { readonly count?: unknown }
+      | undefined;
+    return typeof row?.count === "number" && Number.isFinite(row.count) ? row.count : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readAntigravityStepCountAtPath(dbPath: string): number | undefined {
+  let database: NodeSqlite.DatabaseSync | undefined;
+  try {
+    database = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
+    database.exec("PRAGMA busy_timeout = 2000");
+    return readAntigravityStepCount(database);
+  } catch {
+    return undefined;
+  } finally {
+    database?.close();
+  }
+}
+
 /**
  * Copies a single Antigravity native session (`.db` merged via read-only `VACUUM INTO`, plus
  * `brain/<id>` and `annotations/<id>.pbtxt`) from one account's profile directory to another so
@@ -379,9 +403,21 @@ export const syncAntigravitySessionFiles = Effect.fn("syncAntigravitySessionFile
         );
 
         let database: NodeSqlite.DatabaseSync | undefined;
+        let sourceStepCount: number | undefined;
         try {
           database = new NodeSqlite.DatabaseSync(sourceDb.path, { readOnly: true });
           database.exec("PRAGMA busy_timeout = 2000");
+          sourceStepCount = readAntigravityStepCount(database);
+          const targetStepCount = readAntigravityStepCountAtPath(targetDbPath);
+          if (
+            sourceStepCount !== undefined &&
+            targetStepCount !== undefined &&
+            sourceStepCount < targetStepCount
+          ) {
+            throw new Error(
+              `Refusing to overwrite newer Antigravity session database (${sessionId}.db, ${targetStepCount} steps) with stale copy from previous account (${sourceStepCount} steps).`,
+            );
+          }
           database.prepare("VACUUM INTO ?").run(stagedDbPath);
         } catch (error) {
           await NodeFSP.rm(stagedDbPath, { force: true }).catch(() => undefined);

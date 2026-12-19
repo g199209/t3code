@@ -487,4 +487,227 @@ describe("Regressions: Provider turn startup", () => {
       );
     },
   );
+
+  it.effect(
+    "tracks latest Antigravity account ownership across ordinal:9 -> ordinal:10+ boundary and idle reopens",
+    () => {
+      const agDefaultModel = {
+        instanceId: ProviderInstanceId.make("agDefault"),
+        model: "gemini-4-neon",
+      };
+      const agJpModel = {
+        instanceId: ProviderInstanceId.make("agJp"),
+        model: "gemini-4-neon",
+      };
+      const agTbModel = {
+        instanceId: ProviderInstanceId.make("agTb"),
+        model: "gemini-4-neon",
+      };
+      const multiAccountStory = Story.make({
+        name: "cross-account-antigravity-ordinal-boundary",
+        defaultModel: agDefaultModel,
+        providers: {
+          agDefault: {
+            driver: "antigravity",
+            continuationKey: "antigravity:shared",
+          },
+          agJp: {
+            driver: "antigravity",
+            continuationKey: "antigravity:shared",
+            scriptOpenSession: true,
+            scriptResumeThread: true,
+          },
+          agTb: {
+            driver: "antigravity",
+            continuationKey: "antigravity:shared",
+            scriptOpenSession: true,
+            scriptResumeThread: true,
+          },
+        },
+      });
+      const { agDefault, agJp, agTb } = multiAccountStory.providers;
+      const thread = Thread.ref("cross-account-ordinal-boundary");
+      const nativeId = `native:agDefault:${thread}`;
+
+      // Run ordinals 1..9 on agDefault so `ordinal:9` sorts lexicographically after `ordinal:10+`.
+      const initialNineTurns = [
+        Story.runningTurn(thread, "Default turn 1"),
+        Story.emit(Provider.turnCompleted(thread)),
+        ...Array.from({ length: 8 }, (_, index) => [
+          Story.when(Thread.send(thread, `Default turn ${index + 2}`)),
+          Story.turnStarts(thread, `Default turn ${index + 2}`),
+          Story.emit(Provider.turnCompleted(thread)),
+        ]).flat(),
+      ];
+
+      return multiAccountStory(
+        ...initialNineTurns,
+
+        // Ordinal 10: switch agDefault -> agJp; must sync from agDefault.
+        Story.when(Thread.switchProvider(thread, agJpModel)),
+        Story.when(Thread.send(thread, "Turn 10 on JP")),
+        Story.call(agDefault.unloadThread, { threadId: thread }),
+        Story.succeed(agDefault.unloadThread),
+        Story.call(agJp.openSession, {
+          threadId: thread,
+          initialNativeThreadId: nativeId,
+          initialNativeThreadSourceInstanceId: agDefaultModel.instanceId,
+        }),
+        Story.succeed(agJp.openSession),
+        Story.call(agJp.resumeThread, {
+          threadId: thread,
+          nativeThreadId: nativeId,
+          sourceProviderInstanceId: agDefaultModel.instanceId,
+        }),
+        Story.succeed(agJp.resumeThread),
+        Story.turnStarts(thread, "Turn 10 on JP", { provider: agJp }),
+        Story.emit(Provider.turnCompleted(thread)),
+
+        // Simulate idle close, then Ordinal 11 still on agJp:
+        // must NOT sync from agDefault (`ordinal:9`), even though `"ordinal:9" > "ordinal:10"`.
+        Story.emit(Provider.streamEnded(thread)),
+        Story.when(Thread.send(thread, "Turn 11 on JP after idle close")),
+        Story.call(agJp.openSession, {
+          threadId: thread,
+          initialNativeThreadId: nativeId,
+          initialNativeThreadSourceInstanceId: undefined,
+        }),
+        Story.succeed(agJp.openSession),
+        Story.call(agJp.resumeThread, {
+          threadId: thread,
+          nativeThreadId: nativeId,
+          sourceProviderInstanceId: undefined,
+        }),
+        Story.succeed(agJp.resumeThread),
+        Story.turnStarts(thread, "Turn 11 on JP after idle close", { provider: agJp }),
+        Story.emit(Provider.turnCompleted(thread)),
+
+        // Ordinal 12: switch agJp -> agTb; must sync from agJp, NOT agDefault.
+        Story.when(Thread.switchProvider(thread, agTbModel)),
+        Story.when(Thread.send(thread, "Turn 12 on TB")),
+        Story.call(agJp.unloadThread, { threadId: thread }),
+        Story.succeed(agJp.unloadThread),
+        Story.call(agTb.openSession, {
+          threadId: thread,
+          initialNativeThreadId: nativeId,
+          initialNativeThreadSourceInstanceId: agJpModel.instanceId,
+        }),
+        Story.succeed(agTb.openSession),
+        Story.call(agTb.resumeThread, {
+          threadId: thread,
+          nativeThreadId: nativeId,
+          sourceProviderInstanceId: agJpModel.instanceId,
+        }),
+        Story.succeed(agTb.resumeThread),
+        Story.turnStarts(thread, "Turn 12 on TB", { provider: agTb }),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
+
+  it.effect(
+    "preserves current account ownership for a fresh Antigravity native session created by rollback",
+    () => {
+      const agJpModel = {
+        instanceId: ProviderInstanceId.make("agJpRollback"),
+        model: "gemini-4-neon",
+      };
+      const agTbModel = {
+        instanceId: ProviderInstanceId.make("agTbRollback"),
+        model: "gemini-4-neon",
+      };
+      const rollbackStory = Story.make({
+        name: "cross-account-antigravity-rollback-owner",
+        defaultModel: agJpModel,
+        providers: {
+          agJpRollback: {
+            driver: "antigravity",
+            continuationKey: "antigravity:shared",
+          },
+          agTbRollback: {
+            driver: "antigravity",
+            continuationKey: "antigravity:shared",
+            capabilities: {
+              checkpointing: {
+                appCanCheckpointFilesystem: true,
+                supportsNestedCheckpointScopes: true,
+                providerCanRollbackConversation: false,
+                providerRollbackReturnsSnapshot: true,
+                providerCanReadConversationSnapshot: true,
+              },
+            },
+            scriptOpenSession: true,
+            scriptResumeThread: true,
+          },
+        },
+      });
+      const { agJpRollback, agTbRollback } = rollbackStory.providers;
+      const thread = Thread.ref("cross-account-rollback-owner");
+      const originalNativeId = `native:agJpRollback:${thread}`;
+      const rolledBackNativeId = `native:agTbRollback:after-rollback:${thread}`;
+
+      return rollbackStory(
+        // Turn 1 on agJpRollback
+        Story.runningTurn(thread, "Turn 1 on JP"),
+        Story.emit(Provider.assistantMessage(thread, "JP_TURN_1_RESULT")),
+        Story.emit(Provider.turnCompleted(thread)),
+
+        // Turn 2 on agTbRollback (switches from JP -> TB)
+        Story.when(Thread.switchProvider(thread, agTbModel)),
+        Story.when(Thread.send(thread, "Turn 2 on TB")),
+        Story.call(agJpRollback.unloadThread, { threadId: thread }),
+        Story.succeed(agJpRollback.unloadThread),
+        Story.call(agTbRollback.openSession, {
+          threadId: thread,
+          initialNativeThreadId: originalNativeId,
+          initialNativeThreadSourceInstanceId: agJpModel.instanceId,
+        }),
+        Story.succeed(agTbRollback.openSession),
+        Story.call(agTbRollback.resumeThread, {
+          threadId: thread,
+          nativeThreadId: originalNativeId,
+          sourceProviderInstanceId: agJpModel.instanceId,
+        }),
+        Story.succeed(agTbRollback.resumeThread),
+        Story.turnStarts(thread, "Turn 2 on TB", { provider: agTbRollback }),
+        Story.emit(Provider.turnCompleted(thread)),
+
+        // Roll back Turn 2 while on agTbRollback; Antigravity rollback creates a brand-new native session in TB.
+        Story.when(Thread.rollback(thread, 1, { restoreFiles: false })),
+        Story.call(agTbRollback.rollbackThread, { threadId: thread }),
+        Story.succeed(agTbRollback.rollbackThread, (call) => ({
+          providerThread: {
+            ...call.providerThread,
+            nativeThreadRef: {
+              driver: call.providerThread.driver,
+              nativeId: rolledBackNativeId,
+              strength: "strong",
+            },
+          },
+          messages: [],
+          runtimeRequests: [],
+        })),
+
+        // Close session and reopen on TB, then send Turn 3 on TB: must NOT try to sync rolledBackNativeId from JP!
+        Story.emit(Provider.streamEnded(thread)),
+        Story.when(Thread.send(thread, "Turn 3 on TB after rollback")),
+        Story.call(agTbRollback.openSession, {
+          threadId: thread,
+          initialNativeThreadId: rolledBackNativeId,
+          initialNativeThreadSourceInstanceId: undefined,
+        }),
+        Story.succeed(agTbRollback.openSession),
+        Story.call(agTbRollback.resumeThread, {
+          threadId: thread,
+          nativeThreadId: rolledBackNativeId,
+          sourceProviderInstanceId: undefined,
+        }),
+        Story.succeed(agTbRollback.resumeThread),
+        Story.turnStarts(thread, /JP_TURN_1_RESULT[\s\S]*Turn 3 on TB after rollback/, {
+          provider: agTbRollback,
+        }),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
 });

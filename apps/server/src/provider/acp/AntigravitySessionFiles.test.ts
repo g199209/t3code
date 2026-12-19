@@ -315,4 +315,68 @@ it.layer(NodeServices.layer)("syncAntigravitySessionFiles", (it) => {
       expect(error.message).toContain(`${SESSION_ID}.db`);
     }),
   );
+
+  it.effect(
+    "refuses to overwrite a newer target session DB with a stale source DB that has fewer steps",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-sync-stale-" });
+        const sourceProfile = path.join(root, "account-stale");
+        const targetProfile = path.join(root, "account-newer");
+        const srcAcp = path.join(sourceProfile, "antigravity-acp");
+        const dstAcp = path.join(targetProfile, "antigravity-acp");
+
+        yield* fs.makeDirectory(path.join(srcAcp, "conversations"), { recursive: true });
+        yield* fs.makeDirectory(path.join(srcAcp, "brain", SESSION_ID), { recursive: true });
+        yield* fs.makeDirectory(path.join(dstAcp, "conversations"), { recursive: true });
+        yield* fs.makeDirectory(path.join(dstAcp, "brain", SESSION_ID), { recursive: true });
+
+        const srcDbPath = path.join(srcAcp, "conversations", `${SESSION_ID}.db`);
+        const srcDb = new NodeSqlite.DatabaseSync(srcDbPath);
+        try {
+          srcDb.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, payload TEXT);");
+          srcDb.prepare("INSERT INTO steps (idx, payload) VALUES (?, ?)").run(0, "old-step-0");
+          srcDb.prepare("INSERT INTO steps (idx, payload) VALUES (?, ?)").run(1, "old-step-1");
+        } finally {
+          srcDb.close();
+        }
+        yield* fs.writeFileString(path.join(srcAcp, "brain", SESSION_ID, "note.md"), "stale-brain");
+
+        const dstDbPath = path.join(dstAcp, "conversations", `${SESSION_ID}.db`);
+        const dstDb = new NodeSqlite.DatabaseSync(dstDbPath);
+        try {
+          dstDb.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, payload TEXT);");
+          for (let idx = 0; idx < 5; idx += 1) {
+            dstDb.prepare("INSERT INTO steps (idx, payload) VALUES (?, ?)").run(idx, `new-${idx}`);
+          }
+        } finally {
+          dstDb.close();
+        }
+        yield* fs.writeFileString(path.join(dstAcp, "brain", SESSION_ID, "note.md"), "newer-brain");
+
+        const error = yield* syncAntigravitySessionFiles({
+          sourceProfileDirectory: sourceProfile,
+          targetProfileDirectory: targetProfile,
+          sessionId: SESSION_ID,
+        }).pipe(Effect.flip);
+
+        expect(error).toBeInstanceOf(AntigravitySessionTransferError);
+        expect(error.message).toContain("Refusing to overwrite newer Antigravity session database");
+
+        const reader = new NodeSqlite.DatabaseSync(dstDbPath, { readOnly: true });
+        try {
+          const rows = reader.prepare("SELECT COUNT(*) AS count FROM steps").get() as {
+            count: number;
+          };
+          expect(rows.count).toBe(5);
+        } finally {
+          reader.close();
+        }
+        expect(yield* fs.readFileString(path.join(dstAcp, "brain", SESSION_ID, "note.md"))).toBe(
+          "newer-brain",
+        );
+      }),
+  );
 });

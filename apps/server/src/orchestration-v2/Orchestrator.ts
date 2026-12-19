@@ -3248,7 +3248,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             status: activeProviderThread.status,
             nativeThreadRef: activeProviderThread.nativeThreadRef,
             nativeConversationHeadRef: activeProviderThread.nativeConversationHeadRef,
-            nativeMetadata: activeProviderThread.nativeMetadata,
+            nativeMetadata: {
+              ...activeProviderThread.nativeMetadata,
+              nativeThreadOwnerInstanceId:
+                activeProviderThread.nativeMetadata?.nativeThreadOwnerInstanceId ??
+                activeProviderThread.providerInstanceId,
+            },
           }
         : queuedProviderThread;
       const targetCapabilities = yield* targetAdapter.getCapabilities().pipe(
@@ -10416,6 +10421,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...targetProviderThread,
             providerInstanceId: modelSelection.instanceId,
             providerSessionId,
+            ...(targetProviderThread.nativeThreadRef !== null &&
+            targetProviderThread.providerInstanceId !== modelSelection.instanceId
+              ? {
+                  nativeMetadata: {
+                    ...targetProviderThread.nativeMetadata,
+                    nativeThreadOwnerInstanceId:
+                      targetProviderThread.nativeMetadata?.nativeThreadOwnerInstanceId ??
+                      targetProviderThread.providerInstanceId,
+                  },
+                }
+              : {}),
             updatedAt: now,
           };
     const portableForkItems =

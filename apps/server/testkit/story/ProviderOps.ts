@@ -82,6 +82,7 @@ export interface RespondToRuntimeRequestCallView extends CallViewBase {
 
 export interface RollbackThreadCallView extends CallViewBase {
   readonly providerThreadId: ProviderThreadId;
+  readonly providerThread: OrchestrationV2ProviderThread;
   readonly target: ProviderAdapter.ProviderAdapterRollbackTarget;
   readonly turnCount: number;
 }

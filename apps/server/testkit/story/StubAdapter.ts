@@ -317,6 +317,7 @@ export const make = (input: {
           calls
             .suspend("rollbackThread", {
               ...threadOf(rollback.providerThread),
+              providerThread: rollback.providerThread,
               target: rollback.target,
               turnCount: rollback.providerThreadTurns.length,
             })

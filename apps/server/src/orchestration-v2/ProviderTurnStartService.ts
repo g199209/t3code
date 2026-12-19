@@ -867,6 +867,10 @@ export const layer: Layer.Layer<
         // Usage measured before the switch counts what the compaction removed.
         const switched: OrchestrationV2ProviderThread = {
           ...applied,
+          nativeMetadata: {
+            ...applied.nativeMetadata,
+            nativeThreadOwnerInstanceId: run.providerInstanceId,
+          },
           contextUsage: null,
           updatedAt: now,
         };
@@ -1578,35 +1582,64 @@ export const layer: Layer.Layer<
       });
       const brokenNativeThread = providerThread.status === "error";
       const sharedNative = providerThread.nativeMetadata?.sharedRuntime === true;
-      const previousNativeRun = projection.runs.findLast(
-        (candidate) =>
-          candidate.providerThreadId === providerThread.id &&
-          candidate.ordinal < run.ordinal &&
-          candidate.startedAt !== null &&
-          candidate.status !== "rolled_back",
+      const runsById = new Map(projection.runs.map((item) => [item.id, item]));
+      const previousNativeRun = projection.runs.reduce<OrchestrationV2Run | undefined>(
+        (latest, candidate) => {
+          if (
+            candidate.providerThreadId !== providerThread.id ||
+            candidate.ordinal >= run.ordinal ||
+            candidate.startedAt === null ||
+            candidate.status === "rolled_back"
+          ) {
+            return latest;
+          }
+          return latest === undefined || candidate.ordinal > latest.ordinal ? candidate : latest;
+        },
+        undefined,
       );
+      // `projection.attempts` is ordered by `run_id ASC` (lexicographic, so `ordinal:9` sorts
+      // after `ordinal:50`), so always compare by numeric `(run.ordinal, attemptOrdinal)`.
       const previousNativeAttempt =
         providerThread.nativeThreadRef === null
           ? undefined
-          : projection.attempts.findLast((candidate) => {
+          : projection.attempts.reduce<
+              | { readonly attempt: OrchestrationV2RunAttempt; readonly runOrdinal: number }
+              | undefined
+            >((latest, candidate) => {
               if (
                 candidate.providerThreadId !== providerThread.id ||
                 candidate.runId === run.id ||
                 candidate.nativeThreadId !== providerThread.nativeThreadRef?.nativeId ||
                 candidate.startedAt === null
               ) {
-                return false;
+                return latest;
               }
-              const candidateRun = projection.runs.find((item) => item.id === candidate.runId);
-              return (
-                candidateRun !== undefined &&
-                candidateRun.ordinal < run.ordinal &&
-                candidateRun.status !== "rolled_back"
-              );
-            });
+              const candidateRun = runsById.get(candidate.runId);
+              if (candidateRun === undefined || candidateRun.ordinal >= run.ordinal) {
+                return latest;
+              }
+              if (
+                latest === undefined ||
+                candidateRun.ordinal > latest.runOrdinal ||
+                (candidateRun.ordinal === latest.runOrdinal &&
+                  candidate.attemptOrdinal > latest.attempt.attemptOrdinal)
+              ) {
+                return { attempt: candidate, runOrdinal: candidateRun.ordinal };
+              }
+              return latest;
+            }, undefined)?.attempt;
       const crossAccountResumeSourceInstanceId = (() => {
+        const stampedOwner = providerThread.nativeMetadata?.nativeThreadOwnerInstanceId;
+        const legacySameAccountRollback =
+          previousNativeAttempt === undefined &&
+          existingSessionProjection?.providerInstanceId === run.providerInstanceId
+            ? run.providerInstanceId
+            : undefined;
         const sourceId =
-          previousNativeAttempt?.providerInstanceId ?? previousNativeRun?.providerInstanceId;
+          stampedOwner ??
+          previousNativeAttempt?.providerInstanceId ??
+          legacySameAccountRollback ??
+          previousNativeRun?.providerInstanceId;
         return sourceId !== undefined && sourceId !== run.providerInstanceId ? sourceId : undefined;
       })();
       // Opened without the broken native id, a session that was not live starts fresh.
@@ -3075,6 +3108,14 @@ export const layer: Layer.Layer<
       }
       const runningProviderThread: OrchestrationV2ProviderThread = {
         ...loadedProviderThread,
+        ...(loadedProviderThread.nativeThreadRef !== null
+          ? {
+              nativeMetadata: {
+                ...loadedProviderThread.nativeMetadata,
+                nativeThreadOwnerInstanceId: run.providerInstanceId,
+              },
+            }
+          : {}),
         contextUsage: handoffUsage,
         id: providerThread.id,
         driver: session.driver,

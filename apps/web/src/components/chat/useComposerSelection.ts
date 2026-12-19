@@ -205,19 +205,35 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     const rememberedOptions =
       useComposerDraftStore.getState().stickyOptionsByModelByProvider[instanceId]?.[resolvedModel];
     const threadSelection = activeThread.modelSelection;
-    // This pick replaces the stored options, so the thread's own model carries them over.
+    const shownEntry = providerStatuses.find(
+      (candidate) => candidate.instanceId === shownSelection.instanceId,
+    );
+    const sameDriverCrossInstanceSameModel =
+      entry !== undefined &&
+      shownEntry?.driver === entry.driver &&
+      shownSelection.instanceId !== instanceId &&
+      isSameModel(
+        { providers: providerStatuses, selectedProvider: entry.driver, settings },
+        shownSelection,
+        { instanceId, model: resolvedModel },
+      );
+    // Switching accounts within the same driver/model (e.g. Antigravity account switch) preserves
+    // the active thread's options (such as thought_level=high) instead of dropping to defaults.
+    // Otherwise, this pick replaces the stored options, so the thread's own model carries them over.
     const pickOptions =
-      rememberedOptions !== undefined && rememberedOptions.length > 0
-        ? rememberedOptions
-        : threadSelection.instanceId === instanceId &&
-            entry !== undefined &&
-            isSameModel(
-              { providers: providerStatuses, selectedProvider: entry.driver, settings },
-              threadSelection,
-              { instanceId, model: resolvedModel },
-            )
-          ? threadSelection.options
-          : undefined;
+      sameDriverCrossInstanceSameModel && (shownSelection.options?.length ?? 0) > 0
+        ? shownSelection.options
+        : rememberedOptions !== undefined && rememberedOptions.length > 0
+          ? rememberedOptions
+          : threadSelection.instanceId === instanceId &&
+              entry !== undefined &&
+              isSameModel(
+                { providers: providerStatuses, selectedProvider: entry.driver, settings },
+                threadSelection,
+                { instanceId, model: resolvedModel },
+              )
+            ? threadSelection.options
+            : undefined;
     const nextModelSelection = normalizeSelectionOptions(
       createModelSelection(instanceId, resolvedModel, pickOptions),
       entry?.driver,

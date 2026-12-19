@@ -323,17 +323,26 @@ export function resolveThreadModelSelection(
   );
 }
 
-// Rows built after a pick on another instance carry no options for the thread's own model.
+// Rows built after a pick on another instance carry no options for the thread's own model,
+// and switching accounts within the same driver/model (e.g. Antigravity) should preserve options.
 export function withStoredThreadModelOptions(
   option: ModelOption,
   stored: ModelSelection,
+  storedProviderDriver?: string | null,
 ): ModelSelection {
   const { selection } = option;
+  const sameInstance = selection.instanceId === stored.instanceId;
+  const sameDriverInstanceSwitch =
+    !sameInstance &&
+    typeof storedProviderDriver === "string" &&
+    storedProviderDriver.length > 0 &&
+    storedProviderDriver === option.providerDriver;
   const pick =
     !selection.options?.length &&
-    selection.instanceId === stored.instanceId &&
-    selection.model === stored.model
-      ? stored
+    selection.model === stored.model &&
+    (sameInstance || sameDriverInstanceSwitch) &&
+    stored.options?.length
+      ? { ...selection, options: stored.options }
       : selection;
   return normalizeSelectionOptions(pick, option.providerDriver, option.capabilities);
 }

@@ -1338,7 +1338,18 @@ export function ExistingThreadSettingsRouteScreen({
       onPromptChange={(text) => setComposerDraftText(draftKey, text)}
       reportedModelSelection={reportedModelSelection}
       onSelectModel={(option) => {
-        const selection = withStoredThreadModelOptions(option, selectedThread.modelSelection);
+        const currentDriver =
+          modelOptions.find((candidate) => candidate.providerKey === modelSelection.instanceId)
+            ?.providerDriver ??
+          modelOptions.find(
+            (candidate) => candidate.providerKey === selectedThread.modelSelection.instanceId,
+          )?.providerDriver ??
+          null;
+        const selection = withStoredThreadModelOptions(
+          option,
+          modelSelection.options?.length ? modelSelection : selectedThread.modelSelection,
+          currentDriver,
+        );
         rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
         updateModelSelection(selection);
       }}

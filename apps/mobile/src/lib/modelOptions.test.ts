@@ -18,6 +18,7 @@ import {
   resolveDefaultableModelSelection,
   resolveNewTaskModelSelection,
   resolveSelectableModelSelection,
+  withStoredThreadModelOptions,
   type ModelOption,
 } from "./modelOptions";
 
@@ -491,6 +492,54 @@ describe("synchronized mobile model visibility", () => {
       expect(describeUnavailableModelSelection(config, disallowed, null)).toEqual({
         title: "Provider not allowed",
         detail: "Example Corp's policy does not allow the Claude provider. Choose another model.",
+      });
+    });
+  });
+
+  describe("withStoredThreadModelOptions", () => {
+    it("carries over model options when switching accounts within the same driver and model", () => {
+      const agTb = ProviderInstanceId.make("antigravity_antigravity_tb");
+      const agJp = ProviderInstanceId.make("antigravity_antigravity_jp");
+      const option: ModelOption = {
+        key: `${agJp}:gemini-4-neon`,
+        slug: "gemini-4-neon",
+        label: "Neon",
+        subtitle: "AJ",
+        providerKey: agJp,
+        providerDriver: "antigravity",
+        providerLabel: "AJ",
+        selection: { instanceId: agJp, model: "gemini-4-neon" },
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "thought_level",
+              label: "Thought Level",
+              type: "select",
+              options: [
+                { id: "medium", label: "Medium", isDefault: true },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+        },
+        isDefault: false,
+        isLegacy: false,
+      };
+      const stored: ModelSelection = {
+        instanceId: agTb,
+        model: "gemini-4-neon",
+        options: [{ id: "thought_level", value: "high" }],
+      };
+
+      expect(withStoredThreadModelOptions(option, stored, "antigravity")).toEqual({
+        instanceId: agJp,
+        model: "gemini-4-neon",
+        options: [{ id: "thought_level", value: "high" }],
+      });
+      // Different driver does not inherit options.
+      expect(withStoredThreadModelOptions(option, stored, "codex")).toEqual({
+        instanceId: agJp,
+        model: "gemini-4-neon",
       });
     });
   });

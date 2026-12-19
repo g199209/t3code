@@ -130,8 +130,13 @@ const answer = <Name extends ProviderOpName>(
 
 export const succeed = <Name extends ProviderOpName>(
   op: ProviderOp<Name>,
-  reply?: CallReply<Name>,
-): Step => answer(op, reply === undefined ? "ok" : summarize(reply), () => Exit.succeed(reply));
+  reply?: CallReply<Name> | ((call: CallView<Name>) => CallReply<Name>),
+): Step =>
+  answer(
+    op,
+    reply === undefined ? "ok" : typeof reply === "function" ? "ok (computed)" : summarize(reply),
+    (view) => Exit.succeed(typeof reply === "function" ? reply(view) : reply),
+  );
 
 export const fail = <Name extends ProviderOpName>(
   op: ProviderOp<Name>,
