@@ -44,7 +44,7 @@ export class DesktopAppUpdate extends Context.Service<
       reportProgress: (
         stage: ServerSelfUpdateProgressStage,
       ) => Effect.Effect<void, ServerSelfUpdateError>,
-      selection?: DesktopTelemetryReceiver.DesktopUpdateSelection,
+      target?: DesktopTelemetryReceiver.DesktopUpdateTarget,
     ) => Effect.Effect<ServerSelfUpdateResult, ServerSelfUpdateError>;
     /** Success stops the server; returns only on installation failure or timeout. */
     readonly commit: (
@@ -152,7 +152,7 @@ export const make = Effect.fn("desktopUpdate.desktopAppUpdate.make")(function* (
   });
 
   const run: DesktopAppUpdate["Service"]["run"] = Effect.fn("desktopUpdate.desktopAppUpdate.run")(
-    function* (reportProgress, selection) {
+    function* (reportProgress, target) {
       if (!available) {
         return yield* failWith(
           "This server was not started by the T3 Code desktop app, so it cannot drive a desktop update.",
@@ -174,7 +174,7 @@ export const make = Effect.fn("desktopUpdate.desktopAppUpdate.make")(function* (
           // Subscribe before requesting to catch fast reports.
           const { changes } = yield* receiver.desktopUpdates;
           yield* receiver
-            .requestDesktopUpdate(requestId, selection)
+            .requestDesktopUpdate(requestId, target)
             .pipe(
               Effect.mapError((error) =>
                 failWith("Could not reach the T3 Code desktop app on this machine.", error),
@@ -184,7 +184,7 @@ export const make = Effect.fn("desktopUpdate.desktopAppUpdate.make")(function* (
             requestId,
             changes,
             reportProgress,
-            selection?.channel !== undefined,
+            target?.channel !== undefined,
           ).pipe(
             Effect.onInterrupt(() => receiver.cancelDesktopUpdate(requestId).pipe(Effect.ignore)),
           );
@@ -197,7 +197,7 @@ export const make = Effect.fn("desktopUpdate.desktopAppUpdate.make")(function* (
         Effect.onError(() => Ref.set(inFlight, false)),
         // The local installer remains prepared on Desktop if the phone drops before commit.
         Effect.ensuring(
-          selection?.channel === undefined && selection?.targetVersion !== undefined
+          target?.channel === undefined && target?.targetVersion !== undefined
             ? Ref.set(inFlight, false)
             : Effect.void,
         ),

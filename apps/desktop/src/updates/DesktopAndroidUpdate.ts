@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The Desktop LAN listener uses Node HTTP and streams the APK from disk.
+// oxlint-disable effecttsgo/node-builtin-import -- The Desktop LAN listener uses Node HTTP and streams the APK from disk.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeStream from "node:stream";

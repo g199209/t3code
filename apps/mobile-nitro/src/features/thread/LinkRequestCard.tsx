@@ -18,28 +18,20 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  AuthAccessWriteScope,
   type AuthMcpClientAccess,
   type EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts";
 import { T3UIKit } from "app-t3uikit";
 import { msg } from "gt-i18n";
-import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
-import * as Result from "effect/Result";
 import { useRef, useState } from "react";
 import { renderRoot, Text, View, ViewController } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { relayEnvironmentDiscovery } from "../../state/cloud.ts";
-import {
-  mintPairingCodeOn,
-  peerLinkEnvironment,
-  useLinkableMachines,
-} from "../../state/peerLinks.ts";
+import { peerLinkEnvironment, useLinkableMachines } from "../../state/peerLinks.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { environmentSession, useEnvironmentScope } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -268,8 +260,6 @@ function LinkSheetContent() {
   );
 }
 
-const NO_PREPARED_CONNECTION = Atom.make(Option.none<unknown>());
-
 function LinkRequestSheet(props: {
   readonly environmentId: EnvironmentId;
   readonly item: LinkRequestItem;
@@ -283,12 +273,8 @@ function LinkRequestSheet(props: {
   const [choice, setChoice] = useState<string | null>(null);
   const [address, setAddress] = useState(item.url ?? "");
   const [access, setAccess] = useState<AuthMcpClientAccess>(() => linkRequestDefaultAccess(item));
-  // A credential: kept out of state, so only whether one is typed re-renders.
-  const pairingCode = useRef("");
-  const [hasCode, setHasCode] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [mintFailed, setMintFailed] = useState<ReadonlySet<EnvironmentId>>(new Set());
   // Submit then a tap can both run before a re-render; this guard is synchronous.
   const inFlight = useRef(false);
   const selected = choice ?? linkRequestInitialMachine(item, machines);
@@ -299,30 +285,13 @@ function LinkRequestSheet(props: {
       : item.url === undefined
         ? null
         : linkDestination(item.url);
-  const targetId = target.kind === "machine" ? target.environmentId : null;
-  const connected = useAtomValue(
-    targetId === null
-      ? NO_PREPARED_CONNECTION
-      : environmentSession.preparedConnectionValueAtom(targetId),
-  );
-  const mayMint = useEnvironmentScope(targetId, AuthAccessWriteScope);
   const needsAddress =
     target.kind === "address" || (target.kind === "machine" && target.urls.length === 0);
-  // This phone mints a code there when it is connected with a session that may create pairing
-  // links, and only for its own addresses: anything can answer as that machine at one typed in,
-  // so that one gets a code the user fetched.
-  const canMint =
-    targetId !== null &&
-    !needsAddress &&
-    Option.isSome(connected) &&
-    mayMint &&
-    !mintFailed.has(targetId);
   const useExisting = target.kind === "machine" && target.linked;
   const ready =
-    target.kind !== "none" &&
-    (useExisting || ((!needsAddress || address.trim().length > 0) && (canMint || hasCode)));
+    target.kind !== "none" && (useExisting || !needsAddress || address.trim().length > 0);
 
-  const prepareAnswer = async () => {
+  const prepareAnswer = () => {
     if (target.kind === "none") return null;
     if (target.kind === "machine" && target.linked) {
       return linkRequestAnswerInput(item, {
@@ -330,30 +299,19 @@ function LinkRequestSheet(props: {
         environmentId: target.environmentId,
       });
     }
-    let code = pairingCode.current;
-    if (canMint && targetId !== null) {
-      const minted = await mintPairingCodeOn(targetId, access);
-      if (Result.isFailure(minted)) {
-        setMintFailed((failed) => new Set(failed).add(targetId));
-        setError(linkRequestFailureMessage(minted.failure, mNow));
-        return null;
-      }
-      code = minted.success;
-    }
     return linkRequestAnswerInput(item, {
       type: "link",
       target: target.kind === "machine" && target.urls.length > 0 ? target : { url: address },
       access,
-      pairingCode: code,
     });
   };
 
   const submit = async () => {
-    if (inFlight.current || target.kind === "none") return;
+    if (inFlight.current || !ready) return;
     inFlight.current = true;
     setBusy(true);
     setError(null);
-    const input = await prepareAnswer();
+    const input = prepareAnswer();
     const result =
       input === null
         ? null
@@ -361,14 +319,12 @@ function LinkRequestSheet(props: {
             appAtomRegistry,
             peerLinkEnvironment.answerRequest,
             { environmentId: props.environmentId, input },
-            // The failure cause holds the request, and with it the code; keep it out of the console.
             declineOptions,
           );
     inFlight.current = false;
     setBusy(false);
     if (result === null) return;
     if (result._tag === "Success") {
-      pairingCode.current = "";
       props.onClose();
     } else if (!isAtomCommandInterrupted(result)) {
       setError(linkRequestFailureMessage(squashAtomCommandFailure(result), mNow));
@@ -377,6 +333,7 @@ function LinkRequestSheet(props: {
 
   return (
     <ScrollPage
+      lazy
       gap={20}
       paddingTop={20}
       paddingBottom={20}
@@ -410,11 +367,7 @@ function LinkRequestSheet(props: {
             {m(msg("Check this address"))}
           </Text>
           <Text fontSize={12} lineHeight={17} color={theme.warningForeground}>
-            {m(
-              msg(
-                "This app cannot confirm it is one of your machines. The pairing code you paste is sent there.",
-              ),
-            )}
+            {m(msg("The linking environment will connect to this address."))}
           </Text>
           <Text fontSize={12} lineHeight={17} color={theme.warningForeground}>
             {linkDestination(address)}
@@ -478,29 +431,6 @@ function LinkRequestSheet(props: {
         </Text>
       ) : target.kind === "none" ? null : (
         <>
-          {canMint ? null : (
-            <View layout={{ gap: 8 }}>
-              <RequestField
-                placeholder={m(msg("Paste the code"))}
-                editable={!busy}
-                onChange={(text) => {
-                  pairingCode.current = text;
-                  setHasCode(text.trim().length > 0);
-                }}
-              />
-              <RequestNote>
-                {targetName === null
-                  ? m(
-                      msg(
-                        "Create a link on a machine: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.",
-                      ),
-                    )
-                  : m(
-                      msg`Create a link on ${{ targetName }}: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.`,
-                    )}
-              </RequestNote>
-            </View>
-          )}
           <GroupedSection title={m(msg("What agents here may do there"))}>
             {LINK_ACCESS_CHOICES.map((option) => (
               <ChoiceRow
@@ -575,20 +505,18 @@ function ChoiceRow(props: {
       }}
       style={{ opacity: props.disabled ? 0.5 : 1 }}
     >
-      {props.icon === undefined ? null : (
-        <Icon name={props.icon} size={18} color={theme.secondary} />
-      )}
+      {props.icon === undefined ? null : <Icon name={props.icon} size={18} color={theme.muted} />}
       <View layout={{ flex: 1, gap: 2 }}>
         <Text fontSize={17} color={theme.foreground} numberOfLines={1} iosRenderer="label">
           {props.title}
         </Text>
         {props.subtitle === undefined ? null : (
-          <Text fontSize={14} color={theme.secondary}>
+          <Text fontSize={14} color={theme.muted}>
             {props.subtitle}
           </Text>
         )}
       </View>
-      {props.selected ? <Icon name="checkmark" size={17} color={theme.primary} /> : null}
+      {props.selected ? <Icon name="checkmark" size={17} color={theme.primaryText} /> : null}
     </Pressable>
   );
 }

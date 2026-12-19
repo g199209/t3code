@@ -2,14 +2,16 @@ import {
   AcpRegistryOperationError,
   CommandId,
   ThreadId,
+  type AcpRegistryDeleteSessionInput,
+  type AcpRegistryDeleteSessionResult,
   type AcpRegistryImportSessionInput,
   type AcpRegistryImportSessionResult,
+  type AcpRegistryListSessionsInput,
+  type AcpRegistryListSessionsResult,
   type Project,
   type ProjectId,
   type ProviderDriverKind,
   type ProviderInstanceId,
-  type AcpRegistryListSessionsInput,
-  type AcpRegistryListSessionsResult,
 } from "@t3tools/contracts";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -66,6 +68,9 @@ export class AcpRegistrySessions extends Context.Service<
       readonly instanceId: ProviderInstanceId;
       readonly sessionId: string;
     }) => Effect.Effect<ThreadId | null, AcpRegistryOperationError>;
+    readonly deleteSession: (
+      input: AcpRegistryDeleteSessionInput,
+    ) => Effect.Effect<AcpRegistryDeleteSessionResult, AcpRegistryOperationError>;
     /**
      * Binds a native ACP session to a T3 thread and copies its history in. Importing a
      * session whose thread still lacks its history repairs that thread instead.
@@ -554,11 +559,53 @@ const make = Effect.gen(function* () {
     return { threadId: launchedThreadId, imported: true } as const;
   }, coordinator.withSessionMutation);
 
+  const deleteSession = Effect.fn("AcpRegistrySessions.deleteSession")(function* (
+    input: AcpRegistryDeleteSessionInput,
+  ) {
+    const targetProject = yield* project(input.projectId);
+    const { instance, manager } = yield* sessionManager(input.instanceId);
+    const snapshot = yield* instance.snapshot.getSnapshot;
+    if (snapshot.nativeSessions?.canDelete !== true) {
+      return yield* new AcpRegistryOperationError({
+        reason: "session_delete_unsupported",
+        message: "The ACP agent does not advertise session deletion.",
+      });
+    }
+    const idInput = {
+      driver: instance.driverKind,
+      instanceId: input.instanceId,
+      sessionId: input.sessionId,
+    };
+    const threadId = (yield* findOwner(idInput)) ?? importedThreadId(idInput);
+    const importedThread = yield* threadManagement.getThreadShell(threadId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AcpRegistryOperationError({
+            reason: "session_delete_failed",
+            message: "Could not inspect the imported ACP session mapping.",
+            cause,
+          }),
+      ),
+    );
+    if (importedThread !== null) {
+      return yield* new AcpRegistryOperationError({
+        reason: "session_delete_failed",
+        message: "Delete the imported T3 thread before deleting its native ACP session.",
+      });
+    }
+    yield* manager.deleteSession({
+      cwd: targetProject.workspaceRoot,
+      sessionId: input.sessionId,
+    });
+    return { deleted: true } as const;
+  }, coordinator.withSessionMutation);
+
   return AcpRegistrySessions.of({
     project,
     sessionManager,
     listSessions,
     findOwner,
+    deleteSession,
     importSession,
     watchSharedSessions,
   });

@@ -31,7 +31,10 @@ vi.mock("../../state/preferences", async () => {
 });
 vi.mock("./voiceDestination", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { voiceRouteAtom: Atom.make(null) };
+  return {
+    voiceGrantAtom: Atom.make(null),
+    voiceRouteAtom: Atom.make(null),
+  };
 });
 
 import { setAudioModeAsync } from "expo-audio";
@@ -47,9 +50,27 @@ it.each(["local", "environment"] as const)(
   async (destination) => {
     const registry = AtomRegistry.make();
     const preferences = mobilePreferencesAtom as Atom.Writable<
-      AsyncResult.AsyncResult<{ microphones: ReadonlyArray<MicrophoneEntry> }>,
-      AsyncResult.AsyncResult<{ microphones: ReadonlyArray<MicrophoneEntry> }>
+      AsyncResult.AsyncResult<{
+        dictationEnabled?: boolean;
+        microphones: ReadonlyArray<MicrophoneEntry>;
+      }>,
+      AsyncResult.AsyncResult<{
+        dictationEnabled?: boolean;
+        microphones: ReadonlyArray<MicrophoneEntry>;
+      }>
     >;
+    registry.set(
+      preferences,
+      AsyncResult.success({
+        dictationEnabled: true,
+        microphones: [
+          { kind: "builtIn" },
+          { kind: "wired" },
+          { kind: "bluetooth" },
+          { kind: "carPlay" },
+        ],
+      }),
+    );
     // Startup either subscribes to pending preferences or activates audio before they load.
     const startup = Promise.withResolvers<void>();
     vi.mocked(setAudioModeAsync).mockImplementation(async () => startup.resolve());
@@ -90,22 +111,8 @@ it.each(["local", "environment"] as const)(
         return subscribe(atom, listener, options);
       });
     try {
-      const start = session.start(
-        createVoiceInputTarget("draft", () => "", vi.fn(), { start: 0, end: 0 }),
-      );
+      await session.start(createVoiceInputTarget("draft", () => "", vi.fn(), { start: 0, end: 0 }));
       await startup.promise;
-      registry.set(
-        preferences,
-        AsyncResult.success({
-          microphones: [
-            { kind: "builtIn" },
-            { kind: "wired" },
-            { kind: "bluetooth" },
-            { kind: "carPlay" },
-          ],
-        }),
-      );
-      await start;
       expect(setAudioModeAsync).toHaveBeenCalledWith(
         expect.objectContaining({ allowsRecording: true, allowBluetoothRecording: false }),
       );

@@ -26,8 +26,8 @@ import { DevicePreviewButton } from "../devices/device-preview-button";
 import type { FloatingStatusAction, FloatingWorkingStatus } from "./floating-working-status";
 import { ShimmeringWorkContent } from "./thread-work-log";
 
-const CONTROL_HEIGHT = 38.5;
-const CONTROL_GAP = 8;
+const CONTROL_HEIGHT = 44;
+const CONTROL_GAP = 10;
 const COMPOSER_CAPSULE_INSET = 6;
 const GLASS_MERGE_SPACING = 12;
 const CONTROL_ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
@@ -636,11 +636,11 @@ function ScrollNavigationButtons(props: {
   if (props.showUp && props.showDown && props.onPressUp) {
     return (
       <View
-        className={`h-11 flex-row items-center rounded-full ${props.transparent ? "" : surfaceClassName}`}
+        className={`h-11 android:h-11 flex-row items-center rounded-full ${props.transparent ? "" : surfaceClassName}`}
       >
         <ControlPill
           accessibilityLabel={gt`Previous user message`}
-          className="h-11 w-10 bg-transparent"
+          className="h-11 w-10 android:h-11 android:w-10 bg-transparent"
           disabled={props.disabled}
           icon={{ ios: "chevron.up", android: "keyboard_arrow_up" }}
           onPress={props.onPressUp}
@@ -648,7 +648,7 @@ function ScrollNavigationButtons(props: {
         <View className="h-4 w-px bg-border" />
         <ControlPill
           accessibilityLabel={gt`Next user message`}
-          className="h-11 w-10 bg-transparent"
+          className="h-11 w-10 android:h-11 android:w-10 bg-transparent"
           disabled={props.disabled}
           icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
           onPress={props.onPressDown}
@@ -660,7 +660,7 @@ function ScrollNavigationButtons(props: {
     return (
       <ControlPill
         accessibilityLabel={gt`Previous user message`}
-        className={`h-11 w-11 ${surfaceClassName}`}
+        className={`h-11 w-11 android:h-11 android:w-11 ${surfaceClassName}`}
         disabled={props.disabled}
         icon={{ ios: "chevron.up", android: "keyboard_arrow_up" }}
         onPress={props.onPressUp}
@@ -670,7 +670,7 @@ function ScrollNavigationButtons(props: {
   return (
     <ControlPill
       accessibilityLabel={gt`Next user message`}
-      className={`h-11 w-11 ${surfaceClassName}`}
+      className={`h-11 w-11 android:h-11 android:w-11 ${surfaceClassName}`}
       disabled={props.disabled}
       icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
       onPress={props.onPressDown}

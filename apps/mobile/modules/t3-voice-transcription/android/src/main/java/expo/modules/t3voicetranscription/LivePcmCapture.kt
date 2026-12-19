@@ -181,8 +181,11 @@ internal class LivePcmCapture(
 
   suspend fun readRecordedPcm(): ByteArray {
     awaitFinished()
-    requireCompleteAudio(bytes <= 16000L * 2 * 301) { "Recording exceeds five minutes." }
     return file.readBytes()
+  }
+
+  suspend fun awaitMicrophoneStopped() {
+    microphoneStopped.await()
   }
 
   fun abort() {

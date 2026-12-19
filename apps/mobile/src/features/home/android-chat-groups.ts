@@ -5,7 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-sort";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
-import type { ThreadListV2ListItem } from "../threads/threadListV2";
+import type { ThreadListRowItem } from "../threads/threadList";
 import type { HomeProjectScope } from "./homeThreadList";
 
 export interface AndroidChatGroupItem {
@@ -16,7 +16,7 @@ export interface AndroidChatGroupItem {
   readonly disabled: boolean;
 }
 
-export type ChatsListItem = ThreadListV2ListItem | AndroidChatGroupItem;
+export type ChatsListItem = ThreadListRowItem | AndroidChatGroupItem;
 
 export function androidChatListItemsAreEqual(previous: ChatsListItem, next: AndroidChatGroupItem) {
   return (
@@ -29,13 +29,13 @@ export function androidChatListItemsAreEqual(previous: ChatsListItem, next: Andr
 }
 
 type ProjectRow = {
-  readonly item: ThreadListV2ListItem;
+  readonly item: ThreadListRowItem;
   readonly rank: number;
   readonly time: number;
 };
 
 export function groupAndroidChatItems(input: {
-  readonly items: readonly ThreadListV2ListItem[];
+  readonly items: readonly ThreadListRowItem[];
   readonly projectScopes: readonly HomeProjectScope[];
   readonly expansion: Readonly<Record<string, boolean>>;
   readonly preferencesLoaded: boolean;
@@ -53,15 +53,15 @@ export function groupAndroidChatItems(input: {
     { readonly key: string; readonly label: string; readonly rows: ProjectRow[] }
   >();
   const pinned: ChatsListItem[] = [];
-  const settledIndex = input.items.findIndex((item) => item.type === "v2-settled-shelf");
+  const settledIndex = input.items.findIndex((item) => item.type === "list-settled-shelf");
   const activeEnd = settledIndex === -1 ? input.items.length : settledIndex;
   for (const item of input.items.slice(0, activeEnd)) {
-    if (item.type !== "v2-thread" && item.type !== "v2-pending") continue;
-    if (item.type === "v2-thread" && item.item.pinned) {
+    if (item.type !== "list-thread" && item.type !== "list-pending") continue;
+    if (item.type === "list-thread" && item.item.pinned) {
       pinned.push(item);
       continue;
     }
-    const row = item.type === "v2-thread" ? item.item.thread : item.pendingTask;
+    const row = item.type === "list-thread" ? item.item.thread : item.pendingTask;
     const physicalKey = scopedProjectKey(row.environmentId, row.projectId);
     const scope = scopeByProject.get(physicalKey);
     const key = scope
@@ -73,13 +73,13 @@ export function groupAndroidChatItems(input: {
       projects.set(key, project);
     }
     const rank =
-      item.type === "v2-pending"
+      item.type === "list-pending"
         ? 1
         : !item.item.snoozed && isThreadWorking(item.item.thread)
           ? 0
           : 2;
     const activity =
-      item.type === "v2-thread" ? resolveThreadActivityTimestamp(item.item.thread) : null;
+      item.type === "list-thread" ? resolveThreadActivityTimestamp(item.item.thread) : null;
     project.rows.push({ item, rank, time: toSortableTimestamp(activity ?? row.createdAt) ?? 0 });
   }
   const items = [...pinned];

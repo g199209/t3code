@@ -10,7 +10,7 @@ import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 
 import { makeRawThreadShell } from "../../test-fixtures";
-import { buildThreadListV2Items, buildThreadListV2ListItems } from "../threads/threadListV2";
+import { buildThreadListItems, buildThreadListRowItems } from "../threads/threadList";
 import { groupAndroidChatItems, type ChatsListItem } from "./android-chat-groups";
 import { buildHomeProjectScopes } from "./homeThreadList";
 
@@ -79,10 +79,10 @@ const threads = [
 const projects = [project(local), project(remote), project(local, otherId, "Second project")];
 
 function list(
-  options: Partial<Parameters<typeof buildThreadListV2Items>[0]> = {},
+  options: Partial<Parameters<typeof buildThreadListItems>[0]> = {},
   expansion: Readonly<Record<string, boolean>> = {},
 ) {
-  const layout = buildThreadListV2Items({
+  const layout = buildThreadListItems({
     threads,
     now,
     environmentId: null,
@@ -92,7 +92,7 @@ function list(
     snoozedShelfExpanded: true,
     ...options,
   });
-  const items = buildThreadListV2ListItems({
+  const items = buildThreadListRowItems({
     ...layout,
     pendingTasks: [],
     settledShelfExpanded: options.settledShelfExpanded ?? false,
@@ -112,7 +112,7 @@ function list(
 
 const keys = (items: readonly ChatsListItem[]) =>
   items.map((item) =>
-    item.type === "v2-thread"
+    item.type === "list-thread"
       ? item.item.thread.id
       : item.type === "android-chat-group"
         ? item.label
@@ -130,16 +130,16 @@ it("combines matching projects across hosts and puts the shared Settled shelf la
     "ordinary",
     "Second project",
     "other-chat",
-    "v2-settled-shelf",
+    "list-settled-shelf",
   ]);
   const expanded = list({ settledShelfExpanded: true });
-  expect(keys(expanded).slice(-2)).toEqual(["v2-settled-shelf", "settled"]);
+  expect(keys(expanded).slice(-2)).toEqual(["list-settled-shelf", "settled"]);
   expect(expanded.at(-1)).toMatchObject({ item: { variant: "slim" } });
   const repo = expanded.find((item) => item.type === "android-chat-group" && item.label === "Repo");
   expect(repo).toBeDefined();
   const collapsed = keys(list({ settledShelfExpanded: true }, { [repo!.key]: false }));
   expect(collapsed).not.toContain("working");
-  expect(collapsed.slice(-2)).toEqual(["v2-settled-shelf", "settled"]);
+  expect(collapsed.slice(-2)).toEqual(["list-settled-shelf", "settled"]);
   const filtered = keys(list({ environmentId: local }, { [repo!.key]: false }));
   expect(filtered).toContain("Repo");
   expect(filtered).not.toContain("working");

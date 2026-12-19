@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Build configs resolve the tag before an Effect runtime exists.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Build configs resolve the tag before an Effect runtime exists.
 import * as NodeChildProcess from "node:child_process";
 
 export const releasePackageFiles = [
@@ -9,9 +9,9 @@ export const releasePackageFiles = [
 ] as const;
 
 export const homeLabRelease = {
-  baseVersion: "0.1.15",
-  revision: 11,
-  androidVersionCode: 35,
+  baseVersion: "0.1.16",
+  revision: 1,
+  androidVersionCode: 36,
 } as const;
 
 export function resolveHomeLabSourceVersion(repoRoot: string, manifestVersion: string): string {

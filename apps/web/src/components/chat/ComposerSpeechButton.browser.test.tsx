@@ -3,18 +3,16 @@ import { expect, it } from "vite-plus/test";
 import "~/index.css";
 import { render } from "../../../test/render";
 import { SharedTooltipProvider } from "../ui/shared-tooltip";
-import { ComposerSpeechRecordingPill } from "./ComposerSpeechButton";
+import { ComposerSpeechControls, VoiceLevelRangeReadout } from "./ComposerSpeechButton";
 
-function recordingPill(levelRange: VoiceInputLevelRange | null) {
+function recordingControls(levelRange: VoiceInputLevelRange | null) {
   return (
-    <div style={{ width: 220 }}>
+    <div style={{ width: 220 }} className="flex items-center gap-1.5">
       <SharedTooltipProvider>
-        <ComposerSpeechRecordingPill
+        <VoiceLevelRangeReadout levelRange={levelRange} />
+        <ComposerSpeechControls
           size="compact"
           state={{ phase: "recording", error: null, errorAction: null }}
-          progress={null}
-          level={0.2}
-          levelRange={levelRange}
           onStart={() => {}}
           onStop={() => {}}
           onCancel={() => {}}
@@ -26,16 +24,16 @@ function recordingPill(levelRange: VoiceInputLevelRange | null) {
 }
 
 it("shows the measured level beside the recording controls in a compact composer", async () => {
-  await using screen = await render(recordingPill(null));
+  await using screen = await render(recordingControls(null));
   const readout = screen.getByRole("status", { name: "Microphone input level" });
   await expect.element(readout).toHaveTextContent("– dBFS");
 
-  await screen.rerender(recordingPill({ min: -160, max: -24 }));
+  await screen.rerender(recordingControls({ min: -160, max: -24 }));
   await expect.element(readout).toHaveTextContent("−160…−24 dBFS");
   const readoutBounds = readout.element().getBoundingClientRect();
-  const finishBounds = screen
-    .getByRole("button", { name: "Finish voice input" })
+  const stopBounds = screen
+    .getByRole("button", { name: "Stop voice input" })
     .element()
     .getBoundingClientRect();
-  expect(readoutBounds.right).toBeLessThan(finishBounds.left);
+  expect(readoutBounds.right).toBeLessThan(stopBounds.left);
 });

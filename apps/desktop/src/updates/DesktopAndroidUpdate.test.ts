@@ -1,4 +1,4 @@
-// @effect-diagnostics globalFetchInEffect:off - Exercise the real Desktop HTTP listener.
+// oxlint-disable effecttsgo/global-fetch-in-effect -- Exercise the real Desktop HTTP listener.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {

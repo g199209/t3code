@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercise the disabled CLI entry in an isolated process.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercise the disabled CLI entry in an isolated process.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

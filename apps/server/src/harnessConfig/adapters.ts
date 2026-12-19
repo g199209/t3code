@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - lstat/readlink is needed to distinguish symlinks from real skill directories.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- lstat/readlink is needed to distinguish symlinks from real skill directories.
 import * as NodeFSP from "node:fs/promises";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

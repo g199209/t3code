@@ -14,9 +14,9 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as Socket from "effect/socket/Socket";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- ws needs a Node duplex for Codex's byte proxy.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- ws needs a Node duplex for Codex's byte proxy.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Join the proxy's Node stdin and stdout directly.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Join the proxy's Node stdin and stdout directly.
 import * as NodeStream from "node:stream";
 import { buildCodexInitializeParams } from "./CodexProvider.ts";
 

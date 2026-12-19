@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Uses lstat/readlink for legacy symlink migration and recursive dereferenced copies.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses lstat/readlink for legacy symlink migration and recursive dereferenced copies.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as Context from "effect/Context";
@@ -769,13 +769,14 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
       const skillMdPath = resolvedInput.endsWith("SKILL.md")
         ? resolvedInput
         : path.join(resolvedInput, "SKILL.md");
-      const content = yield* fileSystem
-        .readFileString(skillMdPath)
-        .pipe(
-          Effect.mapError(
-            () => new HarnessConfigError({ message: `Could not read SKILL.md at ${skillMdPath}.` }),
-          ),
-        );
+      const content = yield* fileSystem.readFileString(skillMdPath).pipe(
+        Effect.mapError(
+          (cause) =>
+            new HarnessConfigError({
+              message: `Could not read SKILL.md at ${skillMdPath}: ${String(cause)}`,
+            }),
+        ),
+      );
       const { name, description } = parseSkillFrontmatter(content);
       return {
         name: name ?? path.basename(path.dirname(skillMdPath)),

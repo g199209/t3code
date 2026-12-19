@@ -81,6 +81,7 @@ vi.mock(import("~/state/peerLinks"), async (original) => {
         connected: true,
         connectOnly: false,
         linked: false,
+        saved: null,
         urls: vmLink.urls,
       },
     ],

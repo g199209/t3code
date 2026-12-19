@@ -115,12 +115,7 @@ class T3VoiceTranscriptionModule : Module() {
           val captured = recorders.values.firstNotNullOfOrNull { it.readRecordedPcm(uri) }
           if (captured != null) return@withContext captured
         }
-        withRecordedPcm(context, uri) { pcm ->
-          requireCompleteAudio(pcm.length() <= 16000L * 2 * 301) {
-            "Recording exceeds five minutes."
-          }
-          pcm.readBytes()
-        }
+        withRecordedPcm(context, uri) { pcm -> pcm.readBytes() }
       }
     }
   }
@@ -142,9 +137,7 @@ class T3VoiceTranscriptionModule : Module() {
       AsyncFunction("prepareToRecordAsync") Coroutine { recorder: LiveVoiceRecorder ->
         withContext(Dispatchers.IO) { recorder.prepare() }
       }
-      Function("record") { recorder: LiveVoiceRecorder, options: Map<String, Double> ->
-        recorder.record(options["forDuration"] ?: 300.0)
-      }
+      Function("record") { recorder: LiveVoiceRecorder -> recorder.record() }
       AsyncFunction("stop") Coroutine { recorder: LiveVoiceRecorder -> recorder.stop() }
       Function("getStatus") { recorder: LiveVoiceRecorder -> recorder.status() }
       Function("getAvailableInputs") { recorder: LiveVoiceRecorder -> recorder.inputs() }

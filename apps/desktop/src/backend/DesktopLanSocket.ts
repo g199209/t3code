@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - TCP forwarding uses Node socket streams for backpressure and half-close.
 import * as NodeNet from "node:net";
 
 import * as Effect from "effect/Effect";

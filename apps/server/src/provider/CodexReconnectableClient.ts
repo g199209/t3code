@@ -15,9 +15,7 @@ export const make = Effect.fn("CodexReconnectableClient.make")(function* <E>(
   const openConnection = Effect.gen(function* () {
     const connectionScope = yield* Scope.fork(scope);
     const client = yield* Scope.provide(open, connectionScope).pipe(
-      Effect.onExit((exit) =>
-        Exit.isFailure(exit) ? Scope.close(connectionScope, exit) : Effect.void,
-      ),
+      Effect.onError((cause) => Scope.close(connectionScope, Exit.failCause(cause))),
     );
     return { client, scope: connectionScope };
   });

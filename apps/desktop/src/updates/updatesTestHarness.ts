@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { DesktopUpdateState } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as FileSystem from "effect/FileSystem";
 import * as PlatformError from "effect/PlatformError";
 import * as Layer from "effect/Layer";
@@ -32,6 +33,7 @@ export interface UpdatesHarnessOptions {
   readonly setUpdateChannelError?: DesktopAppSettings.DesktopSettingsWriteError;
   readonly setDisableDifferentialDownload?: Effect.Effect<void>;
   readonly downloadUpdate?: Effect.Effect<void, ElectronUpdater.ElectronUpdaterDownloadUpdateError>;
+  readonly prepareInstall?: Effect.Effect<void, ElectronUpdater.ElectronUpdaterQuitAndInstallError>;
   readonly quitAndInstall?: Effect.Effect<void, ElectronUpdater.ElectronUpdaterQuitAndInstallError>;
   readonly stopBackend?: Effect.Effect<void>;
   readonly startBackend?: Effect.Effect<void>;
@@ -40,6 +42,7 @@ export interface UpdatesHarnessOptions {
   readonly env?: Record<string, string | undefined>;
   readonly platform?: NodeJS.Platform;
   readonly packageType?: string | undefined;
+  readonly extractedAppImage?: boolean;
   readonly installRecord?: string | undefined;
   readonly localRelease?: { readonly version: string; readonly installerPath: string };
   readonly policy?: DesktopUpdatePolicy.UpdatePolicy;
@@ -98,13 +101,15 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
         fullChangelog = value;
       }),
     setDisableDifferentialDownload: () => options.setDisableDifferentialDownload ?? Effect.void,
-    checkForUpdates: Effect.sync(() => {
-      checkCount += 1;
-      checkAllowedDowngrade.push(allowDowngrade);
-    }).pipe(Effect.andThen(options.checkForUpdates ?? Effect.void)),
+    checkForUpdates: () =>
+      Effect.sync(() => {
+        checkCount += 1;
+        checkAllowedDowngrade.push(allowDowngrade);
+      }).pipe(Effect.andThen(options.checkForUpdates ?? Effect.void)),
     downloadUpdate: Effect.sync(() => {
       downloadCount += 1;
     }).pipe(Effect.andThen(options.downloadUpdate ?? Effect.void)),
+    prepareInstall: options.prepareInstall ?? Effect.void,
     quitAndInstall: () =>
       Effect.sync(() => {
         quitAndInstallCount += 1;
@@ -262,54 +267,64 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
   const installRecords = new Map<string, string>();
   const deletedFiles = new Set<string>();
   let previousInstallRecord = options.installRecord;
+  const localReleaseJson = options.localRelease ? JSON.stringify(options.localRelease) : undefined;
   const isInstallRecord = (path: string) =>
     path.endsWith(DesktopUpdates.DESKTOP_UPDATE_INSTALL_RECORD_FILE);
   const layerFileSystem = FileSystem.layerNoop({
-    readFileString: (path) => {
-      if (path.endsWith("homelab-desktop-update.json") && options.localRelease) {
-        return Effect.succeed(JSON.stringify(options.localRelease));
+    stat: (path) => {
+      if (path === "/missing/AppRun") {
+        return Effect.succeed({
+          type: "File",
+          uid: Option.some(options.extractedAppImage ? 1000 : 0),
+        } as FileSystem.File.Info);
       }
+      if (path === options.localRelease?.installerPath) {
+        return Effect.succeed({
+          type: "File",
+          mtime: Option.none(),
+          atime: Option.none(),
+          birthtime: Option.none(),
+          dev: 0n,
+          ino: Option.none(),
+          mode: 0,
+          nlink: Option.none(),
+          uid: Option.none(),
+          gid: Option.none(),
+          rdev: Option.none(),
+          size: ByteSize.bytes(0),
+          blksize: Option.none(),
+          blocks: Option.none(),
+        });
+      }
+      return Effect.fail(
+        PlatformError.systemError({
+          module: "FileSystem",
+          method: "stat",
+          _tag: "NotFound",
+          pathOrDescriptor: path,
+        }),
+      );
+    },
+    readFileString: Effect.fn("readFileString")(function* (path) {
+      if (path.endsWith("homelab-desktop-update.json") && localReleaseJson !== undefined) {
+        return localReleaseJson;
+      }
+      const marker = updateMarkerContents.get(path);
+      if (marker !== undefined) return marker;
       const installRecord = isInstallRecord(path)
         ? (installRecords.get(path) ?? previousInstallRecord)
         : undefined;
-      if (installRecord !== undefined) return Effect.succeed(installRecord);
-      return path === "/missing/resources/package-type" && options.packageType !== undefined
-        ? Effect.succeed(options.packageType)
-        : Effect.fail(
-            PlatformError.systemError({
-              module: "FileSystem",
-              method: "readFileString",
-              _tag: "NotFound",
-              pathOrDescriptor: path,
-            }),
-          );
-    },
-    stat: (path) =>
-      path === options.localRelease?.installerPath
-        ? Effect.succeed({
-            type: "File",
-            mtime: Option.none(),
-            atime: Option.none(),
-            birthtime: Option.none(),
-            dev: 0n,
-            ino: Option.none(),
-            mode: 0,
-            nlink: Option.none(),
-            uid: Option.none(),
-            gid: Option.none(),
-            rdev: Option.none(),
-            size: ByteSize.bytes(0),
-            blksize: Option.none(),
-            blocks: Option.none(),
-          })
-        : Effect.fail(
-            PlatformError.systemError({
-              module: "FileSystem",
-              method: "stat",
-              _tag: "NotFound",
-              pathOrDescriptor: path,
-            }),
-          ),
+      if (installRecord !== undefined) return installRecord;
+      if (path === "/missing/resources/package-type" && options.packageType !== undefined) {
+        return options.packageType;
+      }
+      return yield* PlatformError.systemError({
+        module: "FileSystem",
+        method: "readFileString",
+        _tag: "NotFound",
+        pathOrDescriptor: path,
+      });
+    }),
     exists: (path) => Effect.succeed(!deletedFiles.has(path)),
     makeDirectory: () => Effect.void,
     writeFileString: (path, data) =>
@@ -336,6 +351,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
   });
 
   const layer = DesktopUpdates.layer.pipe(
+    Layer.provide(Layer.succeed(HostProcess.UserId, 1000)),
     Layer.provide(layerFileSystem),
     Layer.provide(DesktopUpdatePolicy.layerTest(options.policy)),
     Layer.provideMerge(Layer.mock(ElectronApp.ElectronApp, { quit: Effect.void })),

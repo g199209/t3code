@@ -1,7 +1,7 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - test asserts real symlinks on disk.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- test asserts real symlinks on disk.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - test joins temp paths outside Effect Path service.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- test joins temp paths outside Effect Path service.
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";

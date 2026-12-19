@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetchInEffect:off - The fixture exercises real HTTP and WebSocket traffic over TCP.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch-in-effect -- The fixture exercises real HTTP and WebSocket traffic over TCP.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 

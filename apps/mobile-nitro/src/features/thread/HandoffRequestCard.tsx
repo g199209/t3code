@@ -26,14 +26,12 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import * as Result from "effect/Result";
 import { msg } from "gt-i18n";
 import { useRef, useState } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import {
-  mintPairingCodeOn,
   peerLinkEnvironment,
   threadHandoffEnvironment,
   useCanMoveThreads,
@@ -63,9 +61,8 @@ function ChoiceRow(props: {
   const theme = useTheme();
   return (
     <Pressable
-      onPress={() => {
-        if (!props.disabled) props.onPress();
-      }}
+      onPress={props.onPress}
+      disabled={props.disabled}
       layout={{
         flexDirection: "row",
         alignItems: "center",
@@ -94,7 +91,7 @@ function ChoiceRow(props: {
           </Text>
         ) : null}
       </View>
-      {props.selected ? <Icon name="checkmark" size={16} color={theme.primary} /> : null}
+      {props.selected ? <Icon name="checkmark" size={16} color={theme.primaryText} /> : null}
     </Pressable>
   );
 }
@@ -164,7 +161,9 @@ function PendingHandoffRequest(props: {
     target?.environmentId === item.environmentId ? item.projectId : undefined;
   const needsProject =
     suggestedProject === undefined &&
-    (toLink !== undefined || chosen?.projectSelectionRequired === true);
+    (toLink !== undefined
+      ? targetsData?.scratch !== true
+      : chosen?.projectSelectionRequired === true);
   const project = useHandoffProject(
     { environmentId: props.environmentId, threadId: item.threadId },
     target?.environmentId,
@@ -212,8 +211,6 @@ function PendingHandoffRequest(props: {
   const linkTo = async (machine: LinkableMachine): Promise<unknown> => {
     const [url, ...alternateUrls] = machine.urls;
     if (url === undefined) return "interrupted";
-    const code = await mintPairingCodeOn(machine.environmentId, access);
-    if (Result.isFailure(code)) return code.failure;
     const linked = await runAtomCommand(
       appAtomRegistry,
       peerLinkEnvironment.link,
@@ -222,7 +219,6 @@ function PendingHandoffRequest(props: {
         input: {
           url,
           ...(alternateUrls.length === 0 ? {} : { alternateUrls }),
-          pairingCode: code.success,
           access,
           expectedEnvironmentId: machine.environmentId,
           expectedLabel: machine.label,
