@@ -3239,6 +3239,72 @@ describe("AntigravityAdapter workspace change", () => {
       assert.deepEqual(yield* openAfterMove("new"), [NATIVE_SESSION_ID]);
     }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect(
+    "rejects same-account resumeThread after moving to a worktree even with prepareSessionForResume",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* makeAgyProfile("t3-agy-move-resume-");
+        const checkout = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-checkout-" });
+        const worktree = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-worktree-" });
+        yield* fileSystem.writeFileString(
+          path.join(profile.dir, "antigravity-acp", "conversations", `${NATIVE_SESSION_ID}.meta`),
+          JSON.stringify({ cwd: checkout }),
+        );
+        let resumeRpcCalls = 0;
+        const agy = yield* openAgyHarness({
+          profileDirectory: profile.dir,
+          cwd: worktree,
+          initialNativeThreadId: NATIVE_SESSION_ID,
+          flavorOverrides: {
+            prepareSessionForResume: () => Effect.void,
+          },
+          runtime: {
+            onResumeSession: (id) => {
+              resumeRpcCalls += 1;
+              return Effect.succeed({
+                sessionId: id,
+                initializeResult: agyInit(),
+                modelConfigId: undefined,
+                sessionSetupResult: {
+                  configOptions: agyConfigOptions(),
+                  modes: agyModes(),
+                  models: agyModels(),
+                },
+              });
+            },
+          },
+        });
+        const mismatchThread = {
+          ...agy.thread.currentProviderThread(),
+          nativeThreadRef: {
+            driver: ProviderDriverKind.make("antigravity"),
+            nativeId: NATIVE_SESSION_ID,
+            strength: "strong" as const,
+          },
+        };
+
+        const firstExit = yield* Effect.exit(
+          agy.harness.session.resumeThread({
+            providerThread: mismatchThread,
+          }),
+        );
+        assert.isTrue(Exit.isFailure(firstExit));
+        assert.equal(resumeRpcCalls, 0);
+
+        // Even a second resumeThread after initialSessionActivationFailure is consumed must be
+        // rejected before reaching agy's session/resume RPC.
+        const secondExit = yield* Effect.exit(
+          agy.harness.session.resumeThread({
+            providerThread: mismatchThread,
+          }),
+        );
+        assert.isTrue(Exit.isFailure(secondExit));
+        assert.equal(resumeRpcCalls, 0);
+      }).pipe(Effect.provide(layerSession)),
+  );
 });
 
 describe("AntigravityAdapter session system prompt", () => {

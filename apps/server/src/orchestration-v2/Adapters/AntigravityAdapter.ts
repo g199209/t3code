@@ -215,9 +215,42 @@ export function makeAntigravityAcpAdapterFlavor(
       let startupActivity: Deferred.Deferred<void> | undefined;
       let startupDone = false;
       let cancels = 0;
+      const assertSessionMatchesWorkspace = (
+        sessionId: string,
+        method: "session/resume" | "session/load",
+      ) =>
+        profileDirectory === undefined
+          ? Effect.void
+          : antigravitySessionBelongsToOtherWorkspace({
+              profileDirectory,
+              sessionId,
+              cwd: input.cwd,
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, options.fileSystem),
+              Effect.provideService(Path.Path, options.path),
+              Effect.flatMap((belongsToOtherWorkspace) =>
+                belongsToOtherWorkspace
+                  ? Effect.fail(
+                      new EffectAcpErrors.AcpRequestError({
+                        code: -32602,
+                        method,
+                        errorMessage: "The Antigravity session belongs to another workspace.",
+                      }),
+                    )
+                  : Effect.void,
+              ),
+            );
       let projectUpdate: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
       return {
         ...runtime,
+        loadSession: (sessionId, activationOptions) =>
+          assertSessionMatchesWorkspace(sessionId, "session/load").pipe(
+            Effect.andThen(() => runtime.loadSession(sessionId, activationOptions)),
+          ),
+        resumeSession: (sessionId, activationOptions) =>
+          assertSessionMatchesWorkspace(sessionId, "session/resume").pipe(
+            Effect.andThen(() => runtime.resumeSession(sessionId, activationOptions)),
+          ),
         handleReadTextFile: (handler) =>
           runtime.handleReadTextFile((request, context) =>
             handler(request, context).pipe(
@@ -333,24 +366,9 @@ export function makeAntigravityAcpAdapterFlavor(
         start: Effect.fn("AntigravityAdapter.start")(
           function* () {
             const { resumeSessionId } = input;
-            if (
-              resumeSessionId !== undefined &&
-              profileDirectory !== undefined &&
-              (yield* antigravitySessionBelongsToOtherWorkspace({
-                profileDirectory,
-                sessionId: resumeSessionId,
-                cwd: input.cwd,
-              }).pipe(
-                Effect.provideService(FileSystem.FileSystem, options.fileSystem),
-                Effect.provideService(Path.Path, options.path),
-              ))
-            ) {
+            if (resumeSessionId !== undefined) {
               // A failed resume makes the adapter start a fresh session with the thread's history.
-              return yield* new EffectAcpErrors.AcpRequestError({
-                code: -32602,
-                method: "session/resume",
-                errorMessage: "The Antigravity session belongs to another workspace.",
-              });
+              yield* assertSessionMatchesWorkspace(resumeSessionId, "session/resume");
             }
             return yield* runtime.start();
           },

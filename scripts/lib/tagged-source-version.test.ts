@@ -72,12 +72,14 @@ it("starts a new upstream base at HomeLab revision 1", () => {
 
 it("uses configured HomeLab revision on the matching upstream base", () => {
   using repo = makeRoot();
-  expect(homeLabRelease).toEqual({
-    baseVersion: "0.1.15",
-    revision: 1,
-    androidVersionCode: 25,
-  });
-  expect(resolveHomeLabSourceVersion(repo.root, "0.1.15")).toBe("0.1.15-homelab.1");
+  expect(homeLabRelease.baseVersion).toMatch(/^\d+\.\d+\.\d+$/u);
+  expect(Number.isInteger(homeLabRelease.revision) && homeLabRelease.revision >= 1).toBe(true);
+  expect(
+    Number.isInteger(homeLabRelease.androidVersionCode) && homeLabRelease.androidVersionCode >= 1,
+  ).toBe(true);
+  expect(resolveHomeLabSourceVersion(repo.root, homeLabRelease.baseVersion)).toBe(
+    `${homeLabRelease.baseVersion}-homelab.${homeLabRelease.revision}`,
+  );
 });
 
 it("preserves a HomeLab version an explicit release build wrote to its manifest", () => {

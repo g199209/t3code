@@ -13886,6 +13886,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     crossAccountResume && consumedInitialPrepare === null;
                   if (!activeMatchesSession || restartAfterInterrupt || needsCrossAccountSync) {
                     if (
+                      crossAccountResume &&
                       flavor.prepareSessionForResume !== undefined &&
                       (consumedInitialPrepare === null ||
                         (restartAfterInterrupt && consumedInitialPrepare.succeeded))

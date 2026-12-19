@@ -5498,4 +5498,74 @@ describe("AcpAdapter", () => {
         assert.equal(resumeCalls, 2);
       }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect(
+    "preserves initialSessionActivationFailure on same-account resumeThread even when prepareSessionForResume is configured",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("acp-same-account-workspace-target");
+        let prepareCalls = 0;
+        let resumeCalls = 0;
+        const acp = yield* openAcpHarness({
+          instanceId,
+          threadId: ThreadId.make("thread-acp-same-account-workspace-mismatch"),
+          initialNativeThreadId: "other-workspace-session",
+          flavor: {
+            preferResumeSession: true,
+            prepareSessionForResume: () =>
+              Effect.sync(() => {
+                prepareCalls += 1;
+              }),
+          },
+          runtime: (index) => ({
+            sessionId: "fresh-fallback-session",
+            onStart: Effect.fn("sameAccountWorkspaceMismatch.onStart")(function* (ctrl) {
+              const target = ctrl.attachedInput().resumeSessionId;
+              if (index === 0 && target !== undefined) {
+                resumeCalls += 1;
+                return yield* acpRequestError({
+                  code: -32602,
+                  message: "The Antigravity session belongs to another workspace.",
+                  method: "session/resume",
+                });
+              }
+              return acpStartResult("fresh-fallback-session");
+            }),
+            onResumeSession: (id) => {
+              resumeCalls += 1;
+              return Effect.succeed(acpStartResult(id));
+            },
+            onNewSession: () => Effect.succeed(acpStartResult("fresh-fallback-session")),
+          }),
+        });
+
+        const replacementThread = acp.thread.currentProviderThread();
+        const mismatchThread = {
+          ...replacementThread,
+          nativeMetadata: null,
+          nativeThreadRef: {
+            driver: ACP_TEST_DRIVER,
+            nativeId: "other-workspace-session",
+            strength: "strong" as const,
+          },
+        };
+
+        const exit = yield* Effect.exit(
+          acp.harness.session.resumeThread({
+            providerThread: mismatchThread,
+            modelSelection: acp.modelSelection,
+            runtimePolicy: acp.runtimePolicy,
+          }),
+        );
+        assert.isTrue(Exit.isFailure(exit));
+        if (Exit.isFailure(exit)) {
+          assert.include(
+            Cause.pretty(exit.cause),
+            "The Antigravity session belongs to another workspace.",
+          );
+        }
+        assert.equal(prepareCalls, 0);
+        assert.equal(resumeCalls, 1);
+      }).pipe(Effect.provide(layerTest)),
+  );
 });
