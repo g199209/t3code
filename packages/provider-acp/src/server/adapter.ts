@@ -2159,6 +2159,8 @@ interface ActiveAcpTurn {
   interrupted: boolean;
   finalized: boolean;
   finalizedStatus: "completed" | "interrupted" | "failed" | "cancelled" | null;
+  /** The prompt stayed open while this completed turn detached for background commands. */
+  promptDetachedInBackground: boolean;
   promptSettled: boolean;
   promptSettledStatus: "completed" | "interrupted" | "failed" | "cancelled" | null;
   workAccepted: boolean;
@@ -3062,6 +3064,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         let latestRuntimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy = input.runtimePolicy;
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
+        const pendingLatePromptFailures = yield* Ref.make<Map<string, AcpPromptOutcomeFailure>>(
+          new Map(),
+        );
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         // Agents read client capabilities once at initialize, so the setting reaches new sessions.
         const advertisePromptSuggestions = yield* promptSuggestionsEnabled;
@@ -11921,6 +11926,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   }
                   // Keep agy and its running commands alive; releasing foregroundIdle lets
                   // queued turns send a new prompt without cancelling background work.
+                  context.promptDetachedInBackground = true;
                   yield* Deferred.succeed(context.foregroundIdle, undefined);
                   yield* finalizeTurn(context, "completed");
                   return "detached" as const;
@@ -12458,6 +12464,50 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           });
         });
 
+        const applyLateDetachedPromptFailure = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          outcome: AcpPromptOutcomeFailure,
+        ) {
+          const active = yield* Ref.get(activeTurn);
+          if (
+            active !== null &&
+            !active.finalized &&
+            !active.interrupted &&
+            active.nativeThreadId === nativeThreadId
+          ) {
+            yield* requireRuntimeRestart;
+            yield* terminalizeOpenForegroundTools(active, "failed");
+            yield* finalizeTurn(active, "failed", outcome.failure, {
+              childTurnsContinue: hasSurvivingBackgroundWork(active),
+              threadDisposition: outcome.threadDisposition,
+            });
+            return;
+          }
+          yield* Ref.update(pendingLatePromptFailures, (current) => {
+            if (current.has(nativeThreadId)) return current;
+            return new Map(current).set(nativeThreadId, outcome);
+          });
+        });
+
+        const consumePendingLatePromptFailure = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+        ) {
+          const pending = yield* Ref.modify(pendingLatePromptFailures, (current) => {
+            const failure = current.get(nativeThreadId);
+            if (failure === undefined) return [undefined, current] as const;
+            const next = new Map(current);
+            next.delete(nativeThreadId);
+            return [failure, next] as const;
+          });
+          if (pending === undefined) return undefined;
+          if (pending.failure.class === "usage_limit" && pending.failure.resetAt != null) {
+            const resetAtMs = Date.parse(pending.failure.resetAt);
+            const nowMs = yield* Clock.currentTimeMillis;
+            if (Number.isFinite(resetAtMs) && resetAtMs <= nowMs) return undefined;
+          }
+          return pending;
+        });
+
         /** Follows a turn's `session/prompt`; a prompt-steer's prompt supersedes the one before. */
         const followPrompt = (
           context: ActiveAcpTurn,
@@ -12573,7 +12623,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   } else {
                     rollbackOfferedAppContext();
                   }
-                  if (context.finalized || followsAgentWorkState || superseded()) return;
+                  if (context.finalized) {
+                    if (
+                      context.finalizedStatus === "completed" &&
+                      context.promptDetachedInBackground &&
+                      !followsAgentWorkState &&
+                      !superseded() &&
+                      result.stopReason !== "error" &&
+                      result.stopReason !== "cancelled" &&
+                      settle.checkPromptOutcome !== undefined
+                    ) {
+                      context.promptDetachedInBackground = false;
+                      const lateOutcome = yield* settle.checkPromptOutcome(result);
+                      if (lateOutcome !== undefined && lateOutcome !== "completed") {
+                        yield* applyLateDetachedPromptFailure(context.nativeThreadId, lateOutcome);
+                      }
+                    }
+                    return;
+                  }
+                  if (followsAgentWorkState || superseded()) return;
                   yield* cancelUnsettledReplyVerification(context);
                   // ACP v2 reports a failed prompt through its idle stop reason, not an RPC error.
                   const outcome =
@@ -13013,6 +13081,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               interrupted: false,
               finalized: false,
               finalizedStatus: null,
+              promptDetachedInBackground: false,
               promptSettled: false,
               promptSettledStatus: null,
               workAccepted: false,
@@ -13142,6 +13211,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             // start before that continuation and must leave its buffer intact.
             yield* projectDeferredCarryoverTerminals(rehydratedCarryoverSubagents);
             // Retain projected terminals during wake drain so monotonic guards reject replayed spawns.
+            const pendingLateFailure = yield* consumePendingLatePromptFailure(requestedSessionId);
+            if (pendingLateFailure !== undefined) {
+              yield* requireRuntimeRestart;
+              yield* terminalizeOpenForegroundTools(context, "failed");
+              yield* finalizeTurn(context, "failed", pendingLateFailure.failure, {
+                childTurnsContinue: false,
+                threadDisposition: pendingLateFailure.threadDisposition,
+              });
+              return;
+            }
             if (isContinuationTurn) {
               yield* Ref.set(continuationRequested, false);
               yield* Ref.update(wakeReports, ({ reports, offered }) => ({

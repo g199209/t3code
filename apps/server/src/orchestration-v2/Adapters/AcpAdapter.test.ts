@@ -612,6 +612,101 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  const openDetachedOutcomeHarness = Effect.fn("openDetachedOutcomeHarness")(function* (
+    quotaResetAt: string,
+  ) {
+    const quota = {
+      class: "usage_limit" as const,
+      message: "Quota reached.",
+      code: "RESOURCE_EXHAUSTED",
+      retryable: true,
+      resetAt: quotaResetAt,
+    };
+    const promptGate = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+    let promptCount = 0;
+    let outcomeChecks = 0;
+    const acp = yield* openAcpHarness({
+      continuation: true,
+      flavor: {
+        enablePostSettleContinuation: true,
+        deferFinalizeForBackgroundWork: true,
+        replyEndsWithUsageUpdate: true,
+        unsettledReplyVerifyGrace: "10 seconds",
+        postSettleCommandHold: { timeout: "30 minutes", isCommand: () => true },
+        steersWithPrompt: () => true,
+        watchPromptOutcome: () =>
+          Effect.succeed(() =>
+            Effect.sync(() => {
+              outcomeChecks += 1;
+              return outcomeChecks === 2
+                ? { failure: quota, threadDisposition: "reusable" as const }
+                : ("completed" as const);
+            }),
+          ),
+      },
+      runtime: {
+        onPrompt: () => {
+          promptCount += 1;
+          return promptCount === 1 ? Deferred.await(promptGate) : Effect.succeed(END_TURN);
+        },
+      },
+    });
+    const t1 = yield* acp.thread.startTurn("turn 1");
+    yield* t1.awaitStarted();
+    yield* emit(
+      acp.controller(),
+      u.tc("tool-call-bg-1", "Run build", "execute", "in_progress", {
+        rawInput: { command: "sleep 60" },
+      }),
+      u.msg("Building in background."),
+      { sessionUpdate: "usage_update", used: 9000, size: 1048576 },
+    );
+    yield* TestClock.adjust("10 seconds");
+    assert.equal((yield* t1.awaitTerminal()).status, "completed");
+    return { acp, quota, promptGate, promptCount: () => promptCount };
+  });
+
+  it.effect(
+    "applies a detached prompt's late outcome failure to the active continuation turn",
+    () =>
+      Effect.gen(function* () {
+        const { acp, quota, promptGate, promptCount } = yield* openDetachedOutcomeHarness(
+          "2030-01-01T00:00:00.000Z",
+        );
+        yield* acp.controller().emitSessionUpdate(u.msg("Background task completed."));
+        yield* Effect.yieldNow;
+        assert.lengthOf(acp.offers, 1);
+        const t2 = yield* acp.thread.startTurn("Background task completed.", acp.continuation);
+        yield* Deferred.succeed(promptGate, END_TURN);
+        const terminal = yield* t2.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        assert.deepEqual(terminal.failure, quota);
+        assert.equal(promptCount(), 1);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "holds a detached prompt's late failure for the next turn and drops it after reset",
+    () =>
+      Effect.gen(function* () {
+        const failedHarness = yield* openDetachedOutcomeHarness("2030-01-01T00:00:00.000Z");
+        yield* Deferred.succeed(failedHarness.promptGate, END_TURN);
+        yield* Effect.yieldNow;
+        const failedTurn = yield* failedHarness.acp.thread.startTurn("next turn");
+        const failed = yield* failedTurn.awaitTerminal();
+        assert.equal(failed.status, "failed");
+        assert.deepEqual(failed.failure, failedHarness.quota);
+        assert.equal(failedHarness.promptCount(), 1);
+
+        const staleHarness = yield* openDetachedOutcomeHarness("1970-01-01T00:00:00.000Z");
+        yield* Deferred.succeed(staleHarness.promptGate, END_TURN);
+        yield* Effect.yieldNow;
+        const staleTurn = yield* staleHarness.acp.thread.startTurn("after reset");
+        assert.equal((yield* staleTurn.awaitTerminal()).status, "completed");
+        assert.equal(staleHarness.promptCount(), 2);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("fails an end_turn the outcome check rejects and restarts before the next turn", () =>
     Effect.gen(function* () {
       const checking = yield* Deferred.make<void>();
