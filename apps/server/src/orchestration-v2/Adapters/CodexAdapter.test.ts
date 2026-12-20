@@ -7744,6 +7744,138 @@ describe("CodexAdapter shared native runtime", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "injects T3 MCP config on shared resumeThread and refreshes idle shared threads when MCP credentials rotate",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "shared-mcp-refresh";
+        const threadId = ThreadId.make(`thread-${scenario}`);
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("environment-codex-shared-mcp"),
+          threadId,
+          providerSessionId: `provider-session-${scenario}`,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:44111/mcp",
+          authorizationHeader: "Bearer token-v1",
+          browserToolsAvailable: true,
+        });
+
+        const resumeParams: Array<Record<string, unknown>> = [];
+        const unsubscribes: Array<string> = [];
+        let turnCounter = 0;
+
+        const { harness, thread, nativeThreadId } = yield* openCodexHarness({
+          scenario,
+          sharedRuntime: true,
+          client: {
+            onRequest: (method, params, ctrl, fallback) =>
+              Effect.gen(function* () {
+                if (method === "thread/resume") {
+                  resumeParams.push((params ?? {}) as Record<string, unknown>);
+                }
+                if (method === "thread/unsubscribe") {
+                  unsubscribes.push(String((params as { threadId?: string })?.threadId ?? ""));
+                  return { status: "notLoaded" };
+                }
+                if (method === "thread/queue/list") {
+                  return { data: [], nextCursor: null };
+                }
+                if (method === "thread/queue/add") {
+                  turnCounter += 1;
+                  const queued = params as {
+                    threadId: string;
+                    clientUserMessageId: string;
+                    input: ReadonlyArray<{ type: string; text?: string }>;
+                  };
+                  const nativeTurnId = `shared-mcp-turn-${turnCounter}`;
+                  yield* ctrl.emitTurnStarted({
+                    threadId: queued.threadId,
+                    turnId: nativeTurnId,
+                  });
+                  yield* ctrl.emitItem({
+                    phase: "started",
+                    threadId: queued.threadId,
+                    turnId: nativeTurnId,
+                    atMs: 1_782_622_440_000 + turnCounter * 1_000,
+                    item: {
+                      id: `user-${turnCounter}`,
+                      type: "userMessage",
+                      clientId: queued.clientUserMessageId,
+                      content: [{ type: "text", text: "hi", text_elements: [] }],
+                    },
+                  });
+                  yield* ctrl.completeTurn({
+                    threadId: queued.threadId,
+                    turnId: nativeTurnId,
+                    status: "completed",
+                  });
+                  return {
+                    queuedSubmission: {
+                      id: `queued-${turnCounter}`,
+                      clientUserMessageId: queued.clientUserMessageId,
+                      input: queued.input,
+                    },
+                  };
+                }
+                return yield* fallback();
+              }),
+          },
+        });
+
+        const providerThread = thread.currentProviderThread();
+
+        // 1. Resume in shared mode passes T3 MCP config without overriding model/cwd.
+        yield* harness.session.resumeThread({
+          providerThread,
+          threadId,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        });
+        assert.lengthOf(resumeParams, 1);
+        const firstResume = resumeParams[0]!;
+        assert.isUndefined(firstResume.model);
+        assert.isUndefined(firstResume.cwd);
+        const firstConfig = firstResume.config as Record<string, unknown>;
+        assert.deepEqual(firstConfig["mcp_servers.t3-code"], {
+          url: "http://127.0.0.1:44111/mcp",
+          tool_timeout_sec: 3900,
+          http_headers: { Authorization: "Bearer token-v1" },
+          disabled_tools: ["t3_thread_wait", "delegate_task"],
+        });
+        assert.isDefined(firstConfig["mcp_servers.t3-code-direct"]);
+
+        // 2. Sending a turn with the same MCP credential does not unsubscribe/re-resume.
+        const firstTurn = yield* thread.startTurn("turn 1");
+        assert.equal((yield* firstTurn.awaitTerminal()).status, "completed");
+        assert.lengthOf(unsubscribes, 0);
+        assert.lengthOf(resumeParams, 1);
+
+        // 3. Rotating MCP endpoint/token (e.g. after T3 restart) triggers unsubscribe + resume with new config.
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("environment-codex-shared-mcp"),
+          threadId,
+          providerSessionId: `provider-session-${scenario}`,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:44222/mcp",
+          authorizationHeader: "Bearer token-v2",
+          browserToolsAvailable: true,
+        });
+        const secondTurn = yield* thread.startTurn("turn 2");
+        assert.equal((yield* secondTurn.awaitTerminal()).status, "completed");
+        assert.deepEqual(unsubscribes, [nativeThreadId()]);
+        assert.lengthOf(resumeParams, 2);
+        const refreshedConfig = resumeParams[1]!.config as Record<string, unknown>;
+        assert.deepEqual(refreshedConfig["mcp_servers.t3-code"], {
+          url: "http://127.0.0.1:44222/mcp",
+          tool_timeout_sec: 3900,
+          http_headers: { Authorization: "Bearer token-v2" },
+          disabled_tools: ["t3_thread_wait", "delegate_task"],
+        });
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("keeps a configured native app-server authoritative when connection fails", () => {
     const factoryLayer = CodexAdapter.layerAppServerClientFactory.pipe(
       Layer.provide(NodeServices.layer),
