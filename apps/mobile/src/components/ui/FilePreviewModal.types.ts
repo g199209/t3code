@@ -31,6 +31,7 @@ export interface ResolvedFilePreviewDocument extends FilePreviewMetadata {
 /** `uri` is absent while it resolves; `failed` marks one that never will. */
 export interface FilePreviewImage extends FilePreviewMetadata {
   readonly uri?: string;
+  readonly originalUri?: string;
   readonly failed?: boolean;
 }
 

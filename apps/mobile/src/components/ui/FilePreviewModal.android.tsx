@@ -1,8 +1,9 @@
 import { T, useGT } from "gt-react-native";
 
 import { Button } from "./Button";
+import { ControlPill } from "./ControlPill";
 import * as Dialog from "./Dialog";
-import { createContext, useContext, useEffect, useEffectEvent } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useState } from "react";
 import { Modal, View } from "react-native";
 import ImageViewing from "react-native-image-viewing";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -164,10 +165,16 @@ function DocumentPreview(props: {
 
 type ImagePreviewProps = Pick<FilePreviewViewerProps, "onAttachFile"> & {
   readonly source: FilePreviewImages;
+  readonly showHeader: boolean;
   readonly onRequestClose: () => void;
 };
 
-const ImagePreviewContext = createContext<ImagePreviewProps | null>(null);
+interface ImagePreviewContextValue extends ImagePreviewProps {
+  readonly originalIndices: ReadonlySet<number>;
+  readonly onShowOriginal: (imageIndex: number) => void;
+}
+
+const ImagePreviewContext = createContext<ImagePreviewContextValue | null>(null);
 
 // Keyed by page so swiping away clears the busy state and aborts pending share preparation.
 function ImagePreviewHeader(header: { readonly imageIndex: number }) {
@@ -195,27 +202,67 @@ function ImagePreviewPageHeader(header: { readonly imageIndex: number }) {
   );
 }
 
+function ImagePreviewFooter(footer: { readonly imageIndex: number }) {
+  const props = useContext(ImagePreviewContext)!;
+  const source = props.source.images[footer.imageIndex];
+  const gt = useGT();
+  const insets = useSafeAreaInsets();
+  if (!source?.originalUri || source.originalUri === source.uri) {
+    return null;
+  }
+  const showingOriginal = props.originalIndices.has(footer.imageIndex);
+  return (
+    <View
+      className="items-center px-4 pt-2"
+      style={{ paddingBottom: Math.max(insets.bottom ?? 0, 16) }}
+    >
+      <ControlPill
+        variant="pill"
+        label={showingOriginal ? gt`Original` : gt`View original`}
+        disabled={showingOriginal}
+        onPress={() => props.onShowOriginal(footer.imageIndex)}
+      />
+    </View>
+  );
+}
+
 // Images still resolving show the viewer's loading page, and remount by key once their URL arrives.
-function imageViewingProps(source: FilePreviewImages) {
+function imageViewingProps(source: FilePreviewImages, originalIndices: ReadonlySet<number>) {
+  const resolvedUris = source.images.map((image, index) =>
+    originalIndices.has(index) && image.originalUri ? image.originalUri : image.uri,
+  );
   return {
-    images: source.images.map(({ uri }) => (uri ? { uri: nativeSvgPreviewUri(uri) } : {})),
-    keyExtractor: (_: unknown, index: number) => source.images[index]?.uri ?? `pending:${index}`,
+    images: resolvedUris.map((uri) => (uri ? { uri: nativeSvgPreviewUri(uri) } : {})),
+    keyExtractor: (_: unknown, index: number) => resolvedUris[index] ?? `pending:${index}`,
     // Stays fixed: react-native-image-viewing remounts the Modal and replays its fade when it changes.
     imageIndex: source.selectedIndex,
   };
 }
 
 function ImagePreview(props: ImagePreviewProps) {
+  const [originalIndices, setOriginalIndices] = useState<ReadonlySet<number>>(() => new Set());
+  const hasOriginalOption = props.source.images.some(
+    (image) => image.originalUri !== undefined && image.originalUri !== image.uri,
+  );
+  const onShowOriginal = (imageIndex: number) => {
+    setOriginalIndices((current) => {
+      if (current.has(imageIndex)) return current;
+      const next = new Set(current);
+      next.add(imageIndex);
+      return next;
+    });
+  };
   return (
-    <ImagePreviewContext value={props}>
+    <ImagePreviewContext value={{ ...props, originalIndices, onShowOriginal }}>
       <ImageViewing
-        {...imageViewingProps(props.source)}
+        {...imageViewingProps(props.source, originalIndices)}
         visible
         presentationStyle="fullScreen"
         onRequestClose={props.onRequestClose}
         swipeToCloseEnabled={false}
         doubleTapToZoomEnabled
-        HeaderComponent={ImagePreviewHeader}
+        {...(props.showHeader ? { HeaderComponent: ImagePreviewHeader } : {})}
+        {...(hasOriginalOption ? { FooterComponent: ImagePreviewFooter } : {})}
       />
     </ImagePreviewContext>
   );
@@ -228,21 +275,12 @@ function AndroidFilePreview(props: FilePreviewViewerProps) {
   const selected = source.images[source.selectedIndex]!;
   const images = source.images.filter((image) => !image.failed);
   const gallery = { ...source, images, selectedIndex: images.indexOf(selected) };
-  if (selected.actionsSource)
-    return (
-      <ImagePreview
-        source={gallery}
-        onRequestClose={props.onRequestClose}
-        onAttachFile={props.onAttachFile}
-      />
-    );
   return (
-    <ImageViewing
-      {...imageViewingProps(gallery)}
-      visible
+    <ImagePreview
+      source={gallery}
+      showHeader={Boolean(selected.actionsSource)}
       onRequestClose={props.onRequestClose}
-      swipeToCloseEnabled={false}
-      doubleTapToZoomEnabled
+      onAttachFile={props.onAttachFile}
     />
   );
 }

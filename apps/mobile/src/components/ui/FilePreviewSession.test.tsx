@@ -103,6 +103,7 @@ vi.mock("react-native-image-viewing", () => ({
     images: readonly { uri?: string }[];
     imageIndex: number;
     HeaderComponent?: ComponentType<{ imageIndex: number }>;
+    FooterComponent?: ComponentType<{ imageIndex: number }>;
   }) {
     useState(() => harness.mounts++);
     harness.previews.push({
@@ -112,13 +113,15 @@ vi.mock("react-native-image-viewing", () => ({
     });
     const [index, setIndex] = useState(props.imageIndex);
     const Header = props.HeaderComponent;
-    if (!Header) return null;
+    const Footer = props.FooterComponent;
+    if (!Header && !Footer) return null;
     return (
       <>
-        <Header imageIndex={index} />
+        {Header ? <Header imageIndex={index} /> : null}
         {props.images.map(({ uri }, imageIndex) => (
           <button key={uri} data-page={imageIndex} onClick={() => setIndex(imageIndex)} />
         ))}
+        {Footer ? <Footer imageIndex={index} /> : null}
       </>
     );
   },
@@ -291,4 +294,40 @@ it("loads a workspace PDF when retried after reconnecting through a new address"
   )!;
   await act(async () => retry.click());
   expect(preview.container.textContent).toBe("Project manual");
+});
+
+it("opens Android full-screen image with preview URL and switches to original on demand", async () => {
+  const originalUrl = "https://host.test/api/assets/token-1/Aera-Front.png";
+  const previewUrl = `${originalUrl}?preview=1&w=1440`;
+  harness.refreshAssetUrl.mockResolvedValue(originalUrl);
+  const resource = {
+    _tag: "media-file",
+    threadId: ThreadId.make("thread"),
+    path: "preview/Aera-Front.png",
+  } as const;
+  const item: FilePreviewItem = {
+    kind: "image",
+    name: "Aera-Front.png",
+    environmentId,
+    resource,
+  };
+  await using preview = await openGallery(item, [item], false);
+
+  expect(harness.previews.at(-1)).toEqual({
+    kind: "image",
+    selectedIndex: 0,
+    images: [{ uri: previewUrl }],
+  });
+
+  const viewOriginal = [...preview.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "View original",
+  )!;
+  expect(viewOriginal).toBeDefined();
+  await act(async () => viewOriginal.click());
+
+  expect(harness.previews.at(-1)).toEqual({
+    kind: "image",
+    selectedIndex: 0,
+    images: [{ uri: originalUrl }],
+  });
 });

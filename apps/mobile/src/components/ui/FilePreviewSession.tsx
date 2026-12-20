@@ -10,6 +10,11 @@ import { useContext, useEffect, useEffectEvent, useState, type ComponentType } f
 
 import { loadLocalAttachmentPreview } from "../../lib/localAttachmentPreview";
 import {
+  isPreviewableImageResource,
+  MOBILE_IMAGE_PREVIEW_WIDTH,
+  withAssetImagePreviewQuery,
+} from "../../lib/assetImageSource";
+import {
   downloadAndShareAttachment,
   nativeViewerErrorMessage,
   shareLocalAttachment,
@@ -63,6 +68,7 @@ function remotePreviewFailureMessage(error: unknown, m: M): string {
 
 interface ResolvedPreviewUri {
   readonly uri: string;
+  readonly originalUri?: string;
   readonly dispose?: () => void;
 }
 
@@ -97,7 +103,13 @@ async function resolvePreviewUri(
         fallbackMessage: remotePreviewFailureMessage(error, m),
       });
     });
-  return { uri: url + (item.srcFragment ?? "") };
+  const originalUri = url + (item.srcFragment ?? "");
+  if (item.kind === "image" && isPreviewableImageResource(item.resource, item.mimeType)) {
+    const previewUri =
+      withAssetImagePreviewQuery(url, MOBILE_IMAGE_PREVIEW_WIDTH) + (item.srcFragment ?? "");
+    return previewUri !== originalUri ? { uri: previewUri, originalUri } : { uri: originalUri };
+  }
+  return { uri: originalUri };
 }
 
 // Shares from the unresolved item so remote URLs refresh and draft files take their own lease.
@@ -130,9 +142,9 @@ function ResolvedFilePreview(
   const selectedKey = filePreviewKey(props.source);
   const selectedIndex = items.findIndex((item) => filePreviewKey(item) === selectedKey);
   // Undefined while resolving, null once it cannot be.
-  const [uris, setUris] = useState<readonly (string | null | undefined)[]>(() =>
-    items.map((item) => ("uri" in item ? item.uri : undefined)),
-  );
+  const [uris, setUris] = useState<
+    readonly ({ readonly uri: string; readonly originalUri?: string } | null | undefined)[]
+  >(() => items.map((item) => ("uri" in item ? { uri: item.uri } : undefined)));
   const onResolutionError = useEffectEvent((error: PreviewResolutionError) => {
     if (props.onOpenError) props.onOpenError(error.cause);
     else Dialog.alert(gt`Could not open preview`, error.fallbackMessage);
@@ -143,15 +155,25 @@ function ResolvedFilePreview(
   useEffect(() => {
     const controller = new AbortController();
     const leases: (() => void)[] = [];
-    const settle = (index: number, uri: string | null) =>
-      setUris((current) => current.map((value, at) => (at === index ? uri : value)));
+    const settle = (
+      index: number,
+      value: { readonly uri: string; readonly originalUri?: string } | null,
+    ) => setUris((current) => current.map((entry, at) => (at === index ? value : entry)));
     items.forEach((item, index) => {
       if ("uri" in item) return;
       void resolvePreviewUri(item, controller.signal).then(
         (resolved) => {
           if (controller.signal.aborted) return resolved?.dispose?.();
           if (resolved?.dispose) leases.push(resolved.dispose);
-          settle(index, resolved?.uri ?? null);
+          settle(
+            index,
+            resolved
+              ? {
+                  uri: resolved.uri,
+                  ...(resolved.originalUri ? { originalUri: resolved.originalUri } : {}),
+                }
+              : null,
+          );
         },
         (error: unknown) => {
           if (controller.signal.aborted) return;
@@ -176,14 +198,21 @@ function ResolvedFilePreview(
   const selected = { ...items[selectedIndex]!, name: filePreviewName(items[selectedIndex]!) };
   if (selected.kind === "image") {
     // A viewer that resets image gestures when its sources change waits for every image.
-    if (!progressiveGallery && uris.some((uri) => uri === undefined)) return null;
+    if (!progressiveGallery && uris.some((entry) => entry === undefined)) return null;
     const images = items.map((item, index) => {
-      const uri = uris[index];
+      const entry = uris[index];
       return {
         ...item,
         name: filePreviewName(item),
         sourceIdentifier: filePreviewSourceIdentifier(item),
-        ...(uri ? { uri } : uri === null ? { failed: true } : {}),
+        ...(entry
+          ? {
+              uri: entry.uri,
+              ...(entry.originalUri ? { originalUri: entry.originalUri } : {}),
+            }
+          : entry === null
+            ? { failed: true }
+            : {}),
       };
     });
     return (
@@ -196,7 +225,7 @@ function ResolvedFilePreview(
       />
     );
   }
-  const uri = uris[selectedIndex];
+  const uri = uris[selectedIndex]?.uri;
   if (!uri) return null;
   const onOpenError = (error: unknown) => {
     if (props.onOpenError) return props.onOpenError(error);

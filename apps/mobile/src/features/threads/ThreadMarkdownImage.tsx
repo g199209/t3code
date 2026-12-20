@@ -21,7 +21,13 @@ import type { MediaActionsSource } from "../../lib/mediaActionsSource";
 import { useImageAssetUrlState } from "../../state/assets";
 import { WorkspaceMutationIdContext } from "./workspaceMutationIdContext";
 import { ZoomableImagePressable } from "./ZoomableImagePressable";
-import { assetImageCacheKey } from "../../lib/assetImageSource";
+import {
+  assetImageCacheKey,
+  isPreviewableImageResource,
+  MOBILE_IMAGE_PREVIEW_CACHE_VARIANT,
+  MOBILE_IMAGE_PREVIEW_WIDTH,
+  withAssetImagePreviewQuery,
+} from "../../lib/assetImageSource";
 import { filePreviewSourceIdentifier } from "../../lib/filePreviewGallery";
 import {
   decodeDataUriComponent,
@@ -128,6 +134,7 @@ export function ThreadMarkdownImageView(props: {
   // A failure belongs to one URI; any URI change, including through null, retries.
   const [failure, setFailure] = useState({ uri: props.uri, failed: false });
   if (failure.uri !== props.uri) setFailure({ uri: props.uri, failed: false });
+  const [retryCount, setRetryCount] = useState(0);
 
   const sourceSize = decodedSize ?? props.knownSize ?? null;
   const displaySize: MarkdownImageDisplaySize | null =
@@ -138,6 +145,12 @@ export function ThreadMarkdownImageView(props: {
           sourceHeight: sourceSize.height,
           availableWidth,
         });
+  const canRetry =
+    props.uri !== null &&
+    !props.unavailable &&
+    props.format !== "svg" &&
+    failure.uri === props.uri &&
+    failure.failed;
   const failed =
     props.unavailable ||
     (props.uri !== null && failure.uri === props.uri && failure.failed) ||
@@ -157,7 +170,19 @@ export function ThreadMarkdownImageView(props: {
             accessibilityRole="imagebutton"
             accessibilityLabel={props.alt ?? gt`Markdown image`}
             accessibilityHint={
-              mediaActions.actions.length > 0 ? gt`Touch and hold for media actions` : undefined
+              canRetry
+                ? gt`Tap to retry loading image`
+                : mediaActions.actions.length > 0
+                  ? gt`Touch and hold for media actions`
+                  : undefined
+            }
+            onPress={
+              canRetry
+                ? () => {
+                    setFailure({ uri: props.uri, failed: false });
+                    setRetryCount((count) => count + 1);
+                  }
+                : undefined
             }
             className="items-center justify-center rounded-[10px] bg-md-code-bg"
             style={frameStyle}
@@ -166,7 +191,9 @@ export function ThreadMarkdownImageView(props: {
               <Text className="px-3 text-center text-xs text-foreground-muted">
                 {props.unavailableDetail
                   ? gt`Image unavailable. ${{ detail: props.unavailableDetail }}`
-                  : gt`Image unavailable`}
+                  : canRetry
+                    ? gt`Image unavailable. Tap to retry`
+                    : gt`Image unavailable`}
               </Text>
             ) : (
               <AppActivityIndicator />
@@ -202,6 +229,7 @@ export function ThreadMarkdownImageView(props: {
                   <ThreadMarkdownSvg ast={svgDocument?.ast ?? null} />
                 ) : (
                   <ThreadMarkdownImageRequest
+                    key={retryCount}
                     uri={props.uri}
                     cacheKey={props.cacheKey}
                     onLoad={(size) =>
@@ -328,12 +356,24 @@ export function ThreadMarkdownImage(props: {
       ? `${resourceKey}@${assetUrl.fileRevision}`
       : resourceKey;
 
+  const usePreview = isPreviewableImageResource(props.resource);
   return (
     <ThreadMarkdownImageView
-      uri={assetUrl._tag === "Success" ? assetUrl.url + (props.srcFragment ?? "") : null}
+      uri={
+        assetUrl._tag === "Success"
+          ? (usePreview
+              ? withAssetImagePreviewQuery(assetUrl.url, MOBILE_IMAGE_PREVIEW_WIDTH)
+              : assetUrl.url) + (props.srcFragment ?? "")
+          : null
+      }
       cacheKey={
         assetUrl._tag === "Success"
-          ? assetImageCacheKey(props.environmentId, props.resource, assetUrl.fileRevision)
+          ? assetImageCacheKey(
+              props.environmentId,
+              props.resource,
+              assetUrl.fileRevision,
+              usePreview ? MOBILE_IMAGE_PREVIEW_CACHE_VARIANT : undefined,
+            )
           : undefined
       }
       sourceKey={sourceKey}

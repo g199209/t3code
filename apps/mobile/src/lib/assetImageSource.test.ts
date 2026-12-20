@@ -1,7 +1,12 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { assetImageCacheKey, assetImageSource } from "./assetImageSource";
+import {
+  assetImageCacheKey,
+  assetImageSource,
+  isPreviewableImageResource,
+  withAssetImagePreviewQuery,
+} from "./assetImageSource";
 
 const environmentId = EnvironmentId.make("environment-1");
 
@@ -66,5 +71,34 @@ describe("assetImageSource", () => {
         "https://host/api/assets/token-a/logo.png",
       ),
     ).toStrictEqual({ uri: "https://host/api/assets/token-a/logo.png" });
+  });
+
+  it("appends preview query params only to T3 asset URLs and isolates preview cache keys", () => {
+    expect(withAssetImagePreviewQuery("https://host/api/assets/token-a/render.png", 1440)).toBe(
+      "https://host/api/assets/token-a/render.png?preview=1&w=1440",
+    );
+    expect(
+      withAssetImagePreviewQuery("https://host/api/assets/token-a/render.png?foo=bar", 960),
+    ).toBe("https://host/api/assets/token-a/render.png?foo=bar&preview=1&w=960");
+    expect(withAssetImagePreviewQuery("https://example.com/render.png", 1440)).toBe(
+      "https://example.com/render.png",
+    );
+    expect(withAssetImagePreviewQuery("file:///cache/render.png", 1440)).toBe(
+      "file:///cache/render.png",
+    );
+
+    const resource = {
+      _tag: "media-file",
+      threadId: ThreadId.make("thread-1"),
+      path: "renders/hero.png",
+    } as const;
+    expect(isPreviewableImageResource(resource)).toBe(true);
+    expect(isPreviewableImageResource({ ...resource, path: "renders/icon.svg" })).toBe(false);
+    expect(isPreviewableImageResource({ ...resource, path: "renders/anim.gif" })).toBe(false);
+    expect(isPreviewableImageResource(resource, "image/svg+xml")).toBe(false);
+
+    const originalKey = assetImageCacheKey(environmentId, resource, "rev-1");
+    const previewKey = assetImageCacheKey(environmentId, resource, "rev-1", "preview-1440");
+    expect(previewKey).toBe(`${originalKey}:preview-1440`);
   });
 });

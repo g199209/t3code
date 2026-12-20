@@ -409,3 +409,34 @@ it("opens a repeated message image from the tapped copy, inside the message gall
     await act(async () => root.unmount());
   }
 });
+
+it("allows tapping a failed inline image to retry loading", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <MarkdownImageAvailableWidthContext value={345}>
+          <ThreadMarkdownImageView
+            uri="https://host/api/assets/token-a/render.png?preview=1&w=1440"
+            sourceKey="workspace:render.png"
+            unavailable={false}
+            alt="Render"
+            onPressPreview={() => undefined}
+          />
+        </MarkdownImageAvailableWidthContext>,
+      ),
+    );
+    expect(container.querySelector("img")).not.toBeNull();
+
+    await act(async () => harness.failImage());
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("Tap to retry");
+
+    await act(async () => harness.pressable.onPress?.({ nativeEvent: {} }));
+    expect(container.querySelector("img")).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

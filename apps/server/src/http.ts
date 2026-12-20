@@ -61,6 +61,12 @@ import { OtlpTracer, OtlpSerialization } from "effect/observability";
 
 import * as ServerConfig from "./config.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
+import {
+  isTranscodableImageMimeType,
+  parseImagePreviewQuery,
+  resolveImagePreview,
+  type ImagePreviewQuery,
+} from "./assets/ImagePreview.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
 import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
 import {
@@ -282,6 +288,10 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     readonly renderIntent?: "mcp-app" | "file-preview";
     readonly mcpAppDocumentProof?: string;
     readonly forwardHtmlEscape?: boolean;
+    readonly imagePreview?: ImagePreviewQuery & {
+      readonly cacheDir: string;
+      readonly minSourceBytes?: number;
+    };
   },
   rangeHeader?: string,
   ifRangeHeader?: string,
@@ -387,13 +397,76 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     }
   }
   let fileInfo: FileSystem.File.Info | undefined;
+  if (
+    asset.imagePreview &&
+    !asset.download &&
+    !isFilePreview &&
+    asset.renderIntent !== "mcp-app" &&
+    !isAudioOrVideo &&
+    isTranscodableImageMimeType(headers["Content-Type"])
+  ) {
+    let sourceSize: number;
+    let sourceMtimeMs: number;
+    if (mediaInfo) {
+      sourceSize = Number(mediaInfo.size);
+      sourceMtimeMs = Number(mediaInfo.mtimeMs);
+    } else {
+      const fs = yield* FileSystem.FileSystem;
+      fileInfo = yield* fs.stat(asset.path);
+      sourceSize = Number(fileInfo.size);
+      sourceMtimeMs = Option.getOrUndefined(fileInfo.mtime)?.getTime() ?? 0;
+    }
+    const preview = yield* Effect.promise(() =>
+      resolveImagePreview({
+        sourcePath: asset.path,
+        mimeType: headers["Content-Type"],
+        sourceSize,
+        sourceMtimeMs,
+        width: asset.imagePreview!.width,
+        cacheDir: asset.imagePreview!.cacheDir,
+        ...(asset.imagePreview!.minSourceBytes === undefined
+          ? {}
+          : { minSourceBytes: asset.imagePreview!.minSourceBytes }),
+      }),
+    );
+    if (preview) {
+      const previewEtag = weakFileEtag(BigInt(preview.size), preview.mtimeMs);
+      const previewHeaders: Record<string, string> = {
+        ...headers,
+        "Content-Type": preview.mimeType,
+        "Cache-Control": "private, max-age=86400",
+        "Last-Modified": preview.lastModified,
+        ETag: previewEtag,
+        "Accept-Ranges": "bytes",
+        "X-T3-Image-Preview": "1",
+        "X-T3-Original-Bytes": String(preview.originalSize),
+      };
+      if (matchesIfNoneMatch(conditionalHeaders?.ifNoneMatch, previewEtag)) {
+        return HttpServerResponse.empty({
+          status: 304,
+          headers: { ...previewHeaders, Vary: "Accept-Encoding" },
+        });
+      }
+      if (method === "HEAD") {
+        previewHeaders["Content-Length"] = String(preview.size);
+        return HttpServerResponse.stream(Stream.empty, { status: 200, headers: previewHeaders });
+      }
+      const previewResponse = yield* HttpServerResponse.file(preview.path, {
+        status: 200,
+        headers: previewHeaders,
+      });
+      return HttpServerResponse.setHeader(previewResponse, "etag", previewEtag);
+    }
+  }
   if (!isMedia && !isFilePreview) {
     if (mediaInfo) {
       headers["Last-Modified"] = mediaInfo.mtime.toUTCString();
       headers.ETag = weakFileEtag(mediaInfo.size, mediaInfo.mtimeMs);
     } else {
-      const fs = yield* FileSystem.FileSystem;
-      fileInfo = yield* fs.stat(asset.path);
+      if (!fileInfo) {
+        const fs = yield* FileSystem.FileSystem;
+        fileInfo = yield* fs.stat(asset.path);
+      }
       const modifiedAt = Option.getOrUndefined(fileInfo.mtime);
       if (modifiedAt !== undefined) {
         headers["Last-Modified"] = modifiedAt.toUTCString();
@@ -907,8 +980,22 @@ export const layerAssetRoute = HttpRouter.add(
         ),
       );
     }
+    const imagePreviewQuery = parseImagePreviewQuery(url.value.searchParams);
+    let imagePreview: (ImagePreviewQuery & { readonly cacheDir: string }) | undefined;
+    if (imagePreviewQuery) {
+      const config = yield* ServerConfig.ServerConfig;
+      const path = yield* Path.Path;
+      imagePreview = {
+        ...imagePreviewQuery,
+        cacheDir: path.join(config.stateDir, "cache", "image-previews"),
+      };
+    }
     return yield* assetFileResponse(
-      { ...asset, forwardHtmlEscape: url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM) },
+      {
+        ...asset,
+        forwardHtmlEscape: url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM),
+        ...(imagePreview ? { imagePreview } : {}),
+      },
       request.method === "GET" ? request.headers.range : undefined,
       request.headers["if-range"],
       request.method === "HEAD" ? "HEAD" : "GET",
