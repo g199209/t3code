@@ -386,6 +386,17 @@ const userMcpServerPrefix = Effect.fn("userMcpServerPrefix")(function* (threadId
   return `t3u-${Hex.encode(digest).slice(0, 8)}`;
 });
 
+/** OpenCode built-in worktree/session-move tools conflict with T3-managed worktrees. */
+const OPENCODE_DENIED_WORKTREE_TOOLS: ReadonlyArray<string> = [
+  "opencode_worktree_create",
+  "opencode_session_move",
+];
+
+const isT3ManagedRule = (action: string) =>
+  action.startsWith("t3-code-") ||
+  action.startsWith("t3u-") ||
+  OPENCODE_DENIED_WORKTREE_TOOLS.includes(action);
+
 /**
  * The rules that keep T3's MCP servers to their own thread, after the mode's:
  * the last matching rule wins, so every thread's T3 server is denied and then
@@ -402,6 +413,7 @@ const mcpRules = (
     : [
         { action: "t3-code-*", resource: "*", effect: "deny" as const },
         { action: `${mcpServerName}_*`, resource: "*", effect: "allow" as const },
+        ...OPENCODE_DENIED_WORKTREE_TOOLS.map((action) => rule(action, "deny")),
       ]),
   // Registrations are shared per directory, so another thread's user servers
   // are denied even when this thread has none of its own.
@@ -3730,6 +3742,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           busy.delete(sessionId);
         }
       }
+      if (
+        connection.shared &&
+        sessionId !== undefined &&
+        "location" in event &&
+        event.location?.directory !== undefined
+      ) {
+        const moved = threads.get(sessionId);
+        if (moved !== undefined) moved.directory = event.location.directory;
+      }
       if (event.type === "session.created" && event.data.parentID !== undefined) {
         const strayCaller = strays.get(event.data.parentID);
         if (strayCaller !== undefined) {
@@ -4621,9 +4642,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         staleMcpServers,
       );
       const existing = state.rules ?? [];
-      const preserved = existing.filter(
-        (entry) => !entry.action.startsWith("t3-code-") && !entry.action.startsWith("t3u-"),
-      );
+      const preserved = existing.filter((entry) => !isT3ManagedRule(entry.action));
       const rules = [...preserved, ...desiredMcpRules];
       if (!sameRules(state.rules, rules)) {
         yield* client.session.update({
@@ -5064,7 +5083,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       turnInput: ProviderAdapter.ProviderAdapterTurnInput,
     ) {
       const mcpSession = yield* mcpSessions.read(turnInput.threadId);
-      const directory = turnInput.runtimePolicy.cwd ?? host.paths.cwd;
+      const directory = connection.shared
+        ? state.directory
+        : (turnInput.runtimePolicy.cwd ?? host.paths.cwd);
       const name = yield* mcpServerNameFor(turnInput.threadId);
       // A remote external server may not reach T3's loopback MCP endpoint; a local shared native service can.
       const wanted =

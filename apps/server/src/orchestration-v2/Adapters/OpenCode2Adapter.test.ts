@@ -114,6 +114,8 @@ const ev = (
 const mcpRules = [
   rule("t3-code-*", "*", "deny"),
   rule("t3-code-c26f2f1fb6fbbcc2_*", "*", "allow"),
+  rule("opencode_worktree_create", "*", "deny"),
+  rule("opencode_session_move", "*", "deny"),
   rule("t3u-*", "*", "deny"),
 ];
 const t3Rules = [rule("*", "*", "allow"), ...mcpRules];
@@ -3815,6 +3817,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
               rule("*", "*", "allow"),
               rule("t3-code-*", "*", "deny"),
               rule("t3-code-7c81f4ba96860743_*", "*", "allow"),
+              rule("opencode_worktree_create", "*", "deny"),
+              rule("opencode_session_move", "*", "deny"),
               rule("t3u-*", "*", "deny"),
             ],
           }),
@@ -4251,6 +4255,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         yield* setMcpSession(mcp);
         const server = "t3-code-c26f2f1fb6fbbcc2";
         const id = `msg_t3_shared_${SESSION}:message:opencode2-shared-mcp`;
+        const movedWorktree = "/tmp/opencode2-moved-worktree";
         const nativePermission = rule("shell", "*", "ask");
         const harness = yield* openHarness(
           [
@@ -4258,12 +4263,15 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             ...reqData(
               "session.get",
               { sessionID: SESSION },
-              sessionInfo({ permissions: [nativePermission] }),
+              sessionInfo({
+                permissions: [nativePermission],
+                location: { directory: movedWorktree },
+              }),
             ),
             ...reqData("session.active", undefined, {}),
             ...req("mcp.add", {
               server,
-              "location[directory]": WORK,
+              "location[directory]": movedWorktree,
               config: {
                 type: "remote",
                 url: "http://127.0.0.1:3773/mcp",
@@ -4302,7 +4310,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             delivered(id),
             textEnded("msg_t3_mcp_reply", "Read via t3_thread_read"),
             execOk(),
-            ...req("mcp.remove", { server, "location[directory]": WORK }),
+            ...req("mcp.remove", { server, "location[directory]": movedWorktree }),
           ],
           { external: true, shared: true },
         );
