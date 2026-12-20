@@ -4193,6 +4193,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           ...opening,
           ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
           ...reqData("session.active", undefined, {}),
+          ...req("session.instructions.entry.put", {
+            sessionID: SESSION,
+            key: "t3-code",
+            value: buildRuntimeInstructions({ harness: "OpenCode", model: bigPickle.model }),
+          }),
           ...reqData("session.inbox.list", { sessionID: SESSION }, []),
           ...req(
             "message.list",
@@ -4235,5 +4240,89 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       assert.include(seen, "T3 reply");
       assert.notInclude(seen, "Earlier turn");
     }),
+  );
+
+  it.effect(
+    "registers T3 MCP, preserves native permissions with MCP isolation rules, and injects T3 instructions in shared mode",
+    () =>
+      Effect.gen(function* () {
+        const mcp = yield* McpProviderSessions.McpProviderSessions;
+        yield* Effect.addFinalizer(() => mcp.clear(threadId));
+        yield* setMcpSession(mcp);
+        const server = "t3-code-c26f2f1fb6fbbcc2";
+        const id = `msg_t3_shared_${SESSION}:message:opencode2-shared-mcp`;
+        const nativePermission = rule("shell", "*", "ask");
+        const harness = yield* openHarness(
+          [
+            ...opening,
+            ...reqData(
+              "session.get",
+              { sessionID: SESSION },
+              sessionInfo({ permissions: [nativePermission] }),
+            ),
+            ...reqData("session.active", undefined, {}),
+            ...req("mcp.add", {
+              server,
+              "location[directory]": WORK,
+              config: {
+                type: "remote",
+                url: "http://127.0.0.1:3773/mcp",
+                headers: { Authorization: "Bearer thread-credential" },
+                oauth: false,
+              },
+            }),
+            ...req("session.update", {
+              sessionID: SESSION,
+              permissions: [nativePermission, ...mcpRules],
+            }),
+            ...req("session.instructions.entry.put", {
+              sessionID: SESSION,
+              key: "t3-code",
+              value: "<any>",
+            }),
+            ...reqData("session.inbox.list", { sessionID: SESSION }, []),
+            ...req(
+              "message.list",
+              { sessionID: SESSION, order: "desc", limit: "50" },
+              { data: [], cursor: {} },
+            ),
+            ...reqData(
+              "session.prompt",
+              { sessionID: SESSION, id, text: "<any>", delivery: "queue" },
+              {
+                id,
+                sessionID: SESSION,
+                time: { created: 1790656601410 },
+                type: "user",
+                payload: { text: "read other thread" },
+                delivery: "queue",
+              },
+            ),
+            execStart(),
+            delivered(id),
+            textEnded("msg_t3_mcp_reply", "Read via t3_thread_read"),
+            execOk(),
+            ...req("mcp.remove", { server, "location[directory]": WORK }),
+          ],
+          { external: true, shared: true },
+        );
+        const thread = yield* harness.ensureThread({
+          threadId,
+          title: TITLE,
+          modelSelection: bigPickle,
+          runtimePolicy: policy(),
+          existingProviderThread: baseProviderThread(yield* DateTime.now),
+        });
+        const started = yield* thread
+          .startTurn("read other thread", {
+            messageId: MessageId.make("message:opencode2-shared-mcp"),
+          })
+          .pipe(Effect.forkScoped);
+        yield* TestClock.adjust("250 millis");
+        const turn = yield* Fiber.join(started);
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        const seen = harness.eventsOf("message.updated").map((event) => event.message.text);
+        assert.include(seen, "Read via t3_thread_read");
+      }),
   );
 });

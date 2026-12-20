@@ -4603,6 +4603,37 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       state.policy = policy;
     });
 
+    const writeSharedMcpRules = Effect.fnUntraced(function* (state: ThreadState) {
+      const root = rootOf(state);
+      const appThreadId = root.providerThread.appThreadId;
+      if (appThreadId === null) return;
+      const tools = (yield* mcpSessions.read(ThreadId.make(appThreadId)))?.tools;
+      const servers = tools?.servers ?? [];
+      const prefix = servers.length === 0 ? undefined : yield* userMcpPrefixFor(appThreadId);
+      const mcpServers =
+        prefix === undefined ? [] : servers.map((server) => `${prefix}-${server.name}`);
+      const staleMcpServers = root.userMcp
+        .map((mcp) => mcp.name)
+        .filter((name) => !mcpServers.includes(name));
+      const desiredMcpRules = mcpRules(
+        yield* mcpServerNameFor(appThreadId),
+        mcpServers,
+        staleMcpServers,
+      );
+      const existing = state.rules ?? [];
+      const preserved = existing.filter(
+        (entry) => !entry.action.startsWith("t3-code-") && !entry.action.startsWith("t3u-"),
+      );
+      const rules = [...preserved, ...desiredMcpRules];
+      if (!sameRules(state.rules, rules)) {
+        yield* client.session.update({
+          sessionID: Session.ID.make(state.sessionId),
+          permissions: rules,
+        });
+        state.rules = rules;
+      }
+    });
+
     const writeTitle = Effect.fnUntraced(function* (state: ThreadState, title: string) {
       const next = title.trim();
       // An empty title asks OpenCode to generate one.
@@ -4905,8 +4936,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
 
     const promptFiles = Effect.fnUntraced(function* (attachments: ReadonlyArray<ChatAttachment>) {
       const files: Array<{ uri: string; name: string }> = [];
-      // An external server may not share T3's attachment directory.
-      if (connection.external) return files;
+      // A remote external server may not share T3's attachment directory; a local shared service does.
+      if (connection.external && !connection.shared) return files;
       for (const attachment of attachments) {
         if (!isProviderNativeImageAttachment(attachment)) continue;
         const path = host.resolveAttachmentPath(attachment);
@@ -5035,9 +5066,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const mcpSession = yield* mcpSessions.read(turnInput.threadId);
       const directory = turnInput.runtimePolicy.cwd ?? host.paths.cwd;
       const name = yield* mcpServerNameFor(turnInput.threadId);
-      // An external server may not reach T3's MCP endpoint, as with 1.x.
+      // A remote external server may not reach T3's loopback MCP endpoint; a local shared native service can.
       const wanted =
-        mcpSession === undefined || connection.external
+        mcpSession === undefined || (connection.external && !connection.shared)
           ? undefined
           : { name, directory, credential: mcpSession.authorizationHeader };
       if (
@@ -5081,6 +5112,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }
       }
       yield* prepareUserMcp(state, turnInput.threadId, directory, mcpSession);
+      if (connection.shared) {
+        yield* writeSharedMcpRules(state);
+      }
       const instructions = [
         buildRuntimeInstructions({
           agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",
@@ -5842,7 +5876,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               // Old undelivered steers would run first; failed rollback stages would commit on this prompt.
               yield* cancelStrandedSteers(state);
               if (stagedReverts.has(sessionId)) yield* clearRevert(sessionId);
-              if (!connection.shared) yield* prepareTurn(sessionId, state, turnInput);
+              yield* prepareTurn(sessionId, state, turnInput);
               const turn = yield* begin;
               if (
                 connection.shared &&
