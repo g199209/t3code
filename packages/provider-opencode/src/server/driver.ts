@@ -717,6 +717,7 @@ export const OpenCodeDriver: ProviderDriver<
                 slashCommandsPending: commands.length > 0 ? false : undefined,
               })),
             ),
+      listsWorkspaceModels: true,
       workspaceRescans: Stream.merge(catalogWatch.rescans, Stream.fromQueue(skillRescans)),
       invalidateCaches: openCode2Server.forget,
       beforeUpdate: openCode2Server.closeIdle,

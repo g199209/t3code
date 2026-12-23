@@ -167,7 +167,6 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
   const probe = yield* Ref.make<Effect.Effect<EffectAcpSchema.InitializeResponse, ProbeError>>(
     Deferred.await(initialProbe),
   );
-  const safety = yield* Ref.make<Effect.Effect<boolean>>(Effect.succeed(options.safe ?? true));
   const provider = yield* makeAntigravityProvider(
     decodeSettings({ enabled: options.enabled ?? true, customModels: ["do-not-seed-me"] }),
     {
@@ -184,10 +183,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
         Effect.andThen(Ref.get(probe)),
         Effect.flatten,
       ),
-      supportsTextGeneration: Ref.update(safetyCalls, (count) => count + 1).pipe(
-        Effect.andThen(Ref.get(safety)),
-        Effect.flatten,
-      ),
+      supportsTextGeneration: Ref.update(safetyCalls, (count) => count + 1).pipe(Effect.as(true)),
     },
   );
   const initialUpdate = yield* Stream.toPull(
@@ -208,10 +204,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     provider,
     probe,
     probeCalls,
-    safety,
     safetyCalls,
-    initialProbe,
-    initialUpdate,
     initialize,
     nextPublish,
     savedRuntimeModes,

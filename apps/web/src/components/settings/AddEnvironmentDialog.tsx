@@ -408,6 +408,7 @@ export function AddEnvironmentDialog({
         <T>Address</T>
       </span>
       <Input
+        dir="ltr"
         value={savedBackendHost}
         onChange={(event) => handleSavedBackendHostChange(event.target.value)}
         placeholder="http://192.168.1.100:3773"

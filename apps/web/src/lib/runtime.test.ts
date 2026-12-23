@@ -32,6 +32,9 @@ describe("web runtime relay telemetry policy", () => {
     // Re-import after setting runtime policy: static initialization creates the exporter layer.
     const { runtime: freshRuntime } = await import("./runtime");
     const { setDelegate } = await import("../observability/clientTracer");
+    const publicConfig = await import("../cloud/publicConfig");
+    publicConfig.setServerRelayTelemetry(true);
+    publicConfig.setClientTelemetryTier("full");
     const userSpans: Array<string> = [];
 
     try {

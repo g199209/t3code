@@ -77,6 +77,7 @@ import {
   codexHomeLaunchArgs,
   materializeCodexShadowHome,
   resolveCodexHomeLayout,
+  withCodexSqliteHome,
 } from "./CodexHomeLayout.ts";
 import { makeCodexCliAuth } from "../CodexCliAuth.ts";
 import { codexUsageReader } from "./codexUsage.ts";
@@ -223,16 +224,22 @@ export const CodexDriver: ProviderDriver<
     const installation = yield* CodexInstallation.CodexInstallation;
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const currentCatalog = modelCatalog.current(DRIVER_KIND);
-    const processEnv = yield* withVendorCliInstallPath(
+    const instanceEnv = yield* withVendorCliInstallPath(
       yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment),
     );
+    const environmentHome = instanceEnv.CODEX_HOME;
     const homeConfig: CodexSettings = {
       ...config,
       setupMode: "existing",
       shadowHomePath: "",
-      homePath: config.homePath.trim() || processEnv.CODEX_HOME || "",
+      homePath: config.homePath.trim()
+        ? config.homePath
+        : environmentHome?.trim()
+          ? environmentHome
+          : "",
     };
     const homeLayout = yield* resolveCodexHomeLayout(homeConfig);
+    const processEnv = withCodexSqliteHome(homeLayout, instanceEnv);
     const nativeConfig = {
       ...homeConfig,
       binaryPath: yield* CodexSharedTransport.resolveNativeBinary(

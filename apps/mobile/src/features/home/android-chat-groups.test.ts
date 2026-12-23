@@ -1,5 +1,9 @@
 import { presentThreadShell, type EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
+  buildThreadListItems,
+  buildThreadListRowItems,
+} from "@t3tools/client-runtime/state/thread-list";
+import {
   EnvironmentId,
   ProjectId,
   RunId,
@@ -10,7 +14,6 @@ import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 
 import { makeRawThreadShell } from "../../test-fixtures";
-import { buildThreadListItems, buildThreadListRowItems } from "../threads/threadList";
 import { groupAndroidChatItems, type ChatsListItem } from "./android-chat-groups";
 import { buildHomeProjectScopes } from "./homeThreadList";
 
