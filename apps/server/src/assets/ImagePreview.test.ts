@@ -1,9 +1,11 @@
-// oxlint-disable effecttsgo/node-builtin-import -- exercises real ffmpeg transcoding and filesystem preview caching
-import * as NodeChildProcess from "node:child_process";
+// oxlint-disable effecttsgo/node-builtin-import -- exercises built-in sharp transcoding and filesystem preview caching
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import type Sharp from "sharp";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
@@ -13,10 +15,7 @@ import {
   resolveImagePreview,
 } from "./ImagePreview.ts";
 
-function hasFfmpeg(): boolean {
-  const result = NodeChildProcess.spawnSync("ffmpeg", ["-version"], { stdio: "ignore" });
-  return result.status === 0;
-}
+const requireForSharp = NodeModule.createRequire(import.meta.url);
 
 describe("ImagePreview", () => {
   const tempDirs: string[] = [];
@@ -59,7 +58,7 @@ describe("ImagePreview", () => {
     expect(isTranscodableImageMimeType(undefined)).toBe(false);
   });
 
-  it("skips small files and falls back cleanly when ffmpeg binary is missing", async () => {
+  it("skips small files and falls back cleanly when sharp is unavailable", async () => {
     const dir = await makeTempDir();
     const cacheDir = NodePath.join(dir, "cache");
     const sourcePath = NodePath.join(dir, "small.png");
@@ -75,16 +74,16 @@ describe("ImagePreview", () => {
     });
     expect(skippedSmall).toBeUndefined();
 
-    const missingBinary = await resolveImagePreview({
+    const missingSharp = await resolveImagePreview({
       sourcePath,
       mimeType: "image/png",
       sourceSize: 1024 * 1024,
       sourceMtimeMs: 1_700_000_000_000,
       width: 1440,
       cacheDir,
-      ffmpegBin: "nonexistent-ffmpeg-binary-for-test",
+      loadSharp: () => null,
     });
-    expect(missingBinary).toBeUndefined();
+    expect(missingSharp).toBeUndefined();
   });
 
   it("prunes oldest cached files when cache exceeds maxCacheBytes", async () => {
@@ -105,63 +104,21 @@ describe("ImagePreview", () => {
     expect(remaining).toEqual(["b.webp", "c.webp"]);
   });
 
-  it.skipIf(!hasFfmpeg())(
-    "transcodes a large PNG into a smaller cached preview and deduplicates concurrent requests",
-    async () => {
-      const dir = await makeTempDir();
-      const cacheDir = NodePath.join(dir, "cache");
-      const sourcePath = NodePath.join(dir, "render.png");
+  it("transcodes a large PNG into a smaller cached WebP preview and deduplicates concurrent requests", async () => {
+    const dir = await makeTempDir();
+    const cacheDir = NodePath.join(dir, "cache");
+    const sourcePath = NodePath.join(dir, "阶段2俯卧倒地.png");
+    const sharp = requireForSharp("sharp") as typeof Sharp;
 
-      // Generate a 2400x1600 noisy PNG (~several MB) so WebP/JPEG downscale is guaranteed smaller.
-      const gen = NodeChildProcess.spawnSync(
-        "ffmpeg",
-        [
-          "-hide_banner",
-          "-loglevel",
-          "error",
-          "-y",
-          "-f",
-          "lavfi",
-          "-i",
-          "testsrc2=size=2400x1600:duration=1:rate=1",
-          "-frames:v",
-          "1",
-          sourcePath,
-        ],
-        { stdio: "pipe" },
-      );
-      expect(gen.status).toBe(0);
-      const stat = await NodeFSP.stat(sourcePath);
+    // Generate a 2400x1600 noisy PNG (~several MB) so WebP downscale is guaranteed much smaller.
+    const rawPixels = NodeCrypto.randomBytes(2400 * 1600 * 3);
+    await sharp(rawPixels, { raw: { width: 2400, height: 1600, channels: 3 } })
+      .png({ compressionLevel: 1 })
+      .toFile(sourcePath);
+    const stat = await NodeFSP.stat(sourcePath);
 
-      const [first, second] = await Promise.all([
-        resolveImagePreview({
-          sourcePath,
-          mimeType: "image/png",
-          sourceSize: stat.size,
-          sourceMtimeMs: stat.mtimeMs,
-          width: 960,
-          cacheDir,
-          minSourceBytes: 1,
-        }),
-        resolveImagePreview({
-          sourcePath,
-          mimeType: "image/png",
-          sourceSize: stat.size,
-          sourceMtimeMs: stat.mtimeMs,
-          width: 960,
-          cacheDir,
-          minSourceBytes: 1,
-        }),
-      ]);
-
-      expect(first).toBeDefined();
-      expect(second).toEqual(first);
-      expect(["image/webp", "image/jpeg"]).toContain(first!.mimeType);
-      expect(first!.size).toBeLessThan(stat.size);
-      expect(first!.originalSize).toBe(stat.size);
-
-      // Second call hits disk cache even if ffmpeg binary is unavailable.
-      const cached = await resolveImagePreview({
+    const [first, second] = await Promise.all([
+      resolveImagePreview({
         sourcePath,
         mimeType: "image/png",
         sourceSize: stat.size,
@@ -169,9 +126,40 @@ describe("ImagePreview", () => {
         width: 960,
         cacheDir,
         minSourceBytes: 1,
-        ffmpegBin: "nonexistent-ffmpeg-binary-for-test",
-      });
-      expect(cached?.path).toBe(first!.path);
-    },
-  );
+      }),
+      resolveImagePreview({
+        sourcePath,
+        mimeType: "image/png",
+        sourceSize: stat.size,
+        sourceMtimeMs: stat.mtimeMs,
+        width: 960,
+        cacheDir,
+        minSourceBytes: 1,
+      }),
+    ]);
+
+    expect(first).toBeDefined();
+    expect(second).toEqual(first);
+    expect(first!.mimeType).toBe("image/webp");
+    expect(first!.size).toBeLessThan(stat.size);
+    expect(first!.originalSize).toBe(stat.size);
+
+    const previewMeta = await sharp(first!.path).metadata();
+    expect(previewMeta.format).toBe("webp");
+    expect(previewMeta.width).toBe(960);
+    expect(previewMeta.height).toBe(640);
+
+    // Second call hits disk cache even without sharp.
+    const cached = await resolveImagePreview({
+      sourcePath,
+      mimeType: "image/png",
+      sourceSize: stat.size,
+      sourceMtimeMs: stat.mtimeMs,
+      width: 960,
+      cacheDir,
+      minSourceBytes: 1,
+      loadSharp: () => null,
+    });
+    expect(cached?.path).toBe(first!.path);
+  });
 });

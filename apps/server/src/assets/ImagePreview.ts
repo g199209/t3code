@@ -1,28 +1,30 @@
-// oxlint-disable effecttsgo/node-builtin-import -- spawns ffmpeg and manages an on-disk preview cache outside Effect services
-import * as NodeChildProcess from "node:child_process";
+// oxlint-disable effecttsgo/node-builtin-import -- loads native sharp addon and manages an on-disk preview cache outside Effect services
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import * as DateTime from "effect/DateTime";
+import type Sharp from "sharp";
 
 export const IMAGE_PREVIEW_ALLOWED_WIDTHS = [480, 960, 1440] as const;
 export type ImagePreviewWidth = (typeof IMAGE_PREVIEW_ALLOWED_WIDTHS)[number];
 
 export const IMAGE_PREVIEW_DEFAULT_WIDTH: ImagePreviewWidth = 1440;
 export const IMAGE_PREVIEW_MIN_SOURCE_BYTES = 512 * 1024;
+export const IMAGE_PREVIEW_MAX_SOURCE_BYTES = 100 * 1024 * 1024;
 export const IMAGE_PREVIEW_MAX_CACHE_BYTES = 500 * 1024 * 1024;
-const IMAGE_PREVIEW_TRANSCODE_TIMEOUT_MS = 30_000;
-const FFMPEG_MISSING_BACKOFF_MS = 60_000;
 
 const TRANSCODABLE_IMAGE_MIME_TYPES = new Set([
   "image/png",
   "image/jpeg",
   "image/jpg",
   "image/webp",
-  "image/bmp",
   "image/tiff",
+  "image/avif",
 ]);
+
+export type SharpFactory = typeof Sharp;
 
 export interface ImagePreviewQuery {
   readonly width: ImagePreviewWidth;
@@ -30,7 +32,7 @@ export interface ImagePreviewQuery {
 
 export interface ResolvedImagePreview {
   readonly path: string;
-  readonly mimeType: "image/webp" | "image/jpeg";
+  readonly mimeType: "image/webp";
   readonly size: number;
   readonly mtimeMs: number;
   readonly lastModified: string;
@@ -45,12 +47,33 @@ export interface ResolveImagePreviewInput {
   readonly width: ImagePreviewWidth;
   readonly cacheDir: string;
   readonly minSourceBytes?: number;
+  readonly maxSourceBytes?: number;
   readonly maxCacheBytes?: number;
-  readonly ffmpegBin?: string;
+  readonly loadSharp?: () => SharpFactory | null;
 }
 
+const requireForSharp = NodeModule.createRequire(import.meta.url);
 const inFlightPreviews = new Map<string, Promise<ResolvedImagePreview | undefined>>();
-let ffmpegMissingUntilMs = 0;
+let cachedSharp: SharpFactory | null | undefined;
+
+function loadDefaultSharp(): SharpFactory | null {
+  if (cachedSharp !== undefined) return cachedSharp;
+  try {
+    const loaded = requireForSharp("sharp") as SharpFactory | { readonly default?: SharpFactory };
+    const sharpFn = typeof loaded === "function" ? loaded : loaded.default;
+    if (typeof sharpFn !== "function") {
+      cachedSharp = null;
+      return null;
+    }
+    // Disable libvips file cache so Windows never retains open handles on workspace images.
+    sharpFn.cache(false);
+    cachedSharp = sharpFn;
+    return sharpFn;
+  } catch {
+    cachedSharp = null;
+    return null;
+  }
+}
 
 export function parseImagePreviewQuery(
   searchParams: URLSearchParams,
@@ -71,9 +94,7 @@ export function parseImagePreviewQuery(
       return { width: allowed };
     }
   }
-  return IMAGE_PREVIEW_ALLOWED_WIDTHS[IMAGE_PREVIEW_ALLOWED_WIDTHS.length - 1] !== undefined
-    ? { width: IMAGE_PREVIEW_DEFAULT_WIDTH }
-    : { width: 1440 };
+  return { width: IMAGE_PREVIEW_DEFAULT_WIDTH };
 }
 
 export function isTranscodableImageMimeType(mimeType: string | undefined): boolean {
@@ -114,121 +135,6 @@ async function touchBestEffort(filePath: string): Promise<void> {
   await NodeFSP.utimes(filePath, nowSec, nowSec).catch(() => undefined);
 }
 
-function runFfmpeg(
-  ffmpegBin: string,
-  args: readonly string[],
-): Promise<{ readonly ok: true } | { readonly ok: false; readonly missingBinary: boolean }> {
-  return new Promise((resolve) => {
-    NodeChildProcess.execFile(
-      ffmpegBin,
-      [...args],
-      {
-        windowsHide: true,
-        timeout: IMAGE_PREVIEW_TRANSCODE_TIMEOUT_MS,
-        maxBuffer: 1024 * 1024,
-      },
-      (error) => {
-        if (!error) {
-          resolve({ ok: true });
-          return;
-        }
-        const code = (error as NodeJS.ErrnoException).code;
-        resolve({ ok: false, missingBinary: code === "ENOENT" });
-      },
-    );
-  });
-}
-
-async function transcodeOneFormat(input: {
-  readonly ffmpegBin: string;
-  readonly sourcePath: string;
-  readonly sourceSize: number;
-  readonly width: ImagePreviewWidth;
-  readonly cacheDir: string;
-  readonly baseKey: string;
-  readonly format: "webp" | "jpeg";
-}): Promise<
-  | { readonly status: "ok"; readonly preview: ResolvedImagePreview }
-  | { readonly status: "not-smaller" }
-  | { readonly status: "missing-binary" }
-  | { readonly status: "failed" }
-> {
-  const ext = input.format === "webp" ? "webp" : "jpg";
-  const mimeType = input.format === "webp" ? "image/webp" : "image/jpeg";
-  const finalPath = NodePath.join(input.cacheDir, `${input.baseKey}.${ext}`);
-  const unique = `${process.pid}-${NodeCrypto.randomBytes(6).toString("hex")}`;
-  const tmpPath = NodePath.join(input.cacheDir, `.${input.baseKey}.${unique}.tmp.${ext}`);
-  const scaleFilter = `scale='min(${input.width},iw)':'min(${input.width},ih)':force_original_aspect_ratio=decrease`;
-  const codecArgs =
-    input.format === "webp"
-      ? ["-c:v", "libwebp", "-quality", "82", "-compression_level", "4"]
-      : ["-c:v", "mjpeg", "-q:v", "4"];
-  const args = [
-    "-hide_banner",
-    "-loglevel",
-    "error",
-    "-y",
-    "-i",
-    input.sourcePath,
-    "-frames:v",
-    "1",
-    "-vf",
-    scaleFilter,
-    ...codecArgs,
-    tmpPath,
-  ];
-
-  const result = await runFfmpeg(input.ffmpegBin, args);
-  if (!result.ok) {
-    await NodeFSP.unlink(tmpPath).catch(() => undefined);
-    return result.missingBinary ? { status: "missing-binary" } : { status: "failed" };
-  }
-
-  const stat = await statIfNonEmpty(tmpPath);
-  if (!stat) {
-    await NodeFSP.unlink(tmpPath).catch(() => undefined);
-    return { status: "failed" };
-  }
-  if (stat.size >= input.sourceSize) {
-    await NodeFSP.unlink(tmpPath).catch(() => undefined);
-    return { status: "not-smaller" };
-  }
-
-  try {
-    await NodeFSP.rename(tmpPath, finalPath);
-  } catch {
-    // Another worker may have raced on Windows where rename over an existing file can fail.
-    await NodeFSP.unlink(tmpPath).catch(() => undefined);
-    const existing = await statIfNonEmpty(finalPath);
-    if (!existing) {
-      return { status: "failed" };
-    }
-    return {
-      status: "ok",
-      preview: {
-        path: finalPath,
-        mimeType,
-        size: existing.size,
-        mtimeMs: existing.mtimeMs,
-        lastModified: formatLastModified(existing.mtimeMs),
-        originalSize: input.sourceSize,
-      },
-    };
-  }
-
-  return {
-    status: "ok",
-    preview: {
-      path: finalPath,
-      mimeType,
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-      lastModified: formatLastModified(stat.mtimeMs),
-      originalSize: input.sourceSize,
-    },
-  };
-}
-
 export async function pruneImagePreviewCache(
   cacheDir: string,
   maxCacheBytes: number,
@@ -263,12 +169,12 @@ async function resolveImagePreviewUncached(
   input: ResolveImagePreviewInput,
   baseKey: string,
 ): Promise<ResolvedImagePreview | undefined> {
-  const webpPath = NodePath.join(input.cacheDir, `${baseKey}.webp`);
-  const existingWebp = await statIfNonEmpty(webpPath);
+  const finalPath = NodePath.join(input.cacheDir, `${baseKey}.webp`);
+  const existingWebp = await statIfNonEmpty(finalPath);
   if (existingWebp) {
-    void touchBestEffort(webpPath);
+    void touchBestEffort(finalPath);
     return {
-      path: webpPath,
+      path: finalPath,
       mimeType: "image/webp",
       size: existingWebp.size,
       mtimeMs: existingWebp.mtimeMs,
@@ -277,23 +183,8 @@ async function resolveImagePreviewUncached(
     };
   }
 
-  const jpegPath = NodePath.join(input.cacheDir, `${baseKey}.jpg`);
-  const existingJpeg = await statIfNonEmpty(jpegPath);
-  if (existingJpeg) {
-    void touchBestEffort(jpegPath);
-    return {
-      path: jpegPath,
-      mimeType: "image/jpeg",
-      size: existingJpeg.size,
-      mtimeMs: existingJpeg.mtimeMs,
-      lastModified: formatLastModified(existingJpeg.mtimeMs),
-      originalSize: input.sourceSize,
-    };
-  }
-
-  const ffmpegBin = input.ffmpegBin ?? "ffmpeg";
-  const nowMs = DateTime.toEpochMillis(DateTime.nowUnsafe());
-  if (input.ffmpegBin === undefined && nowMs < ffmpegMissingUntilMs) {
+  const sharp = (input.loadSharp ?? loadDefaultSharp)();
+  if (!sharp) {
     return undefined;
   }
 
@@ -303,51 +194,61 @@ async function resolveImagePreviewUncached(
     return undefined;
   }
 
-  const webpResult = await transcodeOneFormat({
-    ffmpegBin,
-    sourcePath: input.sourcePath,
-    sourceSize: input.sourceSize,
-    width: input.width,
-    cacheDir: input.cacheDir,
-    baseKey,
-    format: "webp",
-  });
-  if (webpResult.status === "ok") {
-    void pruneImagePreviewCache(
-      input.cacheDir,
-      input.maxCacheBytes ?? IMAGE_PREVIEW_MAX_CACHE_BYTES,
-    );
-    return webpResult.preview;
-  }
-  if (webpResult.status === "missing-binary") {
-    if (input.ffmpegBin === undefined) {
-      ffmpegMissingUntilMs =
-        DateTime.toEpochMillis(DateTime.nowUnsafe()) + FFMPEG_MISSING_BACKOFF_MS;
-    }
-    return undefined;
-  }
-  if (webpResult.status === "not-smaller") {
+  const unique = `${process.pid}-${NodeCrypto.randomBytes(6).toString("hex")}`;
+  const tmpPath = NodePath.join(input.cacheDir, `.${baseKey}.${unique}.tmp.webp`);
+
+  try {
+    // Read into a buffer first so libvips never opens workspace paths directly (avoids Windows file locks and non-ASCII path issues).
+    const sourceBytes = await NodeFSP.readFile(input.sourcePath);
+    await sharp(sourceBytes, { failOn: "none", limitInputPixels: false })
+      .rotate()
+      .resize({
+        width: input.width,
+        height: input.width,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .webp({ quality: 82, effort: 4 })
+      .toFile(tmpPath);
+  } catch {
+    await NodeFSP.unlink(tmpPath).catch(() => undefined);
     return undefined;
   }
 
-  // Fallback to JPEG when libwebp is unavailable in the host ffmpeg build.
-  const jpegResult = await transcodeOneFormat({
-    ffmpegBin,
-    sourcePath: input.sourcePath,
-    sourceSize: input.sourceSize,
-    width: input.width,
-    cacheDir: input.cacheDir,
-    baseKey,
-    format: "jpeg",
-  });
-  if (jpegResult.status === "ok") {
-    void pruneImagePreviewCache(
-      input.cacheDir,
-      input.maxCacheBytes ?? IMAGE_PREVIEW_MAX_CACHE_BYTES,
-    );
-    return jpegResult.preview;
+  const stat = await statIfNonEmpty(tmpPath);
+  if (!stat || stat.size >= input.sourceSize) {
+    await NodeFSP.unlink(tmpPath).catch(() => undefined);
+    return undefined;
   }
-  return undefined;
+
+  try {
+    await NodeFSP.rename(tmpPath, finalPath);
+  } catch {
+    // Another worker may have raced on Windows where rename over an existing file can fail.
+    await NodeFSP.unlink(tmpPath).catch(() => undefined);
+    const existing = await statIfNonEmpty(finalPath);
+    if (!existing) {
+      return undefined;
+    }
+    return {
+      path: finalPath,
+      mimeType: "image/webp",
+      size: existing.size,
+      mtimeMs: existing.mtimeMs,
+      lastModified: formatLastModified(existing.mtimeMs),
+      originalSize: input.sourceSize,
+    };
+  }
+
+  void pruneImagePreviewCache(input.cacheDir, input.maxCacheBytes ?? IMAGE_PREVIEW_MAX_CACHE_BYTES);
+  return {
+    path: finalPath,
+    mimeType: "image/webp",
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    lastModified: formatLastModified(stat.mtimeMs),
+    originalSize: input.sourceSize,
+  };
 }
 
 export async function resolveImagePreview(
@@ -357,7 +258,8 @@ export async function resolveImagePreview(
     return undefined;
   }
   const minSourceBytes = input.minSourceBytes ?? IMAGE_PREVIEW_MIN_SOURCE_BYTES;
-  if (input.sourceSize < minSourceBytes) {
+  const maxSourceBytes = input.maxSourceBytes ?? IMAGE_PREVIEW_MAX_SOURCE_BYTES;
+  if (input.sourceSize < minSourceBytes || input.sourceSize > maxSourceBytes) {
     return undefined;
   }
   const baseKey = previewCacheKey(

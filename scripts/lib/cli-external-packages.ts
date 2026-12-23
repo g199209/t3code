@@ -18,6 +18,11 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "onnxruntime-common",
   // The local speech worker imports it from disk to encode MP3 off the server's thread.
   "@breezystack/lamejs",
+  // Image preview transcoding loads libvips native binaries from disk.
+  "sharp",
+  "@img/",
+  "detect-libc",
+  "semver",
   // Speech Rule Engine reads its rule files from beside its module, and requires these.
   "speech-rule-engine",
   "@xmldom/xmldom",
