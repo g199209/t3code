@@ -19,7 +19,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, NetworkIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -31,6 +31,7 @@ import {
 import { flushSync } from "react-dom";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
@@ -75,6 +76,8 @@ interface ChatHeaderProps {
   onNewThreadInProject?: (() => void) | undefined;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
+  onOpenSwarmBoard?: (() => void) | undefined;
+  swarmBoardOpen?: boolean | undefined;
 }
 
 function resolveRenameCommit(input: {
@@ -101,6 +104,8 @@ export const ChatHeader = memo(function ChatHeader({
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
+  onOpenSwarmBoard,
+  swarmBoardOpen,
 }: ChatHeaderProps) {
   const gt = useGT();
   const m = useMessages();
@@ -462,6 +467,27 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {onOpenSwarmBoard ? (
+        <SharedTooltipTrigger
+          render={
+            <Button
+              type="button"
+              size="xs"
+              variant={swarmBoardOpen ? "secondary" : "outline"}
+              onClick={onOpenSwarmBoard}
+              aria-pressed={swarmBoardOpen === true}
+              aria-label={gt`Swarm Board`}
+              className="shrink-0 [-webkit-app-region:no-drag]"
+            />
+          }
+          label={gt`Open Swarm Board`}
+        >
+          <NetworkIcon aria-hidden className="size-3.5" />
+          <span className="hidden sm:inline">
+            <T>Swarm Board</T>
+          </span>
+        </SharedTooltipTrigger>
+      ) : null}
       {SHOW_UPSTREAM_SERVICES && isServerThread ? (
         <GuestShareIndicator threadRef={activeThreadRef} />
       ) : null}

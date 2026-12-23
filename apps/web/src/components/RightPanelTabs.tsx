@@ -54,6 +54,7 @@ import {
   Files,
   Globe2,
   MessagesSquare,
+  Network,
   Plus,
   TerminalSquare,
   Volume2Icon,
@@ -185,6 +186,8 @@ export interface RightPanelTabsProps {
   onAddDevice: () => void;
   /** Absent where subagents are not offered (e.g. non-thread pages). */
   onAddSubagents?: (() => void) | undefined;
+  /** Absent outside Antigravity server threads. */
+  onAddSwarmBoard?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -196,6 +199,7 @@ export interface RightPanelTabsProps {
   deviceAvailable: boolean;
   subagentsAvailable?: boolean;
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
+  swarmBoardAvailable?: boolean;
   sideChatAvailable?: boolean;
   /** Overrides the default reason while side chats are available but cannot start. */
   sideChatDisabledReason?: string | null;
@@ -226,6 +230,7 @@ const SURFACE_DISABLED_REASONS = {
   pullRequests: msg("This thread has no linked items."),
   device: msg("Devices are only available from a thread."),
   subagents: msg("This thread has no subagents yet."),
+  swarmBoard: msg("Swarm Board is only available for Antigravity threads."),
   sideChat: msg("Side chats start after the first message."),
 } as const;
 
@@ -253,6 +258,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
   pullRequests: msg("No linked items available."),
   device: msg("Available from a thread."),
   subagents: msg("No subagents in this thread yet."),
+  swarmBoard: msg("Available for Antigravity threads."),
   sideChat: msg("Available after the first message."),
 } as const;
 
@@ -379,6 +385,8 @@ function RightPanelEmptyState(props: {
   onAddDevice: () => void;
   /** Absent where subagents are not offered. */
   onAddSubagents?: (() => void) | undefined;
+  /** Absent outside Antigravity server threads. */
+  onAddSwarmBoard?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -389,6 +397,7 @@ function RightPanelEmptyState(props: {
   pullRequestsAvailable: boolean;
   deviceAvailable: boolean;
   subagentsAvailable: boolean;
+  swarmBoardAvailable: boolean;
   sideChatAvailable: boolean;
   sideChatDisabledReason: string | null;
 }) {
@@ -466,6 +475,19 @@ function RightPanelEmptyState(props: {
             available: props.subagentsAvailable,
             disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.subagents),
             onClick: props.onAddSubagents,
+          },
+        ]
+      : []),
+    ...(props.onAddSwarmBoard
+      ? [
+          {
+            label: msg("Swarm Board"),
+            description: msg("View the live Antigravity swarm roster, board, and graph."),
+            icon: Network,
+            shortcut: "W",
+            available: props.swarmBoardAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.swarmBoard),
+            onClick: props.onAddSwarmBoard,
           },
         ]
       : []),
@@ -683,6 +705,8 @@ function surfaceTitle(
       return resolve(msg("Linked items"));
     case "subagents":
       return resolve(msg("Subagents"));
+    case "swarm-board":
+      return resolve(msg("Swarm Board"));
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
@@ -800,6 +824,8 @@ function SurfaceIcon({
           ) : null}
         </>
       );
+    case "swarm-board":
+      return <Network className="size-3 shrink-0" />;
     case "issue":
       return <IssueSurfaceIcon surface={surface} environmentId={environmentId} />;
     case "thread":
@@ -1441,6 +1467,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           },
         ]
       : []),
+    ...(props.onAddSwarmBoard
+      ? [
+          {
+            label: msg("Swarm Board"),
+            icon: Network,
+            shortcut: "W",
+            available: props.swarmBoardAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.swarmBoard),
+            onClick: props.onAddSwarmBoard,
+          },
+        ]
+      : []),
     ...(props.onAddSideChat
       ? [
           {
@@ -2000,6 +2038,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddPullRequests={props.onAddPullRequests}
             onAddDevice={props.onAddDevice}
             onAddSubagents={props.onAddSubagents}
+            onAddSwarmBoard={props.onAddSwarmBoard}
             onAddSideChat={props.onAddSideChat}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
@@ -2009,6 +2048,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             pullRequestsAvailable={props.pullRequestsAvailable}
             deviceAvailable={props.deviceAvailable}
             subagentsAvailable={props.subagentsAvailable === true}
+            swarmBoardAvailable={props.swarmBoardAvailable === true}
             sideChatAvailable={props.sideChatAvailable === true}
             sideChatDisabledReason={props.sideChatDisabledReason ?? null}
           />

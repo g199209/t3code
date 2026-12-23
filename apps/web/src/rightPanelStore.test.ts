@@ -1069,4 +1069,28 @@ describe("rightPanelStore", () => {
       "file:src/next.ts",
     ]);
   });
+
+  it("opens swarm-board as a singleton surface and persists it across reload", async () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "swarm-board");
+    store.open(refA, "swarm-board");
+    expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe(
+      "swarm-board",
+    );
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces,
+    ).toEqual([{ id: "swarm-board", kind: "swarm-board" }]);
+
+    await reloadRightPanelStore();
+    expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe(
+      "swarm-board",
+    );
+
+    useRightPanelStore.getState().closeSurface(refA, "swarm-board");
+    expect(
+      useClosedViewStore
+        .getState()
+        .entries.map((entry) => (entry.kind === "panel-tab" ? entry.surface.id : null)),
+    ).toEqual(["swarm-board"]);
+  });
 });

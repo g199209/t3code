@@ -44,6 +44,8 @@ import { cn } from "../../lib/cn";
 import { LIST_SECTION_RADIUS } from "../../components/ui/ListSection";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useEnvironmentServerConfig, useProjects, useQuietThreadShell } from "../../state/entities";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { useEnvironmentQuery } from "../../state/query";
 import {
   environmentThreadDetails,
   environmentThreadShells,
@@ -324,6 +326,43 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const allProjects = useProjects();
 
   const providerLookup = buildSubagentProviderLookup(serverConfig);
+  const parentProviderInstanceId =
+    parentShell?.providerInstanceId ?? parentShell?.modelSelection.instanceId;
+  const isAntigravityThread =
+    parentProviderInstanceId !== undefined &&
+    serverConfig?.providers.some(
+      (provider) =>
+        provider.instanceId === parentProviderInstanceId && provider.driver === "antigravity",
+    ) === true;
+  const swarmBoardQuery = useEnvironmentQuery(
+    isAntigravityThread
+      ? orchestrationEnvironment.swarmBoard({
+          environmentId: target.environmentId,
+          input: { threadId: target.threadId },
+        })
+      : null,
+  );
+  const swarmBoardActions = swarmBoardQuery.data?.available
+    ? [
+        {
+          accessibilityLabel: gt`Swarm Board`,
+          icon: "point.3.connected.trianglepath.dotted" as const,
+          onPress: () => {
+            void Haptics.selectionAsync();
+            const openBoard = () =>
+              navigation.navigate("ThreadSwarmBoard", {
+                environmentId: String(target.environmentId),
+                threadId: String(target.threadId),
+              });
+            if (closeInspectorSheet !== null) {
+              closeInspectorSheet(openBoard);
+              return;
+            }
+            openBoard();
+          },
+        },
+      ]
+    : undefined;
   const projectsById = new Map<ProjectId, OrchestrationProjectShell>();
   for (const project of allProjects) {
     if (project.environmentId === target.environmentId) {
@@ -499,7 +538,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   if (isInspector) {
     return (
       <SheetPane surface="screen">
-        <AppBar title={gt`Agents`} subtitle={subtitle} />
+        <AppBar title={gt`Agents`} subtitle={subtitle} actions={swarmBoardActions} />
         <ScreenContent insetHorizontal>{content}</ScreenContent>
       </SheetPane>
     );
@@ -507,7 +546,12 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
-      <SheetHeader title={gt`Agents`} subtitle={subtitle} onClose={() => navigation.goBack()} />
+      <SheetHeader
+        title={gt`Agents`}
+        subtitle={subtitle}
+        actions={swarmBoardActions}
+        onClose={() => navigation.goBack()}
+      />
       <ScreenContent>{content}</ScreenContent>
     </View>
   );

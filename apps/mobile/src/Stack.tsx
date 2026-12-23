@@ -83,6 +83,7 @@ import {
   ThreadRouteScreen,
 } from "./features/threads/ThreadRouteScreen";
 import { McpAppFullscreenScreen } from "./features/threads/McpAppFullscreenScreen";
+import { ThreadSwarmBoardScreen } from "./features/threads/ThreadSwarmBoardScreen";
 import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteScreen";
 import { WelcomeRouteScreen } from "./features/connection/WelcomeRouteScreen";
 import { ConnectionsNewRouteScreen } from "./features/connection/ConnectionsNewRouteScreen";
@@ -229,6 +230,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   NewTaskRepositories: msg("Repositories"),
   AddProject: msg("Add project"),
   ThreadFiles: msg("Files"),
+  ThreadSwarmBoard: msg("Swarm Board"),
   WorkflowRun: msg({ context: "noun, page title for one workflow run" })`Run`,
   SettingsLegal: msg("Legal"),
   ConnectOnboarding: msg`Set up ${{ product: "T3 Connect" }}`,
@@ -808,6 +810,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadMcpApp: createNativeStackScreen({
       screen: McpAppFullscreenScreen,
       linking: `${THREAD_LINKING_PREFIX}/apps/:itemId`,
+      options: { ...modalRoute({ header: "solid" }), gestureEnabled: false },
+    }),
+    ThreadSwarmBoard: createNativeStackScreen({
+      screen: ThreadSwarmBoardScreen,
+      linking: `${THREAD_LINKING_PREFIX}/swarm-board`,
       options: { ...modalRoute({ header: "solid" }), gestureEnabled: false },
     }),
     ThreadAttachment: createNativeStackScreen({

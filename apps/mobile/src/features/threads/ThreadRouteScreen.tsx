@@ -59,6 +59,7 @@ import { restoredNewTaskDraftKey } from "../../state/new-task-draft-key";
 import { clearPendingThreadCreationOutcome } from "../../state/pending-thread-creation";
 import { recoverFailedThreadDraft } from "../../state/recover-failed-thread-draft";
 import { useEnvironmentQuery } from "../../state/query";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { dismissGitActionResult, useGitActionProgress } from "../../state/use-vcs-action-state";
 import { vcsEnvironment } from "../../state/vcs";
 import { LoadingScreen } from "../../components/LoadingScreen";
@@ -1553,6 +1554,25 @@ function ThreadRouteContent(
   const hasSubagents = useThreadHasSubagents(
     props.inspectorPresentation ? null : selectedThreadDetailRef,
   );
+  const threadServerConfig = routeEnvironmentRuntime?.serverConfig ?? null;
+  const activeProviderInstanceId =
+    selectedThread?.runtime?.providerInstanceId ?? selectedThread?.modelSelection.instanceId;
+  const isAntigravityThread =
+    selectedThreadDetailRef !== null &&
+    activeProviderInstanceId !== undefined &&
+    threadServerConfig?.providers.some(
+      (provider) =>
+        provider.instanceId === activeProviderInstanceId && provider.driver === "antigravity",
+    ) === true;
+  const swarmBoardQuery = useEnvironmentQuery(
+    isAntigravityThread && !props.inspectorPresentation && selectedThreadDetailRef !== null
+      ? orchestrationEnvironment.swarmBoard({
+          environmentId: selectedThreadDetailRef.environmentId,
+          input: { threadId: selectedThreadDetailRef.threadId },
+        })
+      : null,
+  );
+  const swarmBoardAvailable = swarmBoardQuery.data?.available === true;
   const activityItems: AppBarMenuItem[] = [];
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
@@ -1560,6 +1580,19 @@ function ThreadRouteContent(
       title: gt`Agents`,
       icon: "person.2",
       onPress: handleOpenAgentsInspector,
+    });
+  }
+  if (swarmBoardAvailable && !props.inspectorPresentation && environmentId && threadId) {
+    activityItems.push({
+      id: "thread-swarm-board",
+      title: gt`Swarm Board`,
+      icon: "point.3.connected.trianglepath.dotted",
+      onPress: () => {
+        navigation.navigate("ThreadSwarmBoard", {
+          environmentId: String(environmentId),
+          threadId: String(threadId),
+        });
+      },
     });
   }
   if (canShowSideChats) {

@@ -4551,6 +4551,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getThreadProjection: "orchestration.getThreadProjection",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
+  getSwarmBoard: "orchestration.getSwarmBoard",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
@@ -5221,6 +5222,39 @@ export class OrchestrationV2GetNativeChildWorkError extends Schema.TaggedError<O
   }
 }
 
+export const OrchestrationV2GetSwarmBoardInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type OrchestrationV2GetSwarmBoardInput = typeof OrchestrationV2GetSwarmBoardInput.Type;
+
+export const OrchestrationV2GetSwarmBoardResult = Schema.Struct({
+  /** True when the thread runs on Antigravity and the built-in swarm_board sidecar is installed. */
+  available: Schema.Boolean,
+  /** True when an on-disk native swarm roster exists for this thread (or its coordinator). */
+  hasSwarm: Schema.Boolean,
+  /** Signed relative HTTP URL prefix (ending in `/`) to load the Swarm Board UI when available. */
+  relativeUrl: Schema.NullOr(TrimmedNonEmptyString),
+  /** Epoch milliseconds when the signed URL expires. */
+  expiresAt: Schema.NullOr(Schema.Number),
+  /** The pinned Antigravity conversation ID shown by the board. */
+  conversationId: Schema.NullOr(TrimmedNonEmptyString),
+  /** Maps known Antigravity conversation IDs (coordinator & workers) to their T3 thread IDs. */
+  conversationThreads: Schema.Record(Schema.String, ThreadId),
+});
+export type OrchestrationV2GetSwarmBoardResult = typeof OrchestrationV2GetSwarmBoardResult.Type;
+
+export class OrchestrationV2GetSwarmBoardError extends Schema.TaggedError<OrchestrationV2GetSwarmBoardError>()(
+  "OrchestrationV2GetSwarmBoardError",
+  {
+    threadId: ThreadId,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return "Failed to resolve the Antigravity Swarm Board.";
+  }
+}
+
 const WORKFLOW_FILE_ERROR_MESSAGES = {
   "invalid-path": "Workflow files must be absolute paths with the expected extension.",
   "root-unavailable": "Workflow file root unavailable.",
@@ -5430,6 +5464,10 @@ export const OrchestrationV2RpcSchemas = {
   getNativeChildWork: {
     input: OrchestrationV2GetNativeChildWorkInput,
     output: OrchestrationV2GetNativeChildWorkResult,
+  },
+  getSwarmBoard: {
+    input: OrchestrationV2GetSwarmBoardInput,
+    output: OrchestrationV2GetSwarmBoardResult,
   },
   getTurnItem: {
     input: OrchestrationV2GetTurnItemInput,

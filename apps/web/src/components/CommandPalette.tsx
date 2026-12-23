@@ -78,6 +78,7 @@ import {
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
+  NetworkIcon,
   PaletteIcon,
   RotateCcwIcon,
   SettingsIcon,
@@ -1873,6 +1874,25 @@ function OpenCommandPaletteDialog(props: {
         useRightPanelStore.getState().open(threadRef, "subagents");
       },
     });
+    const activeEnvProviders = providersByEnvironment.get(activeThread.environmentId);
+    const activeProviderId =
+      activeThread.runtime?.providerInstanceId ?? activeThread.modelSelection.instanceId;
+    const isAntigravityActiveThread =
+      activeEnvProviders?.some(
+        (provider) => provider.instanceId === activeProviderId && provider.driver === "antigravity",
+      ) === true;
+    if (isAntigravityActiveThread) {
+      actionItems.push({
+        kind: "action",
+        value: "action:open-thread-swarm-board",
+        searchTerms: ["swarm", "board", "antigravity", "hive", "graph", "agents", "panel"],
+        title: gt`Show Swarm Board`,
+        icon: <NetworkIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          useRightPanelStore.getState().open(threadRef, "swarm-board");
+        },
+      });
+    }
   }
 
   if (activeThread !== null && canShareActiveThreadWithGuest) {

@@ -316,7 +316,12 @@ import { type TerminalContextDraft } from "../lib/terminalContext";
 import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
-import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
+import {
+  useEnvironmentQuery,
+  useEnvironmentQueryData,
+  useEnvironmentQueryRefresh,
+} from "../state/query";
+import { orchestrationEnvironment } from "../state/orchestration";
 import { filesystemEnvironment } from "../state/filesystem";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import { useEnvironmentScope } from "~/state/session";
@@ -2410,6 +2415,29 @@ export default function ChatView(props: ChatViewProps) {
         shells: childSubagentShells,
         childShellsComplete: subagentChildShellsComplete,
       }));
+  const isAntigravityThread =
+    isServerThread &&
+    activeThreadId !== null &&
+    (selectedProvider === "antigravity" || conversationProviderStatus?.driver === "antigravity");
+  const swarmBoardAtom =
+    isAntigravityThread && !embedded && activeThreadRef !== null
+      ? orchestrationEnvironment.swarmBoard({
+          environmentId: activeThreadRef.environmentId,
+          input: { threadId: activeThreadRef.threadId },
+        })
+      : null;
+  const swarmBoardData = useEnvironmentQueryData(swarmBoardAtom);
+  const { refresh: refreshSwarmBoard } = useEnvironmentQueryRefresh(swarmBoardAtom);
+  const swarmBoardSurfaceAvailable = swarmBoardData?.available === true;
+  const swarmBoardActive = swarmBoardData?.hasSwarm === true;
+  const antigravitySubagentSignal =
+    projectedSubagents.length + childSubagentShells.length + pendingSubagentTasks.length;
+  // Refresh Swarm Board detection when new Antigravity subagents appear so the header shortcut shows immediately.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes an external query cache when new subagents appear on an Antigravity thread
+  useEffect(() => {
+    if (!isAntigravityThread || embedded || antigravitySubagentSignal === 0) return;
+    refreshSwarmBoard();
+  }, [antigravitySubagentSignal, embedded, isAntigravityThread, refreshSwarmBoard]);
   // Built only from hook outputs that keep their identity, so the compiler reuses the map and
   // timeline rows skip a render each time this view does.
   let subagentRequests: ReadonlyMap<ThreadId, "approval" | "user_input"> | undefined;
@@ -2867,6 +2895,7 @@ export default function ChatView(props: ChatViewProps) {
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
+    addSwarmBoardSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,
@@ -2901,6 +2930,7 @@ export default function ChatView(props: ChatViewProps) {
     supportsPullRequests,
     pullRequestsSurfaceAvailable: linkedItemsSurfaceAvailable,
     subagentsSurfaceAvailable,
+    swarmBoardSurfaceAvailable,
     gitCwd,
     activeProjectCwd,
     onDiffPanelOpen,
@@ -4203,6 +4233,13 @@ export default function ChatView(props: ChatViewProps) {
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+              {...(swarmBoardActive
+                ? {
+                    onOpenSwarmBoard: addSwarmBoardSurfaceStable,
+                    swarmBoardOpen:
+                      rightPanelOpen && renderedRightPanelSurface?.kind === "swarm-board",
+                  }
+                : {})}
             />
           </header>
         )}
@@ -4935,6 +4972,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddPullRequests={addPullRequestsSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
+          onAddSwarmBoard={isAntigravityThread ? addSwarmBoardSurfaceStable : undefined}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
@@ -4945,6 +4983,7 @@ export default function ChatView(props: ChatViewProps) {
           deviceAvailable={activeThreadRef !== null}
           subagentsAvailable={subagentsSurfaceAvailable}
           subagentsStatus={subagentsTabStatus}
+          swarmBoardAvailable={swarmBoardSurfaceAvailable}
           sideChatAvailable={sideChat.available}
           sideChatDisabledReason={sideChatDisabledReason}
         >

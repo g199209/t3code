@@ -44,6 +44,7 @@ import {
   ChevronDownIcon,
   GitBranchIcon,
   GitForkIcon,
+  NetworkIcon,
   SquareIcon,
 } from "lucide-react";
 import { createContext, Fragment, use, useState, type ReactNode } from "react";
@@ -71,7 +72,7 @@ import {
 } from "~/state/environments";
 import { useLinkedThreadOpener } from "~/state/linkedThreadView";
 import { orchestrationEnvironment } from "~/state/orchestration";
-import { useEnvironmentQuery } from "~/state/query";
+import { useEnvironmentQuery, useEnvironmentQueryData } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment, threadFamilies } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -914,6 +915,22 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   for (const provider of providers ?? []) {
     providersByInstanceId.set(provider.instanceId, provider);
   }
+  const currentThreadProvider =
+    currentThread?.modelSelection.instanceId !== undefined
+      ? providersByInstanceId.get(currentThread.modelSelection.instanceId)
+      : undefined;
+  const isAntigravityThread = currentThreadProvider?.driver === "antigravity";
+  const swarmBoardData = useEnvironmentQueryData(
+    isAntigravityThread
+      ? orchestrationEnvironment.swarmBoard({
+          environmentId,
+          input: { threadId },
+        })
+      : null,
+  );
+  const openSwarmBoard = () => {
+    useRightPanelStore.getState().open(threadRef, "swarm-board");
+  };
   const openInMain = (targetThreadId: ThreadId) => {
     if (targetThreadId === threadId) return;
     void navigate({
@@ -971,6 +988,15 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
                 onClick={() => threadFamilies.refresh(appAtomRegistry, environmentId, threadId)}
               >
                 <T>Retry</T>
+              </Button>
+            ) : swarmBoardData?.available ? (
+              <Button
+                size="xs"
+                variant={swarmBoardData.hasSwarm ? "secondary" : "outline"}
+                onClick={openSwarmBoard}
+              >
+                <NetworkIcon aria-hidden className="mr-1.5 size-3.5" />
+                <T>Swarm Board</T>
               </Button>
             ) : null}
           </>
@@ -1062,7 +1088,7 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
             </div>
           </ScrollArea>
 
-          <footer className="flex items-center justify-between border-t border-border/60 px-2.5 py-1.5 text-2xs text-muted-foreground">
+          <footer className="flex items-center justify-between gap-2 border-t border-border/60 px-2.5 py-1.5 text-2xs text-muted-foreground">
             <span className="min-w-0 truncate tabular-nums">
               {summarizeSubagentStatuses(overview.statuses, m)}
               {" · "}
@@ -1074,6 +1100,17 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
                 },
               )}`}
             </span>
+            {swarmBoardData?.available ? (
+              <Button
+                size="xs"
+                variant={swarmBoardData.hasSwarm ? "secondary" : "ghost"}
+                className="shrink-0"
+                onClick={openSwarmBoard}
+              >
+                <NetworkIcon aria-hidden className="size-3" />
+                <T>Swarm Board</T>
+              </Button>
+            ) : null}
           </footer>
         </div>
       </PanelCtx>
