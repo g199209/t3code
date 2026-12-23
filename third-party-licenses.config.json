@@ -823,6 +823,10 @@
           "copyrights": ["Copyright (c) Microsoft Corporation"]
         }
       ]
+    },
+    {
+      "repositoryUrl": "https://github.com/lovell/sharp-libvips",
+      "noticeFile": "third-party-licenses/sharp-libvips.txt"
     }
   ]
 }
