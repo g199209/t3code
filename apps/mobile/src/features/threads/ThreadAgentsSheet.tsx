@@ -31,10 +31,11 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react-native";
 import { use, useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { SheetPane } from "../../components/ui/SheetPane";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -98,6 +99,11 @@ type AgentsListItem =
       readonly group: SubagentWorkflowGroup;
       readonly subagent: OrchestrationV2Subagent;
       readonly gapBefore: boolean;
+    }
+  | {
+      readonly kind: "earlier-toggle";
+      readonly key: string;
+      readonly count: number;
     };
 
 /** Rebuilds the tree from rows flattened parent-first with their depth. */
@@ -375,11 +381,14 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     shellsById.set(shell.id, shell);
   }
 
+  const [earlierExpanded, setEarlierExpanded] = useState(false);
+
   const overview = deriveThreadSubagentsOverview({
     currentThreadId: target.threadId,
     projection: subagentsSource,
     shells: descendantShells,
     childShellsComplete: familyReadState === "settled",
+    includeEarlier: earlierExpanded,
     resolve: messages,
   });
   const reachSubagents = [
@@ -457,7 +466,19 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     onOpen: openChildThread,
   };
 
-  const listItems: AgentsListItem[] = flattenOverviewToListItems(overview.rows, false);
+  const listItems: AgentsListItem[] = [
+    ...flattenOverviewToListItems(overview.primaryRows, false),
+    ...(overview.earlierCount > 0
+      ? [
+          {
+            kind: "earlier-toggle" as const,
+            key: "__earlier-agents__",
+            count: overview.earlierCount,
+          },
+        ]
+      : []),
+    ...(earlierExpanded ? flattenOverviewToListItems(overview.earlierRows, false) : []),
+  ];
 
   const content = (
     <LegendList
@@ -469,7 +490,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
           <T>No agents yet</T>
         </Text>
       }
-      extraData={{ tree, selectedPhaseByWorkflow }}
+      extraData={{ tree, selectedPhaseByWorkflow, earlierExpanded }}
       keyExtractor={(item) => item.key}
       estimatedItemSize={76}
       recycleItems
@@ -481,6 +502,31 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
         paddingBottom: Math.max(insets.bottom, 16) + 8,
       }}
       renderItem={({ item }) => {
+        if (item.kind === "earlier-toggle") {
+          return (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: earlierExpanded }}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setEarlierExpanded((current) => !current);
+              }}
+              className="mt-4 mb-2 flex-row items-center gap-2 px-1 py-1.5 active:opacity-70"
+            >
+              <SymbolView
+                name={earlierExpanded ? "chevron.down" : "chevron.right"}
+                size={12}
+                tintColorClassName="accent-foreground-muted"
+              />
+              <Text textRole="label" className="flex-1 font-t3-medium text-foreground-muted">
+                <T>Previous agents</T>
+              </Text>
+              <Text textRole="label" className="tabular-nums text-foreground-muted">
+                {item.count}
+              </Text>
+            </Pressable>
+          );
+        }
         if (item.kind === "workflow") {
           return (
             <View style={item.gapBefore ? { marginTop: 16 } : undefined}>

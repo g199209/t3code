@@ -60,6 +60,14 @@ type SettlementPullRequest = Pick<ThreadPullRequestSnapshot, "state" | "closedAt
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const SETTLE_SCRIPT_SLOT_TIMEOUT = "5 minutes";
+const PASSIVE_DETACH_REASONS = new Set([
+  "Idle thread unloaded from the shared provider session.",
+  "Thread settled.",
+]);
+
+export function isExplicitHarnessDetachReason(reason: string | undefined): boolean {
+  return reason === undefined || !PASSIVE_DETACH_REASONS.has(reason);
+}
 
 function toMillis(value: DateTime.Utc | null | undefined): number | null {
   return value == null ? null : DateTime.toEpochMillis(value);
@@ -401,6 +409,46 @@ export const make = Effect.gen(function* () {
   // A run seen completing, kept only until the thread's next targeted sweep. A quiet check settles
   // its thread then or never, so a guard lifted later or a restart does not settle it.
   const completedRunIds = new Map<ThreadId, RunId>();
+  // Explicit harness stop/restart/switch detaches recorded per parent thread until swept.
+  const explicitDetachAtMsByThread = new Map<ThreadId, number>();
+
+  const archiveObsoleteNativeSubagents = Effect.fn(
+    "ThreadSettlementServiceV2.archiveObsoleteNativeSubagents",
+  )(function* (parentThreadId?: ThreadId) {
+    const explicitDetachAtMs =
+      parentThreadId === undefined
+        ? null
+        : (explicitDetachAtMsByThread.get(parentThreadId) ?? null);
+    if (parentThreadId !== undefined) explicitDetachAtMsByThread.delete(parentThreadId);
+    const obsoleteChildIds = yield* projections.getObsoleteNativeSubagentChildThreadIds({
+      ...(parentThreadId === undefined ? {} : { parentThreadId }),
+      ...(explicitDetachAtMs === null ? {} : { explicitDetachAtMs }),
+    });
+    if (obsoleteChildIds.length === 0) return;
+    yield* Effect.forEach(
+      obsoleteChildIds,
+      (childThreadId) =>
+        Effect.gen(function* () {
+          if (yield* terminals.hasActiveSubprocess({ threadId: childThreadId })) return;
+          const uuid = yield* random.uuidV4();
+          yield* orchestrator.dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make(`server:archive-obsolete-subagent:${childThreadId}:${uuid}`),
+            threadId: childThreadId,
+          });
+        }).pipe(
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterruptsOnly(cause),
+            (cause) =>
+              Effect.logWarning("archiving obsolete native subagent thread skipped", {
+                threadId: childThreadId,
+                cause: Cause.pretty(cause),
+              }),
+          ),
+        ),
+      { concurrency: 4, discard: true },
+    );
+  });
 
   const sweep = Effect.fn("ThreadSettlementServiceV2.sweep")(function* (
     mergedPullRequest: PullRequestService.PullRequestMergeEvent | null,
@@ -409,6 +457,9 @@ export const make = Effect.gen(function* () {
     // Consume before any yield; a completion that arrives during this sweep queues a rerun.
     const completedRunId = threadId === undefined ? undefined : completedRunIds.get(threadId);
     if (threadId !== undefined) completedRunIds.delete(threadId);
+    if (mergedPullRequest === null) {
+      yield* archiveObsoleteNativeSubagents(threadId);
+    }
     const settlesWithoutTimer = (thread: ProjectionStore.ProjectionSettlementCandidate) =>
       isDelegatedAppThread(thread) ||
       (thread.latestRunQuiet === true && thread.latestRunId === completedRunId);
@@ -1104,9 +1155,19 @@ export const make = Effect.gen(function* () {
       case "thread.pull-request-link-updated":
       case "thread.pull-request-synced":
       case "thread.issue-synced":
-      case "provider-session.detached":
       case "run.background-work-cancelled":
+      case "provider-session.attached":
         return enqueueThread(event.threadId);
+      case "provider-session.detached": {
+        if (isExplicitHarnessDetachReason(event.payload.reason)) {
+          const detachedAtMs = DateTime.toEpochMillis(event.payload.detachedAt);
+          const previous = explicitDetachAtMsByThread.get(event.threadId) ?? 0;
+          if (detachedAtMs >= previous) {
+            explicitDetachAtMsByThread.set(event.threadId, detachedAtMs);
+          }
+        }
+        return enqueueThread(event.threadId);
+      }
       // Sweep only when the work can have ended: progress updates cannot settle anything.
       case "subagent.updated":
         return isOrchestrationV2WorkActive(event.payload.status)

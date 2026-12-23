@@ -874,6 +874,63 @@ export interface OlderSettledThreadsListing {
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
+export interface ObsoleteNativeSubagentCandidateInput {
+  readonly parentArchived: boolean;
+  readonly parentActiveProviderThreadId: string | null;
+  readonly parentActiveNativeThreadId: string | null;
+  readonly parentLiveSessionCreatedAtMs: number | null;
+  readonly explicitDetachAtMs: number | null;
+  readonly subagentRunProviderThreadId: string | null;
+  readonly subagentRunNativeThreadId: string | null;
+  readonly subagentEndedAtMs: number | null;
+}
+
+/**
+ * Decides whether a settled, unarchived provider-native subagent child thread can no longer be
+ * reused by its parent (because the parent archived, switched provider thread/native session,
+ * re-launched its harness after the subagent finished, or explicitly detached/restarted its session).
+ */
+export function isObsoleteNativeSubagentCandidate(
+  input: ObsoleteNativeSubagentCandidateInput,
+): boolean {
+  if (input.parentArchived) return true;
+  if (
+    input.parentActiveProviderThreadId !== null &&
+    input.subagentRunProviderThreadId !== null &&
+    input.subagentRunProviderThreadId !== input.parentActiveProviderThreadId
+  ) {
+    return true;
+  }
+  if (
+    input.parentActiveNativeThreadId !== null &&
+    input.subagentRunNativeThreadId !== null &&
+    input.subagentRunNativeThreadId !== input.parentActiveNativeThreadId
+  ) {
+    return true;
+  }
+  if (
+    input.parentLiveSessionCreatedAtMs !== null &&
+    input.subagentEndedAtMs !== null &&
+    input.parentLiveSessionCreatedAtMs > input.subagentEndedAtMs
+  ) {
+    return true;
+  }
+  if (
+    input.explicitDetachAtMs !== null &&
+    input.subagentEndedAtMs !== null &&
+    input.explicitDetachAtMs >= input.subagentEndedAtMs
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function parseOptionalIsoMs(value: string | null | undefined): number | null {
+  if (value == null || value.length === 0) return null;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
 export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -1069,6 +1126,10 @@ export interface ProjectionStoreV2Shape {
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
+  readonly getObsoleteNativeSubagentChildThreadIds: (options?: {
+    readonly parentThreadId?: ThreadId;
+    readonly explicitDetachAtMs?: number | null;
+  }) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   readonly getThreadsWithPullRequests: (
     threadId?: ThreadId,
     options?: { readonly includeArchived?: boolean },
@@ -13560,6 +13621,147 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         .pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
 
+    const getObsoleteNativeSubagentChildThreadIds: ProjectionStoreV2Shape["getObsoleteNativeSubagentChildThreadIds"] =
+      (options) =>
+        sql
+          .withTransaction(
+            sql<{
+              readonly child_thread_id: string;
+              readonly subagent_completed_at: string | null;
+              readonly subagent_updated_at: string | null;
+              readonly subagent_run_provider_thread_id: string | null;
+              readonly subagent_run_native_thread_id: string | null;
+              readonly parent_archived_at: string | null;
+              readonly parent_deleted_at: string | null;
+              readonly parent_active_provider_thread_id: string | null;
+              readonly parent_active_native_thread_id: string | null;
+              readonly parent_live_session_created_at: string | null;
+            }>`
+              SELECT
+                s.child_thread_id,
+                s.completed_at AS subagent_completed_at,
+                s.updated_at AS subagent_updated_at,
+                r.provider_thread_id AS subagent_run_provider_thread_id,
+                (
+                  SELECT json_extract(a.payload_json, '$.nativeThreadId')
+                  FROM orchestration_v2_projection_run_attempts a
+                  WHERE a.run_id = s.run_id
+                    AND json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL
+                  ORDER BY a.attempt_ordinal DESC
+                  LIMIT 1
+                ) AS subagent_run_native_thread_id,
+                parent.archived_at AS parent_archived_at,
+                parent.deleted_at AS parent_deleted_at,
+                parent.active_provider_thread_id AS parent_active_provider_thread_id,
+                COALESCE(
+                  json_extract(active_pt.payload_json, '$.nativeThreadRef.nativeId'),
+                  (
+                    SELECT json_extract(la.payload_json, '$.nativeThreadId')
+                    FROM orchestration_v2_projection_runs lr
+                    JOIN orchestration_v2_projection_run_attempts la ON la.run_id = lr.run_id
+                    WHERE lr.thread_id = parent.thread_id
+                      AND lr.provider_thread_id = parent.active_provider_thread_id
+                      AND json_extract(la.payload_json, '$.nativeThreadId') IS NOT NULL
+                    ORDER BY lr.ordinal DESC, la.attempt_ordinal DESC
+                    LIMIT 1
+                  )
+                ) AS parent_active_native_thread_id,
+                (
+                  SELECT MAX(json_extract(ps.payload_json, '$.createdAt'))
+                  FROM orchestration_v2_projection_provider_sessions ps
+                  WHERE ps.status IN ('starting', 'ready', 'running')
+                    AND (
+                      ps.provider_session_id = json_extract(active_pt.payload_json, '$.providerSessionId')
+                      OR ps.thread_id = parent.thread_id
+                      OR EXISTS (
+                        SELECT 1
+                        FROM orchestration_v2_projection_provider_session_bindings b
+                        WHERE b.provider_session_id = ps.provider_session_id
+                          AND b.thread_id = parent.thread_id
+                      )
+                    )
+                ) AS parent_live_session_created_at
+              FROM orchestration_v2_projection_threads child
+              JOIN orchestration_v2_projection_subagents s ON s.subagent_id = (
+                SELECT latest.subagent_id
+                FROM orchestration_v2_projection_subagents latest
+                WHERE latest.child_thread_id = child.thread_id
+                  AND latest.origin = 'provider_native'
+                ORDER BY COALESCE(latest.completed_at, latest.updated_at) DESC, latest.updated_at DESC, latest.subagent_id DESC
+                LIMIT 1
+              )
+              JOIN orchestration_v2_projection_threads parent ON parent.thread_id = s.thread_id
+              LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = s.run_id
+              LEFT JOIN orchestration_v2_projection_provider_threads active_pt
+                ON active_pt.provider_thread_id = parent.active_provider_thread_id
+              WHERE child.deleted_at IS NULL
+                AND child.archived_at IS NULL
+                AND json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+                AND json_extract(child.payload_json, '$.pinnedAt') IS NULL
+                ${options?.parentThreadId === undefined ? sql`` : sql`AND s.thread_id = ${options.parentThreadId}`}
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_subagents task
+                  WHERE task.child_thread_id = child.thread_id
+                    AND (
+                      (
+                        task.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
+                        AND NOT (
+                          task.origin = 'provider_native'
+                          AND task.status = 'idle'
+                          AND (
+                            task.completed_at IS NOT NULL
+                            OR json_extract(task.payload_json, '$.parked') = 1
+                          )
+                        )
+                      )
+                      OR task.completion_delivery_state IN ('pending', 'claimed')
+                    )
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_subagents nested
+                  WHERE nested.thread_id = child.thread_id
+                    AND nested.status IN ('pending', 'running', 'waiting')
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_runs active_run
+                  WHERE active_run.thread_id = child.thread_id
+                    AND active_run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_runtime_requests req
+                  WHERE req.thread_id = child.thread_id AND req.status = 'pending'
+                )
+              ORDER BY s.updated_at ASC, child.thread_id ASC
+            `,
+          )
+          .pipe(
+            Effect.map((rows) => {
+              const explicitDetachAtMs = options?.explicitDetachAtMs ?? null;
+              const obsolete: Array<ThreadId> = [];
+              for (const row of rows) {
+                const candidate: ObsoleteNativeSubagentCandidateInput = {
+                  parentArchived: row.parent_archived_at !== null || row.parent_deleted_at !== null,
+                  parentActiveProviderThreadId: row.parent_active_provider_thread_id,
+                  parentActiveNativeThreadId: row.parent_active_native_thread_id,
+                  parentLiveSessionCreatedAtMs: parseOptionalIsoMs(
+                    row.parent_live_session_created_at,
+                  ),
+                  explicitDetachAtMs,
+                  subagentRunProviderThreadId: row.subagent_run_provider_thread_id,
+                  subagentRunNativeThreadId: row.subagent_run_native_thread_id,
+                  subagentEndedAtMs: parseOptionalIsoMs(
+                    row.subagent_completed_at ?? row.subagent_updated_at,
+                  ),
+                };
+                if (isObsoleteNativeSubagentCandidate(candidate)) {
+                  obsolete.push(ThreadId.make(row.child_thread_id));
+                }
+              }
+              return obsolete;
+            }),
+            Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+          );
+
     const getOpenRemoteDelegatedTasks: ProjectionStoreV2Shape["getOpenRemoteDelegatedTasks"] = sql<{
       readonly thread_id: string;
       readonly subagent_id: string;
@@ -14737,6 +14939,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
+      getObsoleteNativeSubagentChildThreadIds: readOnReader(
+        getObsoleteNativeSubagentChildThreadIds,
+      ),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),

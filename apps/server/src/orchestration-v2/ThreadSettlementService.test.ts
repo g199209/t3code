@@ -486,3 +486,19 @@ describe("worktreeUsedByOtherThread", () => {
     expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
   });
 });
+
+describe("isExplicitHarnessDetachReason", () => {
+  it("treats idle unload and thread settle as passive, and restarts/switches/stops as explicit", () => {
+    expect(
+      ThreadSettlementService.isExplicitHarnessDetachReason(
+        "Idle thread unloaded from the shared provider session.",
+      ),
+    ).toBe(false);
+    expect(ThreadSettlementService.isExplicitHarnessDetachReason("Thread settled.")).toBe(false);
+    expect(
+      ThreadSettlementService.isExplicitHarnessDetachReason("Provider or model selection changed."),
+    ).toBe(true);
+    expect(ThreadSettlementService.isExplicitHarnessDetachReason("client-requested")).toBe(true);
+    expect(ThreadSettlementService.isExplicitHarnessDetachReason(undefined)).toBe(true);
+  });
+});

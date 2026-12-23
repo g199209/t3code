@@ -882,6 +882,7 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const [openPhases, setOpenPhases] = useState<ReadonlyMap<string, ReadonlyMap<number, boolean>>>(
     () => new Map(),
   );
+  const [earlierExpanded, setEarlierExpanded] = useState(false);
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
 
   const currentThread = projection?.thread ?? currentShell?.source ?? null;
@@ -892,6 +893,7 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
     reopenedRemoteTaskIds: reopenedRemoteTasks,
     isThreadHidden: (targetId) => hiddenKeys.has(threadKey({ environmentId, threadId: targetId })),
     childShellsComplete: familyReadState === "settled",
+    includeEarlier: earlierExpanded,
     resolve: m,
   });
 
@@ -1005,6 +1007,26 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
     );
   }
 
+  type SubagentsListEntry =
+    | { readonly kind: "row"; readonly key: string; readonly row: ThreadSubagentOverviewRow }
+    | { readonly kind: "earlier-toggle"; readonly key: string; readonly count: number };
+
+  const listEntries: SubagentsListEntry[] = [
+    ...overview.primaryRows.map((row) => ({ kind: "row" as const, key: row.key, row })),
+    ...(overview.earlierCount > 0
+      ? [
+          {
+            kind: "earlier-toggle" as const,
+            key: "__earlier-agents__",
+            count: overview.earlierCount,
+          },
+        ]
+      : []),
+    ...(earlierExpanded
+      ? overview.earlierRows.map((row) => ({ kind: "row" as const, key: row.key, row }))
+      : []),
+  ];
+
   return (
     <TooltipProvider>
       <PanelCtx
@@ -1059,15 +1081,37 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
               }
               className="flex flex-col p-1.5"
             >
-              {/* A long-running thread keeps every agent it ever started; only the rows in view
-                are mounted. */}
-              <LegendList<ThreadSubagentOverviewRow>
+              {/* Active and latest-turn rows stay visible; earlier turns collapse until expanded. */}
+              <LegendList<SubagentsListEntry>
                 role="list"
                 aria-label={gt`Subagents`}
                 scrollElement={scrollElement}
-                data={overview.rows}
-                keyExtractor={(row) => row.key}
-                renderItem={({ item: row }) => <SubagentRowItem row={row} />}
+                data={listEntries}
+                keyExtractor={(entry) => entry.key}
+                renderItem={({ item: entry }) =>
+                  entry.kind === "earlier-toggle" ? (
+                    <button
+                      type="button"
+                      aria-expanded={earlierExpanded}
+                      onClick={() => setEarlierExpanded((current) => !current)}
+                      className="mt-1.5 flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md border-t border-border/60 px-2 pt-1 text-left text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+                    >
+                      <ChevronDownIcon
+                        aria-hidden
+                        className={cn(
+                          "size-3 shrink-0 transition-transform",
+                          !earlierExpanded && "-rotate-90",
+                        )}
+                      />
+                      <span className="min-w-0 flex-1 truncate">
+                        <T>Previous agents</T>
+                      </span>
+                      <span className="shrink-0 tabular-nums">{entry.count}</span>
+                    </button>
+                  ) : (
+                    <SubagentRowItem row={entry.row} />
+                  )
+                }
                 estimatedItemSize={48}
                 drawDistance={480}
               />

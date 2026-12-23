@@ -8,7 +8,9 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
+  RunAttemptId,
   RunId,
   RuntimeRequestId,
   ScheduledTaskId,
@@ -23,6 +25,7 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { makeProviderSession, makeRun } from "../../testkit/PersistenceFixtures.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isAutoSettlementCandidate, resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 
@@ -684,4 +687,316 @@ it.effect("sql: settlement candidate sweep walks active shell index without temp
       [newer],
     );
   }).pipe(Effect.provide(layerSql)),
+);
+
+it.effect(
+  "sql: obsolete native subagent query detects session switch, native conversation switch, harness restart, and explicit detach while sparing live and app-owned children",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const agyInstance = ProviderInstanceId.make("antigravity");
+      const agyDriver = ProviderDriverKind.make("antigravity");
+      const pt1 = ProviderThreadId.make("provider-thread:obsolete:1");
+      const pt2 = ProviderThreadId.make("provider-thread:obsolete:2");
+      const sess1 = ProviderSessionId.make("provider-session:obsolete:1");
+      const sess2 = ProviderSessionId.make("provider-session:obsolete:2");
+      const t0 = DateTime.subtract(now, { hours: 4 });
+      const t1 = DateTime.subtract(now, { hours: 3 });
+      const t2 = DateTime.subtract(now, { hours: 2 });
+      const t3 = DateTime.subtract(now, { hours: 1 });
+
+      const parent = yield* createThread("obsolete-parent", {
+        providerInstanceId: agyInstance,
+        modelSelection: { instanceId: agyInstance, model: "gemini-4-neon" },
+        activeProviderThreadId: pt1,
+      });
+
+      const mkSubChild = (name: string) =>
+        createThread(name, {
+          providerInstanceId: agyInstance,
+          modelSelection: { instanceId: agyInstance, model: "gemini-4-neon" },
+          lineage: {
+            parentThreadId: parent,
+            relationshipToParent: "subagent",
+            rootThreadId: parent,
+          },
+        });
+
+      const childSameSession = yield* mkSubChild("obsolete-child-same");
+      const childRunning = yield* mkSubChild("obsolete-child-running");
+      const childAppOwned = yield* mkSubChild("obsolete-child-app-owned");
+
+      const run1 = RunId.make("run:obsolete:1");
+      const attempt1 = RunAttemptId.make("attempt:obsolete:1");
+      const rootNode1 = NodeId.make("node:obsolete:root:1");
+
+      yield* store.apply({
+        id: EventId.make("ev:obsolete:sess1"),
+        type: "provider-session.updated",
+        threadId: parent,
+        driver: agyDriver,
+        providerInstanceId: agyInstance,
+        occurredAt: t0,
+        payload: makeProviderSession(sess1, t0, {
+          driver: agyDriver,
+          providerInstanceId: agyInstance,
+          status: "ready",
+          cwd: "/repo",
+          model: null,
+        }),
+      });
+      yield* store.apply({
+        id: EventId.make("ev:obsolete:pt1"),
+        type: "provider-thread.updated",
+        threadId: parent,
+        driver: agyDriver,
+        providerInstanceId: agyInstance,
+        occurredAt: t0,
+        payload: {
+          id: pt1,
+          driver: agyDriver,
+          providerInstanceId: agyInstance,
+          providerSessionId: sess1,
+          appThreadId: parent,
+          ownerNodeId: null,
+          nativeThreadRef: { driver: agyDriver, nativeId: "native-conv-1", strength: "strong" },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: t0,
+          updatedAt: t0,
+        },
+      });
+      yield* store.apply({
+        id: EventId.make("ev:obsolete:run1"),
+        type: "run.created",
+        threadId: parent,
+        runId: run1,
+        occurredAt: t1,
+        payload: makeRun(parent, run1, t1, {
+          ordinal: 1,
+          providerInstanceId: agyInstance,
+          modelSelection: { instanceId: agyInstance, model: "gemini-4-neon" },
+          providerThreadId: pt1,
+          activeAttemptId: attempt1,
+          status: "completed",
+        }),
+      });
+      yield* store.apply({
+        id: EventId.make("ev:obsolete:attempt1"),
+        type: "run-attempt.created",
+        threadId: parent,
+        runId: run1,
+        occurredAt: t1,
+        payload: {
+          id: attempt1,
+          runId: run1,
+          attemptOrdinal: 1,
+          rootNodeId: rootNode1,
+          providerInstanceId: agyInstance,
+          providerThreadId: pt1,
+          providerTurnId: null,
+          nativeThreadId: "native-conv-1",
+          reason: "initial",
+          status: "completed",
+          startedAt: t1,
+          completedAt: t1,
+        },
+      });
+
+      const emitSubagent = (input: {
+        readonly id: string;
+        readonly childThreadId: ThreadId;
+        readonly origin: "provider_native" | "app_owned";
+        readonly status: "idle" | "running" | "completed";
+        readonly completedAt: DateTime.Utc | null;
+      }) =>
+        store.apply({
+          id: EventId.make(`ev:obsolete:sub:${input.id}`),
+          type: "subagent.updated",
+          threadId: parent,
+          runId: run1,
+          nodeId: NodeId.make(`node:obsolete:sub:${input.id}`),
+          driver: agyDriver,
+          providerInstanceId: agyInstance,
+          occurredAt: t1,
+          payload: {
+            id: NodeId.make(`node:obsolete:sub:${input.id}`),
+            threadId: parent,
+            runId: run1,
+            parentNodeId: rootNode1,
+            origin: input.origin,
+            createdBy: "agent",
+            driver: agyDriver,
+            providerInstanceId: agyInstance,
+            providerThreadId: null,
+            childThreadId: input.childThreadId,
+            nativeTaskRef: null,
+            prompt: "work",
+            title: input.id,
+            model: null,
+            status: input.status,
+            result: input.completedAt === null ? null : "done",
+            startedAt: t1,
+            completedAt: input.completedAt,
+            updatedAt: t1,
+          },
+        });
+
+      yield* emitSubagent({
+        id: "same",
+        childThreadId: childSameSession,
+        origin: "provider_native",
+        status: "idle",
+        completedAt: t1,
+      });
+      yield* emitSubagent({
+        id: "running",
+        childThreadId: childRunning,
+        origin: "provider_native",
+        status: "running",
+        completedAt: null,
+      });
+      yield* emitSubagent({
+        id: "app-owned",
+        childThreadId: childAppOwned,
+        origin: "app_owned",
+        status: "completed",
+        completedAt: t1,
+      });
+
+      // 1. Same live session and native conversation: nothing is obsolete.
+      assert.deepEqual(
+        yield* store.getObsoleteNativeSubagentChildThreadIds({ parentThreadId: parent }),
+        [],
+      );
+
+      // 2. Explicit detach after t1 marks only the settled native child obsolete.
+      assert.deepEqual(
+        yield* store.getObsoleteNativeSubagentChildThreadIds({
+          parentThreadId: parent,
+          explicitDetachAtMs: DateTime.toEpochMillis(t2),
+        }),
+        [childSameSession],
+      );
+
+      // 3. Re-launching the harness after t1 (sess2 created at t2) makes childSameSession obsolete.
+      yield* store.apply({
+        id: EventId.make("ev:obsolete:sess2"),
+        type: "provider-session.updated",
+        threadId: parent,
+        driver: agyDriver,
+        providerInstanceId: agyInstance,
+        occurredAt: t2,
+        payload: makeProviderSession(sess2, t2, {
+          driver: agyDriver,
+          providerInstanceId: agyInstance,
+          status: "ready",
+          cwd: "/repo",
+          model: null,
+        }),
+      });
+      assert.deepEqual(
+        yield* store.getObsoleteNativeSubagentChildThreadIds({ parentThreadId: parent }),
+        [childSameSession],
+      );
+
+      // Stop sess2 so step 4 independently verifies native conversation switching.
+      yield* store.apply({
+        id: EventId.make("ev:obsolete:sess2-stop"),
+        type: "provider-session.updated",
+        threadId: parent,
+        driver: agyDriver,
+        providerInstanceId: agyInstance,
+        occurredAt: t2,
+        payload: makeProviderSession(sess2, t2, {
+          driver: agyDriver,
+          providerInstanceId: agyInstance,
+          status: "stopped",
+          cwd: "/repo",
+          model: null,
+        }),
+      });
+      assert.deepEqual(
+        yield* store.getObsoleteNativeSubagentChildThreadIds({ parentThreadId: parent }),
+        [],
+      );
+
+      // 4. Switching native conversation on the same providerThreadId also flags it.
+      yield* store.apply({
+        id: EventId.make("ev:obsolete:pt1-new-native"),
+        type: "provider-thread.updated",
+        threadId: parent,
+        driver: agyDriver,
+        providerInstanceId: agyInstance,
+        occurredAt: t3,
+        payload: {
+          id: pt1,
+          driver: agyDriver,
+          providerInstanceId: agyInstance,
+          providerSessionId: sess1,
+          appThreadId: parent,
+          ownerNodeId: null,
+          nativeThreadRef: { driver: agyDriver, nativeId: "native-conv-2", strength: "strong" },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 2,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: t0,
+          updatedAt: t3,
+        },
+      });
+      assert.deepEqual(
+        yield* store.getObsoleteNativeSubagentChildThreadIds({ parentThreadId: parent }),
+        [childSameSession],
+      );
+
+      // 5. Switching activeProviderThreadId to pt2 (even with null nativeThreadRef) also flags it.
+      yield* store.apply({
+        id: EventId.make("ev:obsolete:pt2"),
+        type: "provider-thread.updated",
+        threadId: parent,
+        driver: agyDriver,
+        providerInstanceId: agyInstance,
+        occurredAt: t3,
+        payload: {
+          id: pt2,
+          driver: agyDriver,
+          providerInstanceId: agyInstance,
+          providerSessionId: sess1,
+          appThreadId: parent,
+          ownerNodeId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 3,
+          lastRunOrdinal: 3,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: t3,
+          updatedAt: t3,
+        },
+      });
+      const currentParent = yield* store.getThread(parent);
+      yield* store.apply({
+        id: EventId.make("ev:obsolete:parent-switch-pt2"),
+        type: "thread.metadata-updated",
+        threadId: parent,
+        occurredAt: t3,
+        payload: {
+          ...currentParent,
+          activeProviderThreadId: pt2,
+          updatedAt: t3,
+        },
+      });
+      assert.deepEqual(
+        yield* store.getObsoleteNativeSubagentChildThreadIds({ parentThreadId: parent }),
+        [childSameSession],
+      );
+    }).pipe(Effect.provide(layerSql)),
 );
