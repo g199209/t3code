@@ -643,33 +643,4 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
       );
     },
   );
-
-  it.effect("reconnects to an anonymous HTTP environment without sending saved credentials", () => {
-    const lan = Story.Host.define("env-auth-anon-lan", {
-      label: "Anonymous LAN Box",
-      httpBaseUrl: "http://lan.example.test:3773",
-      capabilities: { repositoryIdentity: true, unauthenticatedAccess: true },
-    });
-
-    return Story.make({ name: "anonymous-http-reconnect-omits-credentials", hosts: [lan] })(
-      Auth.seedDirectDpop(lan, {
-        connectionId: "saved-dpop",
-        accessToken: "saved-dpop-token",
-        expiresInMs: 60_000,
-      }),
-      Auth.rememberCounts(lan),
-      Auth.authorize(lan, {
-        mode: "bearer",
-        bearerToken: "saved-token",
-        connectionMethod: "direct",
-        expectAnonymous: true,
-      }),
-      Auth.authorize(lan, {
-        mode: "direct-dpop",
-        connectionId: "saved-dpop",
-        expectAnonymous: true,
-      }),
-      Auth.expectCounts(lan, { wsTicketFetchesDelta: 0, tokenExchangesDelta: 0 }),
-    );
-  });
 });

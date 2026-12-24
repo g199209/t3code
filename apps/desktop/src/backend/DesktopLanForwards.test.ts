@@ -46,6 +46,7 @@ const catalogDocument = {
 const openFixture = Effect.fn("DesktopLanForwardsTest.openFixture")(function* (
   id: EnvironmentId,
   label: string,
+  anonymous = false,
 ) {
   const server = NodeHttp.createServer((_request, response) => {
     response.setHeader("content-type", "application/json");
@@ -55,7 +56,7 @@ const openFixture = Effect.fn("DesktopLanForwardsTest.openFixture")(function* (
         label,
         serverVersion: "1.0.0",
         platform: { os: "linux", arch: "x64" },
-        capabilities: { unauthenticatedAccess: true },
+        capabilities: { repositoryIdentity: true, unauthenticatedAccess: anonymous },
       }),
     );
   });
@@ -80,6 +81,7 @@ const openFixture = Effect.fn("DesktopLanForwardsTest.openFixture")(function* (
 it.live("restores WSL and SSH ports and follows their replacement backends", () =>
   Effect.gen(function* () {
     const wsl = yield* openFixture(wslId, "WSL");
+    const oldWsl = yield* openFixture(wslId, "Older WSL", true);
     const movedWsl = yield* openFixture(wslId, "Moved WSL");
     const ssh = yield* openFixture(sshId, "SSH");
     const reconnectedSsh = yield* openFixture(sshId, "Reconnected SSH");
@@ -190,6 +192,9 @@ it.live("restores WSL and SSH ports and follows their replacement backends", () 
         revision += 1;
         yield* awaitChange(service, (items) => Effect.succeed(items.length === 1));
         assert.isNull(yield* readLabel(sshForward.url));
+        // During an upgrade an old backend must not be published to the LAN.
+        wslConfig = { ...wslConfig, httpBaseUrl: oldWsl.url };
+        yield* awaitChange(service, (items) => Effect.succeed(items.length === 0));
       }),
     );
   }).pipe(Effect.provide(Settings.layerTest())),

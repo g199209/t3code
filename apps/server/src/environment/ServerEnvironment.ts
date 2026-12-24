@@ -339,7 +339,6 @@ export const make = Effect.gen(function* () {
       shellOlderSettled: true,
       htmlPreviewTheme: true,
       agentFeedback: false,
-      unauthenticatedAccess: true,
       agentActivityPublishing: false,
       cloudMintKeyManifests: false,
       telemetryTiers: false,

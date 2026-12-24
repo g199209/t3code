@@ -577,37 +577,4 @@ describe("Spec: Authenticated Environment HTTP Requests", () => {
       HttpAuth.expectDescriptorChecks(bearerHost, 0),
     );
   });
-
-  it.effect("reads permissions from an anonymous primary host without browser credentials", () => {
-    const anonHost = HttpAuth.host("env-http-anon-primary", {
-      label: "Anonymous Primary",
-      httpBaseUrl: "http://172.26.0.2:3774",
-      capabilities: { repositoryIdentity: true, unauthenticatedAccess: true },
-    });
-    const anonymousSession = {
-      ...SESSION,
-      auth: {
-        ...SESSION.auth,
-        policy: "unsafe-no-auth" as const,
-        bootstrapMethods: [],
-        sessionMethods: ["anonymous" as const],
-      },
-      sessionMethod: "anonymous" as const,
-    };
-
-    return Story.make({ name: "anonymous-primary-omits-browser-credentials", hosts: [anonHost] })(
-      HttpAuth.respond(anonHost, "session", {
-        kind: "status",
-        status: 200,
-        body: anonymousSession,
-      }),
-      HttpAuth.fetch(anonHost, "session", { auth: "anonymous-primary" }),
-      HttpAuth.expectSuccess(anonymousSession),
-      HttpAuth.expectLastCall({
-        requestCount: 1,
-        fetchCredentials: "omit",
-        authorizationHeader: undefined,
-      }),
-    );
-  });
 });

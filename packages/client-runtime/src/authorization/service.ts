@@ -13,13 +13,13 @@ import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import {
   exchangeRemoteDpopAccessToken,
   type RemoteEnvironmentAuthError,
-  remoteAnonymousSocketUrl,
   resolveDirectBearerWebSocketConnection,
   resolveRemoteDpopWebSocketConnectionUrl,
   resolveRemoteWebSocketConnectionUrl,
 } from "./remote.ts";
 import {
   credentialMissingError,
+  legacyAnonymousHostError,
   environmentMismatchError,
   mapManagedRelayError,
   mapRemoteDpopEnvironmentError,
@@ -62,7 +62,7 @@ export interface AuthorizedRemoteEnvironment {
   readonly httpBaseUrl: string;
   readonly socketUrl: string;
   readonly socketHeaders?: Readonly<Record<string, string>>;
-  readonly httpAuthorization: PreparedHttpAuthorization | null;
+  readonly httpAuthorization: PreparedHttpAuthorization;
   readonly descriptor?: ExecutionEnvironmentDescriptor;
 }
 
@@ -268,25 +268,10 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           actual: descriptor.environmentId,
         });
       }
+      if (descriptor.capabilities.unauthenticatedAccess) return yield* legacyAnonymousHostError();
       return descriptor;
     },
   );
-
-  const anonymous = Effect.fnUntraced(function* (
-    descriptor: ExecutionEnvironmentDescriptor,
-    httpBaseUrl: string,
-    wsBaseUrl: string,
-    method: ClientConnectionMethod,
-  ): Effect.fn.Return<AuthorizedRemoteEnvironment> {
-    return {
-      environmentId: descriptor.environmentId,
-      label: descriptor.label,
-      httpBaseUrl,
-      socketUrl: yield* remoteAnonymousSocketUrl(wsBaseUrl, presentation.metadata, method),
-      descriptor,
-      httpAuthorization: null,
-    };
-  });
 
   const authorizeBearer = Effect.fn("clientRuntime.connection.remote.authorizeBearer")(
     function* (input: {
@@ -299,16 +284,6 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       readonly connectionMethod: ClientConnectionMethod;
     }) {
       const descriptor = yield* verifyDirectEndpoint(input);
-      if (descriptor.capabilities.unauthenticatedAccess === true) {
-        return yield* anonymous(
-          descriptor,
-          input.httpBaseUrl,
-          input.wsBaseUrl,
-          input.connectionMethod,
-        );
-      }
-      if (input.bearerToken === "")
-        return yield* credentialMissingError(input.expectedEnvironmentId);
       const socket =
         options.directWebSocketHeaders === true
           ? yield* resolveDirectBearerWebSocketConnection({
@@ -713,9 +688,6 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
         httpBaseUrl: input.httpBaseUrl,
         connectionMethod: "direct",
       });
-      if (descriptor.capabilities.unauthenticatedAccess === true) {
-        return yield* anonymous(descriptor, input.httpBaseUrl, input.wsBaseUrl, "direct");
-      }
       const connection = { connectionId: input.connectionId, httpBaseUrl: input.httpBaseUrl };
       const openSocket = (credential: DpopConnectionCredential) =>
         resolveRemoteDpopWebSocketConnectionUrl({

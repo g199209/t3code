@@ -61,12 +61,6 @@ import {
 import { requestUrl } from "../requestUrl.ts";
 
 const DEFAULT_SESSION_SUBJECT = "cli-issued-session";
-const lanSession: AuthenticatedSession = {
-  sessionId: SessionStore.anonymousLanSessionId,
-  subject: "homelab-lan",
-  method: "anonymous",
-  scopes: AuthAdministrativeClientScopes,
-};
 export const INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT = "administrative-bootstrap";
 /** Sessions and pairing links T3 Connect minted for a device signed in to the linked account. */
 export const CLOUD_CONNECT_SUBJECT = "cloud-connect";
@@ -941,7 +935,6 @@ export const make = Effect.gen(function* () {
   const authenticateRequest = (
     request: HttpServerRequest.HttpServerRequest,
   ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
-    if (descriptor.policy === "unsafe-no-auth") return Effect.succeed(lanSession);
     const dpopToken = parseDpopToken(request);
     const credential = resolveRequestCredential(request);
     if (!credential?.token) {
@@ -1306,13 +1299,6 @@ export const make = Effect.gen(function* () {
   const createPairingLinkLocked = Effect.fnUntraced(function* (
     input: Parameters<EnvironmentAuth["Service"]["createPairingLink"]>[0],
   ) {
-    if (descriptor.policy === "unsafe-no-auth" && input?.mcpApproval === undefined) {
-      return yield* new ManagedLimits.ManagedPolicyRefusedError({
-        organization: "HomeLab",
-        action: "client pairing codes",
-        detail: "connect using the environment address",
-      });
-    }
     // The startup link is for a browser on this machine; every other link lets a device pair.
     if (input?.purpose !== "startup" && !ManagedLimits.allowsRemoteClients(managedPolicy)) {
       return yield* ManagedLimits.refuseRemoteClients(
@@ -1666,7 +1652,6 @@ export const make = Effect.gen(function* () {
 
   const authenticateWebSocketUpgrade: EnvironmentAuth["Service"]["authenticateWebSocketUpgrade"] =
     Effect.fn("EnvironmentAuth.authenticateWebSocketUpgrade")(function* (request, use) {
-      if (descriptor.policy === "unsafe-no-auth") return lanSession;
       const url = requestUrl(request);
       if (Option.isSome(url)) {
         const query = yield* decodeWebSocketUpgradeQuery(
@@ -1946,13 +1931,11 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
   }
 });
 
-const layerState = Layer.effect(EnvironmentAuth, make).pipe(
+export const layer = Layer.effect(EnvironmentAuth, make).pipe(
   Layer.provideMerge(PairingGrantStore.layer),
   Layer.provideMerge(SessionStore.layer),
+  Layer.provideMerge(EnvironmentAuthPolicy.layer),
 );
-
-export const layer = layerState.pipe(Layer.provideMerge(EnvironmentAuthPolicy.layer));
-export const layerLegacy = layerState.pipe(Layer.provideMerge(EnvironmentAuthPolicy.layerLegacy));
 
 const layerStorage = Layer.mergeAll(ServerSecretStore.layer, SqlitePersistence.layerCliConfig);
 

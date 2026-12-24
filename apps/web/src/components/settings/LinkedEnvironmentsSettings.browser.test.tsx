@@ -1,5 +1,7 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { EnvironmentId, type PeerLinkCreateInput, type PeerLinkSummary } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -52,6 +54,18 @@ vi.mock(import("~/state/environments"), async (original) => ({
   useEnvironment: (() => ({ label: "GMF-PC" })) as never,
 }));
 
+vi.mock(import("~/state/session"), async (original) => ({
+  ...(await original()),
+  usePreparedConnection: (() => Option.some({})) as never,
+  useEnvironmentScope: () => true,
+  useEnvironmentScopeDenied: () => false,
+}));
+
+vi.mock(import("~/state/peerPairingCode"), async (original) => ({
+  ...(await original()),
+  mintPairingCodeOn: async (id: EnvironmentId) => Result.succeed(`code-for-${id}`),
+}));
+
 vi.mock(import("~/state/peerLinks"), async (original) => {
   const actual = await original();
   const { Atom: AtomModule } = await import("effect/reactivity");
@@ -81,13 +95,13 @@ vi.mock(import("~/state/peerLinks"), async (original) => {
         connected: true,
         connectOnly: false,
         linked: false,
-        saved: null,
+        saved: { enabled: true, connection: { phase: "connected" } as never },
         urls: vmLink.urls,
       },
     ],
     useLinkThroughRoutes: () => new Map(),
     useLinkBackOffers: (() => ({
-      source: { environmentId: hostId, label: "GMF-PC", urls: ["http://gmf-pc:3773"] },
+      source: { environmentId: hostId, label: "GMF-PC", urls: ["https://gmf-pc:3773"] },
       offerFor: () => ({ kind: "offered" }),
     })) as never,
     peerLinkEnvironment: {
@@ -106,7 +120,7 @@ function ComposerReader() {
 }
 
 describe("LinkedEnvironmentsSettings", () => {
-  it("links the selected machine both ways without a pairing-code field or payload", async () => {
+  it("links the selected machine both ways using a separate one-time code per host", async () => {
     setup();
     await using screen = await render(
       <LinkEnvironmentDialog
@@ -128,15 +142,17 @@ describe("LinkedEnvironmentsSettings", () => {
             url: vmLink.urls[0],
             expectedEnvironmentId: vmLink.environmentId,
             expectedLabel: "WSL",
+            pairingCode: "code-for-vm",
             access: "approval-required",
           },
         },
         {
           environmentId: vmLink.environmentId,
           input: {
-            url: "http://gmf-pc:3773",
+            url: "https://gmf-pc:3773",
             expectedEnvironmentId: hostId,
             expectedLabel: "GMF-PC",
+            pairingCode: "code-for-mac",
             access: "approval-required",
           },
         },

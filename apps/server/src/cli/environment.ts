@@ -139,14 +139,14 @@ const linkBatchEntryName = (entry: { readonly line: number; readonly url: string
     : `line ${entry.line}`;
 };
 
-/** One URL per line, optionally followed by a credential for an authenticated peer. */
+/** One `<url> <pairing-code>` per line; blank lines and `#` comments are skipped. */
 const parseLinkBatch = (text: string) =>
   text.split(/\r?\n/).flatMap((raw, index) => {
     const fields = raw.trim().split(/\s+/);
     if (raw.trim().length === 0 || raw.trim().startsWith("#")) return [];
     const [url, pairingCode] = fields;
     return [
-      url !== undefined && fields.length <= 2
+      url !== undefined && pairingCode !== undefined && fields.length === 2
         ? { line: index + 1, url, pairingCode }
         : { line: index + 1, url: url ?? "", pairingCode: null },
     ];
@@ -160,7 +160,7 @@ const linkBatch = Effect.fn("environment.linkBatch")(function* (
   const entries = parseLinkBatch(text);
   if (entries.length === 0) {
     return yield* new EnvironmentLinkUsageError({
-      detail: "Nothing to link: expected one environment address per line.",
+      detail: "Nothing to link: expected lines of `<url> <pairing-code>`.",
     });
   }
   // Results never include a pairing code, only where it was sent.
@@ -170,28 +170,22 @@ const linkBatch = Effect.fn("environment.linkBatch")(function* (
       entry.pairingCode === null
         ? Effect.succeed({
             linked: false,
-            text: `line ${entry.line}: failed: expected an address and optional credential`,
+            text: `line ${entry.line}: failed: expected \`<url> <pairing-code>\``,
           })
-        : links
-            .linkUnlessLinked({
-              url: entry.url,
-              ...(entry.pairingCode === undefined ? {} : { pairingCode: entry.pairingCode }),
-              access,
-            })
-            .pipe(
-              Effect.map(({ link, alreadyLinked }) => ({
-                linked: true,
-                text: alreadyLinked
-                  ? `${linkBatchEntryName(entry)}: already linked as ${link.label} (${link.environmentId}), left as it is`
-                  : `${linkBatchEntryName(entry)}: linked ${link.label} (${link.environmentId}) with ${link.access} access`,
-              })),
-              Effect.catch((error) =>
-                Effect.succeed({
-                  linked: false,
-                  text: `${linkBatchEntryName(entry)}: ${FAILURE_KIND_LABELS[peerLinkFailureKind(error)]}: ${error.message}`,
-                }),
-              ),
+        : links.linkUnlessLinked({ url: entry.url, pairingCode: entry.pairingCode, access }).pipe(
+            Effect.map(({ link, alreadyLinked }) => ({
+              linked: true,
+              text: alreadyLinked
+                ? `${linkBatchEntryName(entry)}: already linked as ${link.label} (${link.environmentId}), left as it is`
+                : `${linkBatchEntryName(entry)}: linked ${link.label} (${link.environmentId}) with ${link.access} access`,
+            })),
+            Effect.catch((error) =>
+              Effect.succeed({
+                linked: false,
+                text: `${linkBatchEntryName(entry)}: ${FAILURE_KIND_LABELS[peerLinkFailureKind(error)]}: ${error.message}`,
+              }),
             ),
+          ),
     { concurrency: LINK_BATCH_CONCURRENCY },
   );
   const failed = outcomes.filter((outcome) => !outcome.linked).length;
@@ -231,7 +225,7 @@ const environmentLinkCommand = Command.make("link", {
   ),
   from: Flag.String("from").pipe(
     Flag.withDescription(
-      "Link several environments: a file with one address per line, or - for stdin. Each address may be followed by a pairing code for an authenticated peer. Existing links are retained.",
+      "Link several environments: a file with one `<url> <pairing-code>` per line, or - for stdin. Environments already linked are left as they are.",
     ),
     Flag.optional,
   ),
@@ -260,19 +254,19 @@ const environmentLinkCommand = Command.make("link", {
         const text = yield* readLinkBatch(flags.from.value);
         return yield* runWithPeerLinks(flags, (links) => linkBatch(links, text, flags.access));
       }
-      if (Option.isNone(flags.url)) {
+      if (Option.isNone(flags.url) || Option.isNone(flags.pairingCode)) {
         return yield* new EnvironmentLinkUsageError({
-          detail: "Give an environment address, or --from <file>.",
+          detail: "Give an address and --pairing-code, or --from <file>.",
         });
       }
       const url = flags.url.value;
-      const pairingCode = Option.getOrUndefined(flags.pairingCode);
+      const pairingCode = flags.pairingCode.value;
       return yield* runWithPeerLinks(flags, (links) =>
         Effect.gen(function* () {
           const linked = yield* links.link({
             url,
             alternateUrls: flags.alternateUrl,
-            ...(pairingCode === undefined ? {} : { pairingCode }),
+            pairingCode,
             access: flags.access,
           });
           yield* Console.log(

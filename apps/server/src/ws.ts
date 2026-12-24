@@ -5321,7 +5321,6 @@ export const makeWsRoute = <E, R>(
           }),
         ),
       );
-      if (session.method === "anonymous") return yield* framedRpcWebSocketHttpEffect;
       return yield* Effect.acquireUseRelease(
         sessions.markConnected(session.sessionId),
         () =>

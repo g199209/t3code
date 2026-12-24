@@ -1150,7 +1150,7 @@ it.effect("admits provider and OAuth client credentials and points only clients 
 it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected credentials", () => {
   const messages: Array<unknown> = [];
   const logger = Logger.make(({ message }) => messages.push(message));
-  const layerAuth = Layer.mergeAll(EnvironmentAuth.layerLegacy, McpSessionRegistry.layer).pipe(
+  const layerAuth = Layer.mergeAll(EnvironmentAuth.layer, McpSessionRegistry.layer).pipe(
     Layer.provideMerge(layerEnvironment),
     Layer.provideMerge(Sqlite.layerMemory),
     Layer.provide(ServerSecretStore.layer),

@@ -308,15 +308,6 @@ export function rpcSocketUrl(wsBaseUrl: string): URL {
   return url;
 }
 
-export const remoteAnonymousSocketUrl = Effect.fnUntraced(function* (
-  wsBaseUrl: string,
-  metadata: AuthClientPresentationMetadata,
-  method: ClientConnectionMethod,
-) {
-  const url = rpcSocketUrl(wsBaseUrl);
-  yield* appendClientAnalyticsParams(url, metadata, method);
-  return url.toString();
-});
 export const resolveDirectBearerWebSocketConnection = Effect.fn(
   "clientRuntime.authorization.resolveDirectBearerWebSocketConnection",
 )(function* (input: {

@@ -251,6 +251,7 @@ export const Client = {
   registerBearer(
     ref: HostRef,
     options?: {
+      readonly legacyAnonymous?: boolean;
       readonly connectionId?: string;
       readonly httpBaseUrl?: string;
       readonly wsBaseUrl?: string;
@@ -279,11 +280,12 @@ export const Client = {
               connectionId,
               environmentId: host.environmentId,
               label,
+              ...(options?.legacyAnonymous ? { authorization: "anonymous" as const } : {}),
               httpBaseUrl,
               wsBaseUrl,
             }),
             credential: new BearerConnectionCredential({
-              token: options?.bearerToken ?? "bearer-token-1",
+              token: options?.legacyAnonymous ? "" : (options?.bearerToken ?? "bearer-token-1"),
             }),
           }),
         );

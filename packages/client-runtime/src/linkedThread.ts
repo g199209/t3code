@@ -186,7 +186,9 @@ export function linkedThreadFailure(
     case "expired":
       return {
         title: resolve(msg`The link from ${{ via }} to ${{ label }} expired`),
-        detail: resolve(msg`Link it again in ${{ via }}'s Settings → Connections.`),
+        detail: resolve(
+          msg`Link it again in ${{ via }}'s Settings → Connections with a new pairing code.`,
+        ),
         retryable,
       };
     case "rejected":

@@ -2,11 +2,22 @@
 
 Use T3 Code from Android, a browser or another desktop while your agents run on a host computer or server. The host must stay awake and running while you work.
 
-## Connect by address
+## Connect from Desktop or a browser
 
-- **Desktop host**: Enable **Settings → Sharing & access → Network access**, then copy the host's connection address.
-- **CLI host**: Run `t3 serve --lan` in the foreground or `t3 up --lan` for the background service. Use the host's address and the server port from its startup output.
-- **Other devices**: Open **Settings → Environments**, add the host address, or open that address directly in a browser. HTTP and HTTPS work through your LAN or VPN. The network and the server's bind address determine which devices can connect.
+Desktop signs in to its local and WSL servers automatically. For a remote machine, add its SSH alias in **Settings → Environments → Add environment → SSH**. Desktop uses SSH to set up the session. You do not need a T3 account or a pairing code.
+
+### Upgrading from an address-only build
+
+Keep your saved environments. Desktop uses the existing SSH profile to obtain a session on reconnect. Upgrade independently managed servers before connecting. Desktop does not forward older anonymous SSH or WSL backends to the LAN.
+
+For an address-only connection, choose **Add route** on the saved environment and add SSH or pair once with a new code. An address alone cannot establish the identity of the connecting device.
+
+### Pair a direct connection
+
+- On a Desktop host, enable **Settings → Sharing & access → Network access** if needed, then create a pairing link under **Authorized clients**.
+- On a CLI host, use the pairing URL printed by `t3 serve --lan`. For a background service, run `t3 pair` on the host.
+- Open the pairing URL in the browser you want to authorize, or paste it into **Remote link** in Desktop. For a forwarded environment, use its reachable address with a code issued by that environment. Prefer HTTPS or SSH. Plain HTTP sends credentials in clear text.
+- Revoke unused sessions in **Settings → Sharing & access**.
 
 ### Reach one machine several ways
 
@@ -62,15 +73,16 @@ This installs an AppArmor profile for Chrome's sandbox plus missing libraries an
 
 Link two T3 Code machines so agents on one can launch, message, delegate to, and manage threads on the other.
 
-1. On the source machine, open **Settings → Environments → Linked environments → Link** (or drag from one machine's `+` to another on the Environments map, or run `t3 environment link <address> --access <mode>`). Use **Link several…** or `--from <file>` for batch linking. Update both machines first: older versions refuse links unless **Settings → Labs → Linked environments** is on (or `"linkedEnvironmentsEnabled": true` in `userdata/settings.json`).
-2. Links are one-way (tick **Also link … back** for two-way) and do not chain. Links expire after 30 days of inactivity and can be revoked in **Settings → Sharing & access** or **Forget**.
+1. On the source machine, open **Settings → Environments → Linked environments → Link** (or drag from one machine's `+` to another on the Environments map, or run `t3 environment link <address> --pairing-code <code> --access <mode>`). Use **Link several…** or `--from <file>` for batch linking. Update both machines first: older versions refuse links unless **Settings → Labs → Linked environments** is on (or `"linkedEnvironmentsEnabled": true` in `userdata/settings.json`).
+2. Desktop requests a one-time code from a connected peer when permitted. Otherwise enter a code from that peer. Use HTTPS or a Tailscale hostname for remote peer links.
+3. Links are one-way (tick **Also link … back** for two-way) and do not chain. Links expire after 30 days of inactivity and can be revoked in **Settings → Sharing & access** or **Forget**.
 
 - **Access boundary**: Agents never get more permissions on the target than the link's access level or their own thread mode. Below Full access, linked agents can only modify threads they started and skip project setup scripts.
 - **Delegation**: Agents can target a linked machine with `delegate_task`, or ask you to link an unlinked machine via an in-thread approval card.
 
 ### Read a linked machine's threads
 
-Open a delegated task or thread link on a linked machine to follow it live (read-only) in the right panel over the existing link. Click **Connect to interact** to add the environment by address and take action. Files, images, and HTML renders stay on the remote machine until you connect directly.
+Open a delegated task or thread link on a linked machine to follow it live (read-only) in the right panel over the existing link. Click **Connect to interact** to pair with the environment and take action. Files, images, and HTML renders stay on the remote machine until you connect directly.
 
 ### Continue a thread on another machine
 

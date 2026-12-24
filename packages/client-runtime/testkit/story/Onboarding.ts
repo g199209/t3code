@@ -65,38 +65,6 @@ const toEnvId = (id: EnvironmentId | string): EnvironmentId =>
   typeof id === "string" ? EnvironmentId.make(id) : id;
 
 export const Onboarding = {
-  expectAnonymousRegistration(
-    ref: HostRef,
-    options: {
-      readonly host: string;
-      readonly expectedHttpBaseUrl: string;
-      readonly expectedWsBaseUrl: string;
-    },
-  ): StoryStep {
-    return expectStep(`anonymous HTTP registration for ${options.host}`, (state) =>
-      Effect.gen(function* () {
-        yield* state.onboarding().registerPairing({ host: options.host });
-        const entry = yield* requireEntry(state, ref);
-        expect(Option.getOrUndefined(entry.profile)).toMatchObject({
-          httpBaseUrl: options.expectedHttpBaseUrl,
-          wsBaseUrl: options.expectedWsBaseUrl,
-          authorization: "anonymous",
-        });
-        expect(
-          state.host(ref).httpRequests.filter((r) => r.pathname === "/oauth/token"),
-        ).toHaveLength(0);
-        expect(entry.target._tag).toBe("BearerConnectionTarget");
-        if (entry.target._tag === "BearerConnectionTarget") {
-          const storedCredential = state.storage.credentials.get(entry.target.connectionId);
-          expect(storedCredential?._tag).toBe("BearerConnectionCredential");
-          if (storedCredential?._tag === "BearerConnectionCredential") {
-            expect(storedCredential.token).toBe("");
-          }
-        }
-      }),
-    );
-  },
-
   expectPairBlocked(
     ref: HostRef,
     options: {

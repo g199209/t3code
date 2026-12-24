@@ -29,6 +29,16 @@ export function profileMissingError(connectionId: string): ConnectionBlockedErro
   });
 }
 
+export function legacyAnonymousHostError(): ConnectionBlockedError {
+  return new ConnectionBlockedError({
+    reason: "authentication",
+    ...translatableDetail(
+      msg("Update this environment to a version that requires authentication, then reconnect."),
+    ),
+    hop: "server",
+  });
+}
+
 export function credentialMissingError(connectionId: string): ConnectionBlockedError {
   return new ConnectionBlockedError({
     reason: "authentication",

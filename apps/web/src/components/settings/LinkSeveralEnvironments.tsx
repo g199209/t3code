@@ -18,6 +18,7 @@ import { T, useGT, useMessages, plural, part, n } from "gt-react";
 import { useId, useRef, useState } from "react";
 
 import { useEnvironments } from "~/state/environments";
+import { mintPairingCodeOn } from "~/state/peerPairingCode";
 import { peerLinkEnvironment, useLinkableMachines, useLinkBackOffers } from "~/state/peerLinks";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentsWithScope } from "~/state/session";
@@ -60,7 +61,11 @@ export function LinkSeveralEnvironmentsAction({
   );
 }
 
-/** Links the machines this app already reaches in one go. */
+/**
+ * Links the machines this app already reaches in one go. Each pairing code is
+ * minted on its machine and passed straight to the linking environment; none
+ * is ever held in state, shown, or logged.
+ */
 export function LinkSeveralEnvironmentsDialog({
   environmentId,
   open,
@@ -158,6 +163,7 @@ export function LinkSeveralEnvironmentsDialog({
     const results = await runLinkBatch({
       machines: chosen,
       access,
+      mint: mintPairingCodeOn,
       link: async (input) => {
         const result = await link({ environmentId, input });
         return result._tag === "Success"
@@ -358,8 +364,8 @@ export function LinkSeveralEnvironmentsDialog({
                 {gt`${plural(
                   { count: unlisted },
                   {
-                    one: part`${n} machine is unavailable to link.`,
-                    other: part`${n} machines are unavailable to link.`,
+                    one: part`${n} machine needs a pairing code, so it is not listed.`,
+                    other: part`${n} machines need a pairing code, so they are not listed.`,
                   },
                 )}`}
               </p>

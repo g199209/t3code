@@ -43,14 +43,12 @@ type AuthorizeOptions = (
       readonly mode: "bearer";
       readonly bearerToken?: string;
       readonly connectionMethod?: ClientConnectionMethod;
-      readonly expectAnonymous?: boolean;
     }
   | {
       readonly mode: "direct-dpop";
       readonly connectionId?: string;
       readonly expectHttpAuthTag?: "Dpop" | "Bearer";
       readonly expectRenewedFrom?: string;
-      readonly expectAnonymous?: boolean;
     }
   | {
       readonly mode: "dpop";
@@ -350,13 +348,6 @@ export const Auth = {
               connectionMethod: options.connectionMethod ?? "direct",
             }),
             options.expectFailure,
-            (prepared) => {
-              if (options.expectAnonymous === true) {
-                expect(prepared.httpAuthorization).toBeNull();
-                expect(new URL(prepared.socketUrl).protocol).toBe("ws:");
-                expect(new URL(prepared.socketUrl).searchParams.has("wsTicket")).toBe(false);
-              }
-            },
           );
         case "direct-dpop": {
           const connectionId = options.connectionId ?? defaultConnectionId(ref);
@@ -369,11 +360,6 @@ export const Auth = {
             }),
             options.expectFailure,
             (prepared) => {
-              if (options.expectAnonymous === true) {
-                expect(prepared.httpAuthorization).toBeNull();
-                expect(new URL(prepared.socketUrl).protocol).toBe("ws:");
-                expect(new URL(prepared.socketUrl).searchParams.has("wsTicket")).toBe(false);
-              }
               if (options.expectHttpAuthTag !== undefined) {
                 expect(prepared.httpAuthorization?._tag).toBe(options.expectHttpAuthTag);
               }

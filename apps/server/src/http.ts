@@ -704,11 +704,6 @@ export const layerBrowserApiCors = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const devOrigin = config.devUrl?.origin;
-    const devOrigins = [
-      ...(devOrigin ? [devOrigin] : []),
-      ...DESKTOP_RENDERER_ORIGINS,
-      ...config.devAllowedOrigins,
-    ];
     // Credentialed dev requests need explicit Vite/Electron origins; originless desktop/native
     // requests and packaged servers use the non-credentialed wildcard.
     const wildcardCors = HttpMiddleware.cors({
@@ -719,7 +714,7 @@ export const layerBrowserApiCors = Layer.unwrap(
     });
     const devCors = devOrigin
       ? HttpMiddleware.cors({
-          allowedOrigins: devOrigins,
+          allowedOrigins: [devOrigin, ...DESKTOP_RENDERER_ORIGINS, ...config.devAllowedOrigins],
           credentials: true,
           allowedMethods: browserApiCorsAllowedMethods,
           allowedHeaders: browserApiCorsAllowedHeaders,
@@ -735,8 +730,7 @@ export const layerBrowserApiCors = Layer.unwrap(
           const path = request.url.split("?", 1)[0];
           if (path === MCP_HTTP_PATH || path?.startsWith(`${MCP_HTTP_PATH}/up/`)) return httpEffect;
           if (!withDevCors) return withWildcardCors;
-          if (request.headers.origin !== undefined && devOrigins.includes(request.headers.origin))
-            return withDevCors;
+          if (request.headers.origin !== undefined) return withDevCors;
           if (request.method === "OPTIONS") {
             return Effect.map(withWildcardCors, withVaryOrigin);
           }

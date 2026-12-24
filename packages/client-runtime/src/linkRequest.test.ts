@@ -175,21 +175,21 @@ describe("linkedEnvironmentName", () => {
 });
 
 describe("linkableMachines", () => {
-  it("uses the Desktop Hub for both sides of a WSL and SSH link", () => {
+  it("selects only encrypted routes for WSL and SSH peer credentials", () => {
     const wsl = presentation("environment-wsl", "WSL", {
-      reported: ["http://172.26.56.18:3774"],
+      reported: ["http://172.26.56.18:3774", "https://wsl.example.com"],
       saved: ["http://172.26.48.1:3774", "http://127.0.0.1:3774"],
     });
     const ssh = presentation("environment-ssh", "quantlab2");
     const desktopLanForwards = [
       { environmentId: wsl.environmentId, url: "http://10.42.10.1:3774" },
-      { environmentId: ssh.environmentId, url: "http://10.42.10.1:3775" },
+      { environmentId: ssh.environmentId, url: "http://hub.example.ts.net:3775" },
     ];
     const options = { environments: [wsl, ssh], links: [], connect: new Map(), desktopLanForwards };
 
     expect(
       linkableMachines({ ...options, threadEnvironmentId: ssh.environmentId })[0]?.urls,
-    ).toEqual([desktopLanForwards[0]!.url]);
+    ).toEqual(["https://wsl.example.com"]);
     expect(
       linkableMachines({ ...options, threadEnvironmentId: wsl.environmentId })[0]?.urls,
     ).toEqual([desktopLanForwards[1]!.url]);
