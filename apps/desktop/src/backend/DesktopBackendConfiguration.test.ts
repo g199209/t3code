@@ -168,14 +168,16 @@ const withPackagedWslHarness = <A, E, R>(
     const baseDir = yield* fileSystem.makeTempDirectoryScoped({
       prefix: "t3-desktop-backend-config-test-",
     });
-    const archivePath = path.join(baseDir, "wsl-runtime.tar.gz");
+    const archivePath = path.join(baseDir, "linux-runtime.tar.gz");
     const hashPath = `${archivePath}.sha256`;
+    const platformPath = `${archivePath}.platform`;
     const mountedAppRoot = "/mnt/c/app.asar.unpacked";
     const mountedEntryPath = path.join(baseDir, "app.asar.unpacked/apps/server/dist/bin.mjs");
     yield* fileSystem.makeDirectory(path.dirname(mountedEntryPath), { recursive: true });
     yield* fileSystem.writeFileString(mountedEntryPath, "");
     yield* fileSystem.writeFileString(archivePath, "archive");
     yield* fileSystem.writeFileString(hashPath, `${input.archiveHash}\n`);
+    yield* fileSystem.writeFileString(platformPath, "linux-x64\n");
 
     const context = {
       baseDir,
@@ -500,6 +502,65 @@ describe("DesktopBackendConfiguration", () => {
         }),
     );
   });
+
+  it.effect(
+    "readBundledLinuxRuntimeArchive reads linux-runtime sidecars identically on macOS and Windows",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const resourcesPath = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-linux-runtime-read-test-",
+          });
+          const archivePath = path.join(resourcesPath, "linux-runtime.tar.gz");
+          const hashPath = `${archivePath}.sha256`;
+          const platformPath = `${archivePath}.platform`;
+          const digest = "f".repeat(64);
+          yield* fs.writeFileString(archivePath, "archive");
+          yield* fs.writeFileString(hashPath, `${digest}\n`);
+          yield* fs.writeFileString(platformPath, "linux-x64\n");
+
+          const baseEnv = yield* DesktopEnvironment.DesktopEnvironment.pipe(
+            Effect.provide(
+              DesktopEnvironment.layer({
+                dirname: "/Applications/T3 Code.app/Contents/Resources/app.asar/dist-electron",
+                homeDirectory: "/Users/alice",
+                platform: "darwin",
+                processArch: "arm64",
+                appVersion: "0.1.17-homelab.4",
+                appPath: "/Applications/T3 Code.app/Contents/Resources/app.asar",
+                isPackaged: true,
+                resourcesPath,
+                runningUnderArm64Translation: false,
+              }).pipe(
+                Layer.provide(Layer.mergeAll(NodeServices.layer, DesktopConfig.layerTest({}))),
+              ),
+            ),
+          );
+
+          const macRuntime =
+            yield* DesktopBackendConfiguration.readBundledLinuxRuntimeArchive(baseEnv);
+          assert.deepStrictEqual(macRuntime, {
+            path: archivePath,
+            windowsPath: archivePath,
+            runtimeId: `sha256-${digest}`,
+            sha256: digest,
+            platform: "linux-x64",
+          });
+
+          const winRuntime = yield* DesktopBackendConfiguration.readBundledLinuxRuntimeArchive({
+            ...baseEnv,
+            platform: "win32",
+            processArch: "x64",
+          });
+          assert.deepStrictEqual(winRuntime, macRuntime);
+
+          yield* fs.remove(platformPath);
+          assert.isNull(yield* DesktopBackendConfiguration.readBundledLinuxRuntimeArchive(baseEnv));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 
   it.effect("resolveWsl falls back to the mounted runtime when archive staging fails", () => {
     const observedNodePtyRoots: string[] = [];

@@ -33,7 +33,7 @@ import * as Option from "effect/Option";
 import serverPackageJson from "../../../server/package.json" with { type: "json" };
 
 import type * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
-import type { WslRuntimeArchive } from "../wsl/DesktopWslEnvironment.ts";
+import type { BundledLinuxRuntimeArchive } from "../backend/DesktopBackendConfiguration.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 
 import * as DesktopSshPasswordPrompts from "./DesktopSshPasswordPrompts.ts";
@@ -87,7 +87,7 @@ export interface DesktopSshEnvironmentLayerOptions {
 export const resolveDesktopSshCliRunner = (
   environment: DesktopEnvironment.DesktopEnvironment["Service"],
   env: NodeJS.ProcessEnv,
-  bundledRuntime: WslRuntimeArchive | null = null,
+  bundledRuntime: BundledLinuxRuntimeArchive | null = null,
 ): SshTunnel.RemoteT3RunnerOptions => {
   const devRemoteEntryPath = Option.getOrUndefined(environment.devRemoteT3ServerEntryPath);
   if (environment.isDevelopment && devRemoteEntryPath !== undefined) {
@@ -97,14 +97,11 @@ export const resolveDesktopSshCliRunner = (
     };
   }
   const releaseBaseUrl = forkCliReleaseBaseUrl(env[CLI_RELEASE_BASE_URL_ENV]);
-  const arch = environment.processArch;
   const bundledArchive =
-    environment.platform === "win32" &&
-    bundledRuntime !== null &&
-    (arch === "x64" || arch === "arm64")
+    bundledRuntime !== null
       ? {
-          platform: `linux-${arch}` as const,
-          path: bundledRuntime.windowsPath,
+          platform: bundledRuntime.platform,
+          path: bundledRuntime.path,
           sha256: bundledRuntime.sha256,
         }
       : undefined;

@@ -197,6 +197,7 @@ interface BuildCliInput {
   readonly verbose: Option.Option<boolean>;
   readonly mockUpdates: Option.Option<boolean>;
   readonly mockUpdateServerPort: Option.Option<number>;
+  readonly linuxRuntime: Option.Option<string>;
   readonly wslRuntime: Option.Option<string>;
   readonly androidApk: Option.Option<string>;
 }
@@ -732,14 +733,25 @@ export class DesktopBuildNoArtifactsProducedError extends Schema.TaggedError<Des
   }
 }
 
-export class WslRuntimeArchiveMissingError extends Schema.TaggedError<WslRuntimeArchiveMissingError>()(
-  "WslRuntimeArchiveMissingError",
+export class LinuxRuntimeArchiveMissingError extends Schema.TaggedError<LinuxRuntimeArchiveMissingError>()(
+  "LinuxRuntimeArchiveMissingError",
   {
     archivePath: Schema.String,
   },
 ) {
   override get message(): string {
-    return `WSL runtime archive not found at ${this.archivePath}.`;
+    return `Linux runtime archive not found at ${this.archivePath}.`;
+  }
+}
+
+export class LinuxRuntimeArchivePlatformError extends Schema.TaggedError<LinuxRuntimeArchivePlatformError>()(
+  "LinuxRuntimeArchivePlatformError",
+  {
+    archivePath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Could not determine the Linux runtime platform (linux-x64 or linux-arm64) from ${this.archivePath}.`;
   }
 }
 
@@ -774,8 +786,8 @@ const WindowsPackagedPayloadValidationReason = Schema.Literals([
   "sidecar-invalid",
   "unpacked-native-missing",
   "resource-monitor-missing",
-  "wsl-runtime-missing",
-  "wsl-runtime-invalid",
+  "linux-runtime-missing",
+  "linux-runtime-invalid",
   "file-limit-exceeded",
 ]);
 
@@ -800,11 +812,11 @@ export class WindowsPackagedPayloadValidationError extends Schema.TaggedError<Wi
     if (this.reason === "resource-monitor-missing") {
       return "Windows packaged payload is missing the resource monitor executable.";
     }
-    if (this.reason === "wsl-runtime-missing") {
-      return "Windows packaged payload is missing the WSL runtime archive or SHA-256 sidecar.";
+    if (this.reason === "linux-runtime-missing") {
+      return "Windows packaged payload is missing the Linux runtime archive, SHA-256, or platform sidecar.";
     }
-    if (this.reason === "wsl-runtime-invalid") {
-      return "Windows packaged payload contains an invalid WSL runtime archive.";
+    if (this.reason === "linux-runtime-invalid") {
+      return "Windows packaged payload contains an invalid Linux runtime archive.";
     }
     if (this.reason === "sidecar-invalid") {
       return "Windows packaged payload contains an invalid server.asar sidecar.";
@@ -983,7 +995,7 @@ interface ResolvedBuildOptions {
   readonly verbose: boolean;
   readonly mockUpdates: boolean;
   readonly mockUpdateServerPort: number | undefined;
-  readonly wslRuntime: string | undefined;
+  readonly linuxRuntime: string | undefined;
   readonly androidApk: string | undefined;
 }
 
@@ -1026,8 +1038,9 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/prod-resources/apple-speech/**/*",
   "!apps/desktop/prod-resources/windows-server",
   "!apps/desktop/prod-resources/windows-server/**/*",
-  "!apps/desktop/prod-resources/wsl-runtime.tar.gz",
-  "!apps/desktop/prod-resources/wsl-runtime.tar.gz.sha256",
+  "!apps/desktop/prod-resources/linux-runtime.tar.gz",
+  "!apps/desktop/prod-resources/linux-runtime.tar.gz.sha256",
+  "!apps/desktop/prod-resources/linux-runtime.tar.gz.platform",
   `!apps/desktop/prod-resources/${ANDROID_UPDATE_RESOURCE_DIRECTORY}/**`,
   "!apps/desktop/gnome-extension",
   "!apps/desktop/gnome-extension/**/*",
@@ -1099,25 +1112,42 @@ export const WINDOWS_SERVER_EXTRA_RESOURCES = [
     filter: [WINDOWS_SERVER_ASAR_RESOURCE, `${WINDOWS_SERVER_ASAR_RESOURCE}.unpacked/**/*`],
   },
 ] as const;
-export const WSL_RUNTIME_ARCHIVE_NAME = "wsl-runtime.tar.gz";
-export const WSL_RUNTIME_ARCHIVE_HASH_NAME = `${WSL_RUNTIME_ARCHIVE_NAME}.sha256`;
-export const WSL_RUNTIME_ARCHIVE_EXTRA_RESOURCE = {
-  from: `apps/desktop/prod-resources/${WSL_RUNTIME_ARCHIVE_NAME}`,
-  to: WSL_RUNTIME_ARCHIVE_NAME,
+export const LINUX_RUNTIME_ARCHIVE_NAME = "linux-runtime.tar.gz";
+export const LINUX_RUNTIME_ARCHIVE_HASH_NAME = `${LINUX_RUNTIME_ARCHIVE_NAME}.sha256`;
+export const LINUX_RUNTIME_ARCHIVE_PLATFORM_NAME = `${LINUX_RUNTIME_ARCHIVE_NAME}.platform`;
+export const LINUX_RUNTIME_ARCHIVE_EXTRA_RESOURCE = {
+  from: `apps/desktop/prod-resources/${LINUX_RUNTIME_ARCHIVE_NAME}`,
+  to: LINUX_RUNTIME_ARCHIVE_NAME,
 } as const;
-export const WSL_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE = {
-  from: `apps/desktop/prod-resources/${WSL_RUNTIME_ARCHIVE_HASH_NAME}`,
-  to: WSL_RUNTIME_ARCHIVE_HASH_NAME,
+export const LINUX_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE = {
+  from: `apps/desktop/prod-resources/${LINUX_RUNTIME_ARCHIVE_HASH_NAME}`,
+  to: LINUX_RUNTIME_ARCHIVE_HASH_NAME,
+} as const;
+export const LINUX_RUNTIME_ARCHIVE_PLATFORM_EXTRA_RESOURCE = {
+  from: `apps/desktop/prod-resources/${LINUX_RUNTIME_ARCHIVE_PLATFORM_NAME}`,
+  to: LINUX_RUNTIME_ARCHIVE_PLATFORM_NAME,
 } as const;
 
-export const bundlesWslRuntime = (input: {
+export type BundledLinuxRuntimePlatform = "linux-x64" | "linux-arm64";
+
+export const parseLinuxRuntimeArchivePlatform = (
+  value: string,
+): BundledLinuxRuntimePlatform | null => {
+  const match = /(?:^|-)linux-(x64|arm64)(?:\.tar\.gz)?$/i.exec(value.trim());
+  if (match === null) return null;
+  return `linux-${match[1]!.toLowerCase()}` as BundledLinuxRuntimePlatform;
+};
+
+export const bundlesLinuxRuntime = (input: {
   readonly platform: typeof BuildPlatform.Type;
   readonly runtimeArchivePath: string | undefined;
-}): boolean => input.platform === "win" && input.runtimeArchivePath !== undefined;
+}): boolean =>
+  (input.platform === "win" || input.platform === "mac") && input.runtimeArchivePath !== undefined;
 
-export const WSL_RUNTIME_EXTRA_RESOURCES = [
-  WSL_RUNTIME_ARCHIVE_EXTRA_RESOURCE,
-  WSL_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE,
+export const LINUX_RUNTIME_EXTRA_RESOURCES = [
+  LINUX_RUNTIME_ARCHIVE_EXTRA_RESOURCE,
+  LINUX_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE,
+  LINUX_RUNTIME_ARCHIVE_PLATFORM_EXTRA_RESOURCE,
 ] as const;
 const ANDROID_UPDATE_EXTRA_RESOURCE = {
   from: `apps/desktop/prod-resources/${ANDROID_UPDATE_RESOURCE_DIRECTORY}`,
@@ -1795,6 +1825,7 @@ const BuildEnvConfig = Config.all({
   verbose: Config.Boolean("T3CODE_DESKTOP_VERBOSE").pipe(Config.withDefault(false)),
   mockUpdates: Config.Boolean("T3CODE_DESKTOP_MOCK_UPDATES").pipe(Config.withDefault(false)),
   mockUpdateServerPort: Config.String("T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT").pipe(Config.option),
+  linuxRuntime: Config.String("T3CODE_DESKTOP_LINUX_RUNTIME").pipe(Config.option),
   wslRuntime: Config.String("T3CODE_DESKTOP_WSL_RUNTIME").pipe(Config.option),
   androidApk: Config.String("T3CODE_DESKTOP_ANDROID_APK").pipe(Config.option),
 });
@@ -1896,8 +1927,11 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
           ),
         ));
 
-  const wslRuntime =
-    Option.getOrUndefined(input.wslRuntime) ?? Option.getOrUndefined(env.wslRuntime);
+  const linuxRuntime =
+    Option.getOrUndefined(input.linuxRuntime) ??
+    Option.getOrUndefined(input.wslRuntime) ??
+    Option.getOrUndefined(env.linuxRuntime) ??
+    Option.getOrUndefined(env.wslRuntime);
   const androidApk =
     Option.getOrUndefined(input.androidApk) ?? Option.getOrUndefined(env.androidApk);
   if (androidApk !== undefined && platform !== "win") {
@@ -1918,7 +1952,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     verbose,
     mockUpdates,
     mockUpdateServerPort,
-    wslRuntime,
+    linuxRuntime,
     androidApk: androidApk === undefined ? undefined : path.resolve(repoRoot, androidApk),
   } satisfies ResolvedBuildOptions;
 });
@@ -2180,7 +2214,10 @@ function windowsVswherePrerequisiteScript(arch: typeof BuildArch.Type): string {
 }
 
 export const preflightWindowsDesktopBuild = Effect.fn("preflightWindowsDesktopBuild")(
-  function* (input: { readonly arch: typeof BuildArch.Type; readonly bundlesWslRuntime: boolean }) {
+  function* (input: {
+    readonly arch: typeof BuildArch.Type;
+    readonly bundlesLinuxRuntime: boolean;
+  }) {
     const rustTarget = resolveResourceMonitorRustTargets("win", input.arch)[0]!;
     const reuseResourceMonitor = yield* Config.Boolean(
       "T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR",
@@ -2207,7 +2244,7 @@ export const preflightWindowsDesktopBuild = Effect.fn("preflightWindowsDesktopBu
               ]),
               "Visual Studio Build Tools",
             ),
-        tar: input.bundlesWslRuntime
+        tar: input.bundlesLinuxRuntime
           ? desktopBuildProbeSucceeds(ChildProcess.make("tar.exe", ["--version"]), "tar")
           : Effect.succeed(true),
       },
@@ -2971,7 +3008,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         readonly provisioningProfilePath: string;
       }
     | undefined,
-  wslRuntimeBundled = false,
+  linuxRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
   officeUnpack: readonly string[] = [],
   androidUpdateBundled = false,
@@ -3018,7 +3055,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
-      ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
+      ...(linuxRuntimeBundled ? LINUX_RUNTIME_EXTRA_RESOURCES : []),
       ...(platform === "win" && androidUpdateBundled ? [ANDROID_UPDATE_EXTRA_RESOURCE] : []),
     ],
   };
@@ -3231,10 +3268,12 @@ const assertPlatformBuildResources = Effect.fn("assertPlatformBuildResources")(f
 });
 
 // The digest verifies extraction and names the cache; hash the exact archive bytes that ship.
-export const stageWslRuntimeArchive = Effect.fn("stageWslRuntimeArchive")(function* (input: {
+export const stageLinuxRuntimeArchive = Effect.fn("stageLinuxRuntimeArchive")(function* (input: {
   readonly sourceArchivePath: string;
   readonly archivePath: string;
   readonly hashPath: string;
+  readonly platformPath: string;
+  readonly platform?: BundledLinuxRuntimePlatform;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -3242,7 +3281,12 @@ export const stageWslRuntimeArchive = Effect.fn("stageWslRuntimeArchive")(functi
     .exists(input.sourceArchivePath)
     .pipe(Effect.orElseSucceed(() => false));
   if (!sourceExists) {
-    return yield* new WslRuntimeArchiveMissingError({ archivePath: input.sourceArchivePath });
+    return yield* new LinuxRuntimeArchiveMissingError({ archivePath: input.sourceArchivePath });
+  }
+  const resolvedPlatform =
+    input.platform ?? parseLinuxRuntimeArchivePlatform(path.basename(input.sourceArchivePath));
+  if (resolvedPlatform === null) {
+    return yield* new LinuxRuntimeArchivePlatformError({ archivePath: input.sourceArchivePath });
   }
   yield* fs.makeDirectory(path.dirname(input.archivePath), { recursive: true });
   yield* fs.copyFile(input.sourceArchivePath, input.archivePath);
@@ -3252,7 +3296,10 @@ export const stageWslRuntimeArchive = Effect.fn("stageWslRuntimeArchive")(functi
     .pipe(Stream.runForEach((chunk) => Effect.sync(() => hash.update(chunk))));
   const digest = hash.digest("hex");
   yield* fs.writeFileString(input.hashPath, `${digest}\n`);
-  yield* Effect.log(`[desktop-artifact] Staged WSL runtime archive at ${input.archivePath}.`);
+  yield* fs.writeFileString(input.platformPath, `${resolvedPlatform}\n`);
+  yield* Effect.log(
+    `[desktop-artifact] Staged Linux runtime archive (${resolvedPlatform}) at ${input.archivePath}.`,
+  );
 });
 
 const decodeAndroidUpdateRelease = Schema.decodeUnknownEffect(AndroidUpdateRelease);
@@ -3330,11 +3377,11 @@ const stageAndroidUpdate = Effect.fn("stageAndroidUpdate")(function* (input: {
   return release;
 });
 
-// Match cliArchiveStem without its circular import. WSL uses the Windows host's architecture.
-export const wslRuntimeArchiveStem = (version: string, arch: typeof BuildArch.Type): string =>
+// Match cliArchiveStem without its circular import.
+export const linuxRuntimeArchiveStem = (version: string, arch: typeof BuildArch.Type): string =>
   `t3-${version}-linux-${arch}`;
 
-export const parseWslRuntimeArchiveMembers = (listing: string): ReadonlyArray<string> =>
+export const parseLinuxRuntimeArchiveMembers = (listing: string): ReadonlyArray<string> =>
   listing
     .split(/\r?\n/)
     .map((member) => member.replace(/^\.\//, "").replace(/\/$/, ""))
@@ -3627,7 +3674,7 @@ export const validateWindowsPackagedPayload = Effect.fn(
   readonly appExecutableName: string;
   readonly targetArch: typeof BuildArch.Type;
   readonly appVersion: string;
-  readonly expectWslRuntime?: boolean;
+  readonly expectLinuxRuntime?: boolean;
   readonly fileLimit?: number;
   readonly verbose?: boolean;
 }) {
@@ -3724,76 +3771,81 @@ export const validateWindowsPackagedPayload = Effect.fn(
     });
   }
 
-  const wslArchivePath = path.join(resourcesDir, WSL_RUNTIME_ARCHIVE_NAME);
-  const wslArchiveHashPath = path.join(resourcesDir, WSL_RUNTIME_ARCHIVE_HASH_NAME);
-  const [hasWslArchive, hasWslArchiveHash] = yield* Effect.all([
-    isFile(wslArchivePath),
-    isFile(wslArchiveHashPath),
+  const linuxArchivePath = path.join(resourcesDir, LINUX_RUNTIME_ARCHIVE_NAME);
+  const linuxArchiveHashPath = path.join(resourcesDir, LINUX_RUNTIME_ARCHIVE_HASH_NAME);
+  const linuxArchivePlatformPath = path.join(resourcesDir, LINUX_RUNTIME_ARCHIVE_PLATFORM_NAME);
+  const [hasLinuxArchive, hasLinuxArchiveHash, hasLinuxArchivePlatform] = yield* Effect.all([
+    isFile(linuxArchivePath),
+    isFile(linuxArchiveHashPath),
+    isFile(linuxArchivePlatformPath),
   ]);
-  if (input.expectWslRuntime === true && (!hasWslArchive || !hasWslArchiveHash)) {
+  const hasAnyLinuxRuntimeFile = hasLinuxArchive || hasLinuxArchiveHash || hasLinuxArchivePlatform;
+  const hasAllLinuxRuntimeFiles = hasLinuxArchive && hasLinuxArchiveHash && hasLinuxArchivePlatform;
+  if ((input.expectLinuxRuntime === true || hasAnyLinuxRuntimeFile) && !hasAllLinuxRuntimeFiles) {
     return yield* new WindowsPackagedPayloadValidationError({
-      reason: "wsl-runtime-missing",
+      reason: "linux-runtime-missing",
       packagedAppDir,
       missingFiles: [
-        ...(hasWslArchive ? [] : [WSL_RUNTIME_ARCHIVE_NAME]),
-        ...(hasWslArchiveHash ? [] : [WSL_RUNTIME_ARCHIVE_HASH_NAME]),
+        ...(hasLinuxArchive ? [] : [LINUX_RUNTIME_ARCHIVE_NAME]),
+        ...(hasLinuxArchiveHash ? [] : [LINUX_RUNTIME_ARCHIVE_HASH_NAME]),
+        ...(hasLinuxArchivePlatform ? [] : [LINUX_RUNTIME_ARCHIVE_PLATFORM_NAME]),
       ],
     });
   }
-  if (hasWslArchive !== hasWslArchiveHash) {
-    return yield* new WindowsPackagedPayloadValidationError({
-      reason: "wsl-runtime-missing",
-      packagedAppDir,
-      missingFiles: [hasWslArchive ? WSL_RUNTIME_ARCHIVE_HASH_NAME : WSL_RUNTIME_ARCHIVE_NAME],
-    });
-  }
-  if (hasWslArchive && hasWslArchiveHash) {
-    const invalidWslRuntime = (cause: unknown) =>
+  if (hasAllLinuxRuntimeFiles) {
+    const invalidLinuxRuntime = (cause: unknown) =>
       new WindowsPackagedPayloadValidationError({
-        reason: "wsl-runtime-invalid",
+        reason: "linux-runtime-invalid",
         packagedAppDir,
         cause,
       });
     const recordedHash = yield* fs
-      .readFileString(wslArchiveHashPath)
-      .pipe(Effect.mapError(invalidWslRuntime));
+      .readFileString(linuxArchiveHashPath)
+      .pipe(Effect.mapError(invalidLinuxRuntime));
     const expectedHash = recordedHash.trim().toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(expectedHash)) {
-      return yield* invalidWslRuntime(new Error("invalid WSL runtime SHA-256 sidecar"));
+      return yield* invalidLinuxRuntime(new Error("invalid Linux runtime SHA-256 sidecar"));
     }
+    const recordedPlatform = parseLinuxRuntimeArchivePlatform(
+      yield* fs.readFileString(linuxArchivePlatformPath).pipe(Effect.mapError(invalidLinuxRuntime)),
+    );
+    if (recordedPlatform === null) {
+      return yield* invalidLinuxRuntime(new Error("invalid Linux runtime platform sidecar"));
+    }
+    const runtimeArch = recordedPlatform === "linux-arm64" ? "arm64" : "x64";
     const archiveHash = NodeCrypto.createHash("sha256");
-    yield* fs.stream(wslArchivePath).pipe(
+    yield* fs.stream(linuxArchivePath).pipe(
       Stream.runForEach((chunk) => Effect.sync(() => archiveHash.update(chunk))),
-      Effect.mapError(invalidWslRuntime),
+      Effect.mapError(invalidLinuxRuntime),
     );
     const actualHash = archiveHash.digest("hex");
     if (actualHash !== expectedHash) {
-      return yield* invalidWslRuntime(
-        new Error(`WSL runtime SHA-256 mismatch: expected ${expectedHash}, got ${actualHash}`),
+      return yield* invalidLinuxRuntime(
+        new Error(`Linux runtime SHA-256 mismatch: expected ${expectedHash}, got ${actualHash}`),
       );
     }
 
     const listing = yield* spawnAndCollectOutput(
-      ChildProcess.make("tar", ["-tzf", WSL_RUNTIME_ARCHIVE_NAME], {
+      ChildProcess.make("tar", ["-tzf", LINUX_RUNTIME_ARCHIVE_NAME], {
         cwd: resourcesDir,
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
       }),
-    ).pipe(Effect.mapError(invalidWslRuntime));
+    ).pipe(Effect.mapError(invalidLinuxRuntime));
     if (listing.exitCode !== 0) {
-      return yield* invalidWslRuntime(
-        new Error(`tar could not list WSL runtime archive: ${listing.stderr.trim()}`),
+      return yield* invalidLinuxRuntime(
+        new Error(`tar could not list Linux runtime archive: ${listing.stderr.trim()}`),
       );
     }
-    const members = parseWslRuntimeArchiveMembers(listing.stdout);
-    // The WSL installer finds t3 under the archive's single stem-named directory.
-    const stem = wslRuntimeArchiveStem(input.appVersion, input.targetArch);
+    const members = parseLinuxRuntimeArchiveMembers(listing.stdout);
+    // The installer finds t3 under the archive's single stem-named directory.
+    const stem = linuxRuntimeArchiveStem(input.appVersion, runtimeArch);
     const topLevel = new Set(members.map((member) => member.split("/")[0]));
     if (topLevel.size !== 1 || !topLevel.has(stem)) {
-      return yield* invalidWslRuntime(
+      return yield* invalidLinuxRuntime(
         new Error(
-          `WSL runtime archive must contain a single top-level directory ${stem}, found ${[...topLevel].join(", ") || "nothing"}`,
+          `Linux runtime archive must contain a single top-level directory ${stem}, found ${[...topLevel].join(", ") || "nothing"}`,
         ),
       );
     }
@@ -3801,23 +3853,23 @@ export const validateWindowsPackagedPayload = Effect.fn(
     const missingMembers = requiredMembers.filter((member) => !members.includes(member));
     const ptyCandidates = [
       `${stem}/node_modules/node-pty/build/Release/pty.node`,
-      `${stem}/node_modules/node-pty/prebuilds/linux-${input.targetArch}/pty.node`,
+      `${stem}/node_modules/node-pty/prebuilds/linux-${runtimeArch}/pty.node`,
     ];
     if (!ptyCandidates.some((member) => members.includes(member))) {
       missingMembers.push(...ptyCandidates);
     }
     if (missingMembers.length > 0) {
       return yield* new WindowsPackagedPayloadValidationError({
-        reason: "wsl-runtime-invalid",
+        reason: "linux-runtime-invalid",
         packagedAppDir,
         missingFiles: missingMembers,
-        cause: new Error("WSL runtime archive is not a Linux CLI release archive"),
+        cause: new Error("Linux runtime archive is not a Linux CLI release archive"),
       });
     }
     const bundleEntry = members.find((member) => member.endsWith("/bin.mjs"));
     if (bundleEntry !== undefined) {
-      return yield* invalidWslRuntime(
-        new Error(`WSL runtime archive contains a server bundle entry ${bundleEntry}`),
+      return yield* invalidLinuxRuntime(
+        new Error(`Linux runtime archive contains a server bundle entry ${bundleEntry}`),
       );
     }
   }
@@ -4036,9 +4088,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   if (!buildOnly && hostPlatform === "win32" && options.platform === "win") {
     yield* preflightWindowsDesktopBuild({
       arch: options.arch,
-      bundlesWslRuntime: bundlesWslRuntime({
+      bundlesLinuxRuntime: bundlesLinuxRuntime({
         platform: options.platform,
-        runtimeArchivePath: options.wslRuntime,
+        runtimeArchivePath: options.linuxRuntime,
       }),
     });
   }
@@ -4353,7 +4405,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
             provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
           }
         : undefined,
-      bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
+      bundlesLinuxRuntime({
+        platform: options.platform,
+        runtimeArchivePath: options.linuxRuntime,
+      }),
       options.arch,
       options.platform === "mac" ? yield* macOfficeUnpackPatterns(repoRoot, stageAppDir) : [],
       options.androidApk !== undefined,
@@ -4423,13 +4478,14 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     path.join(stageProdResourcesDir, "cursor-sdk"),
   );
   if (
-    options.wslRuntime !== undefined &&
-    bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime })
+    options.linuxRuntime !== undefined &&
+    bundlesLinuxRuntime({ platform: options.platform, runtimeArchivePath: options.linuxRuntime })
   ) {
-    yield* stageWslRuntimeArchive({
-      sourceArchivePath: options.wslRuntime,
-      archivePath: path.join(stageAppDir, WSL_RUNTIME_ARCHIVE_EXTRA_RESOURCE.from),
-      hashPath: path.join(stageAppDir, WSL_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE.from),
+    yield* stageLinuxRuntimeArchive({
+      sourceArchivePath: options.linuxRuntime,
+      archivePath: path.join(stageAppDir, LINUX_RUNTIME_ARCHIVE_EXTRA_RESOURCE.from),
+      hashPath: path.join(stageAppDir, LINUX_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE.from),
+      platformPath: path.join(stageAppDir, LINUX_RUNTIME_ARCHIVE_PLATFORM_EXTRA_RESOURCE.from),
     });
   }
   if (options.androidApk !== undefined) {
@@ -4536,9 +4592,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       appExecutableName: `${resolveDesktopProductName(appVersion)}.exe`,
       targetArch: options.arch,
       appVersion,
-      expectWslRuntime: bundlesWslRuntime({
+      expectLinuxRuntime: bundlesLinuxRuntime({
         platform: options.platform,
-        runtimeArchivePath: options.wslRuntime,
+        runtimeArchivePath: options.linuxRuntime,
       }),
       verbose: options.verbose,
     });
@@ -4667,9 +4723,15 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
     Flag.withDescription("Mock update server port (env: T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT)."),
     Flag.optional,
   ),
+  linuxRuntime: Flag.String("linux-runtime").pipe(
+    Flag.withDescription(
+      "Path to the Linux CLI release archive (t3-<version>-linux-x64.tar.gz) to embed in Windows or macOS builds (env: T3CODE_DESKTOP_LINUX_RUNTIME).",
+    ),
+    Flag.optional,
+  ),
   wslRuntime: Flag.String("wsl-runtime").pipe(
     Flag.withDescription(
-      "Path to the Linux CLI release archive (t3-<version>-linux-x64.tar.gz) to embed as the WSL runtime of a Windows build (env: T3CODE_DESKTOP_WSL_RUNTIME).",
+      "Compatibility alias for --linux-runtime (env: T3CODE_DESKTOP_WSL_RUNTIME).",
     ),
     Flag.optional,
   ),

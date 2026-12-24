@@ -30,26 +30,52 @@ const packagedEnvironment = DesktopEnvironment.DesktopEnvironment.pipe(
 );
 
 describe("resolveDesktopSshCliRunner", () => {
-  it.effect.each(["x64", "arm64"] as const)(
-    "uses the bundled Linux runtime on Windows %s",
-    (processArch) =>
+  it.effect.each([
+    {
+      hostPlatform: "win32" as const,
+      hostArch: "x64" as const,
+      runtimePlatform: "linux-x64" as const,
+      archivePath: "C:\\Program Files\\T3 Code\\resources\\linux-runtime.tar.gz",
+    },
+    {
+      hostPlatform: "win32" as const,
+      hostArch: "arm64" as const,
+      runtimePlatform: "linux-x64" as const,
+      archivePath: "C:\\Program Files\\T3 Code\\resources\\linux-runtime.tar.gz",
+    },
+    {
+      hostPlatform: "darwin" as const,
+      hostArch: "arm64" as const,
+      runtimePlatform: "linux-x64" as const,
+      archivePath: "/Applications/T3 Code.app/Contents/Resources/linux-runtime.tar.gz",
+    },
+    {
+      hostPlatform: "darwin" as const,
+      hostArch: "arm64" as const,
+      runtimePlatform: "linux-arm64" as const,
+      archivePath: "/Applications/T3 Code.app/Contents/Resources/linux-runtime.tar.gz",
+    },
+  ])(
+    "uses the bundled $runtimePlatform runtime on $hostPlatform $hostArch",
+    ({ hostPlatform, hostArch, runtimePlatform, archivePath }) =>
       Effect.gen(function* () {
         const environment = yield* packagedEnvironment;
         const sha256 = "a".repeat(64);
-        const windowsPath = "C:\\Program Files\\T3 Code\\resources\\wsl-runtime.tar.gz";
         const runner = resolveDesktopSshCliRunner(
-          { ...environment, platform: "win32", processArch },
+          { ...environment, platform: hostPlatform, processArch: hostArch },
           {},
           {
-            windowsPath,
+            path: archivePath,
+            windowsPath: archivePath,
             sha256,
             runtimeId: `sha256-${sha256}`,
+            platform: runtimePlatform,
           },
         );
         assert.deepStrictEqual(runner, {
           archiveVersion: "0.0.22",
           allowArchiveDownload: false,
-          bundledArchive: { platform: `linux-${processArch}`, path: windowsPath, sha256 },
+          bundledArchive: { platform: runtimePlatform, path: archivePath, sha256 },
         });
       }),
   );

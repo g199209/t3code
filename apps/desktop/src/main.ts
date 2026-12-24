@@ -124,9 +124,7 @@ const layerDesktopSshEnvironment = Layer.unwrap(
     const env = yield* HostProcess.Environment;
     const wsl = yield* DesktopWslEnvironment.DesktopWslEnvironment;
     const bundledRuntime =
-      environment.platform === "win32"
-        ? yield* DesktopBackendConfiguration.readBundledWslRuntimeArchive(environment)
-        : null;
+      yield* DesktopBackendConfiguration.readBundledLinuxRuntimeArchive(environment);
     return DesktopSshEnvironment.layer({
       // Per connect: the login shell's environment is installed after this layer is built.
       resolveCliRunner: Effect.sync(() => {
@@ -135,7 +133,7 @@ const layerDesktopSshEnvironment = Layer.unwrap(
           env,
           bundledRuntime,
         );
-        if (runner.bundledArchive === undefined) return runner;
+        if (runner.bundledArchive === undefined || environment.platform !== "win32") return runner;
         return {
           ...runner,
           bundledArchive: { ...runner.bundledArchive, upload: makeWslBundledRuntimeUpload(wsl) },

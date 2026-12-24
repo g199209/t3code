@@ -320,28 +320,47 @@ interface WslPreflightFailure {
 }
 
 const WSL_TRANSIENT_PREFLIGHT_RETRY_LIMIT = 12;
-const WSL_RUNTIME_ARCHIVE_NAME = "wsl-runtime.tar.gz";
-const WSL_RUNTIME_ARCHIVE_HASH_NAME = `${WSL_RUNTIME_ARCHIVE_NAME}.sha256`;
+export const LINUX_RUNTIME_ARCHIVE_NAME = "linux-runtime.tar.gz";
+export const LINUX_RUNTIME_ARCHIVE_HASH_NAME = `${LINUX_RUNTIME_ARCHIVE_NAME}.sha256`;
+export const LINUX_RUNTIME_ARCHIVE_PLATFORM_NAME = `${LINUX_RUNTIME_ARCHIVE_NAME}.platform`;
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
 
-const parseWslRuntimeArchiveHash = (value: string): string | null => {
+export type BundledLinuxRuntimePlatform = "linux-x64" | "linux-arm64";
+
+export interface BundledLinuxRuntimeArchive extends DesktopWslEnvironment.WslRuntimeArchive {
+  readonly path: string;
+  readonly platform: BundledLinuxRuntimePlatform;
+}
+
+const parseLinuxRuntimeArchiveHash = (value: string): string | null => {
   const trimmed = value.trim();
   return SHA256_HEX_PATTERN.test(trimmed) ? trimmed.toLowerCase() : null;
 };
 
-export const readBundledWslRuntimeArchive = Effect.fn("desktop.readBundledWslRuntimeArchive")(
-  function* (environment: DesktopEnvironment.DesktopEnvironment["Service"]) {
+const parseLinuxRuntimeArchivePlatform = (value: string): BundledLinuxRuntimePlatform | null => {
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed === "linux-x64" || trimmed === "linux-arm64") return trimmed;
+  return null;
+};
+
+export const readBundledLinuxRuntimeArchive = Effect.fn("desktop.readBundledLinuxRuntimeArchive")(
+  function* (
+    environment: DesktopEnvironment.DesktopEnvironment["Service"],
+  ): Effect.fn.Return<BundledLinuxRuntimeArchive | null, never, FileSystem.FileSystem> {
     if (!environment.isPackaged) return null;
     const fileSystem = yield* FileSystem.FileSystem;
-    const windowsPath = environment.path.join(environment.resourcesPath, WSL_RUNTIME_ARCHIVE_NAME);
-    if (!(yield* fileSystem.exists(windowsPath).pipe(Effect.orElseSucceed(() => false))))
+    const archivePath = environment.path.join(
+      environment.resourcesPath,
+      LINUX_RUNTIME_ARCHIVE_NAME,
+    );
+    if (!(yield* fileSystem.exists(archivePath).pipe(Effect.orElseSucceed(() => false))))
       return null;
     const hashPath = environment.path.join(
       environment.resourcesPath,
-      WSL_RUNTIME_ARCHIVE_HASH_NAME,
+      LINUX_RUNTIME_ARCHIVE_HASH_NAME,
     );
     const sha256 = yield* fileSystem.readFileString(hashPath).pipe(
-      Effect.map(parseWslRuntimeArchiveHash),
+      Effect.map(parseLinuxRuntimeArchiveHash),
       Effect.orElseSucceed(() => null),
     );
     if (sha256 === null) {
@@ -351,11 +370,28 @@ export const readBundledWslRuntimeArchive = Effect.fn("desktop.readBundledWslRun
       );
       return null;
     }
+    const platformPath = environment.path.join(
+      environment.resourcesPath,
+      LINUX_RUNTIME_ARCHIVE_PLATFORM_NAME,
+    );
+    const platform = yield* fileSystem.readFileString(platformPath).pipe(
+      Effect.map(parseLinuxRuntimeArchivePlatform),
+      Effect.orElseSucceed(() => null),
+    );
+    if (platform === null) {
+      yield* Effect.logWarning(
+        "Ignoring a bundled Linux runtime with a missing or invalid platform sidecar.",
+        { platformPath },
+      );
+      return null;
+    }
     return {
-      windowsPath,
+      path: archivePath,
+      windowsPath: archivePath,
       runtimeId: `sha256-${sha256}`,
       sha256,
-    } satisfies DesktopWslEnvironment.WslRuntimeArchive;
+      platform,
+    } satisfies BundledLinuxRuntimeArchive;
   },
 );
 
@@ -671,7 +707,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   const preflight = wslAvailable
     ? yield* runWslPreflight({
         distro: input.distro,
-        runtimeArchive: yield* readBundledWslRuntimeArchive(environment),
+        runtimeArchive: yield* readBundledLinuxRuntimeArchive(environment),
         allowBuild: !environment.isPackaged,
       })
     : ({
