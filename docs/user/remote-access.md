@@ -1,6 +1,18 @@
 # Remote access
 
-Use T3 Code from Android, a browser or another desktop while your agents run on a host computer or server. The host must stay awake and running while you work.
+Use T3 Code from Android, iOS, a browser or another desktop while your agents run on a host computer or server. The host must stay awake and running while you work.
+
+## Pair a phone with Desktop Hub
+
+1. Keep Desktop running. Connect the SSH and WSL environments you want on your phone. Turn on **Settings → Sharing & access → Network access** to include the local server.
+2. Choose **Settings → Sharing & access → Mobile devices → Pair new device**. Only scan the QR code on a trusted device. It works once for five minutes.
+3. On Android or iOS, open **Settings → Environments → Add environment**, scan the code and tap the checkmark. Allow camera and local network access if prompted.
+
+Pairing authorizes the phone for all current and future shared environments on this Desktop, including terminal and file access. The phone checks for changes on launch, on return to the foreground and every 30 seconds while active. To remove a phone, choose **Revoke** under **Mobile devices**. The Hub immediately stops issuing sessions to that phone and retries revocation for offline environments when they return.
+
+For an Android upgrade, install the new APK over the old one using the same application ID and signing key. Keep the app data and saved environments. Scan once through **Add environment**. Existing records match by environment ID. Leave offline hosts in the list so they can be authorized when available.
+
+The phone needs a route to the Desktop LAN address on TCP 38658 for enrollment and discovery, plus each shared environment's port for its own session. Use a trusted LAN or VPN. Hub messages are encrypted, but a forwarded HTTP connection carries thread content without TLS. If the Desktop address changes, scan a fresh code.
 
 ## Connect from Desktop or a browser
 

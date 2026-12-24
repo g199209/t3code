@@ -508,6 +508,36 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle(
+        "mobileSession",
+        Effect.fn("environment.auth.mobileSession")(
+          function* (args) {
+            yield* annotateEnvironmentRequest(args.endpoint.identifier);
+            const session = yield* requireEnvironmentScope(AuthAccessWriteScope);
+            if (args.payload.action.type === "issue") {
+              for (const scope of AuthStandardClientScopes) {
+                if (!session.scopes.has(scope)) return yield* failEnvironmentScopeRequired(scope);
+              }
+            }
+            yield* appendCredentialResponseHeaders;
+            return yield* serverAuth.mobileSession(args.payload, session.sessionId);
+          },
+          Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
+            failEnvironmentAuthInvalid(
+              EnvironmentAuth.serverAuthCredentialReason(error),
+              EnvironmentAuth.serverAuthDpopFailureReason(error),
+              EnvironmentAuth.serverAuthCredentialFailureReason(error),
+            ),
+          ),
+          Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
+            failEnvironmentInternal("pairing_credential_issuance_failed", error),
+          ),
+          Effect.catchTags({
+            ManagedPolicyRefusedError: (error) =>
+              Effect.fail(new EnvironmentHttpForbiddenError({ message: error.message })),
+          }),
+        ),
+      )
+      .handle(
         "pairingCredential",
         Effect.fn("environment.auth.pairingCredential")(
           function* (args) {

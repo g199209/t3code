@@ -132,7 +132,7 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
 
 import { ConnectionsNewRouteScreen } from "./ConnectionsNewRouteScreen";
 
-it("strips pairing tokens when pasting a link and does not render a pairing code input", () => {
+it("splits a pasted pairing link and preserves the code during address edits", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal("__DEV__", false);
   harness.pendingConnectionError = null;
@@ -142,8 +142,7 @@ it("strips pairing tokens when pasting a link and does not render a pairing code
   try {
     act(() => root.render(<ConnectionsNewRouteScreen route={{ params: undefined }} />));
     const address = container.querySelector<HTMLInputElement>('input[aria-label="Address"]')!;
-    const code = container.querySelector<HTMLInputElement>('input[aria-label="Code"]');
-    expect(code).toBeNull();
+    const code = container.querySelector<HTMLInputElement>('input[aria-label="Code"]')!;
     const enter = (input: HTMLInputElement, value: string) => {
       act(() => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
@@ -154,16 +153,16 @@ it("strips pairing tokens when pasting a link and does not render a pairing code
       });
     };
 
+    enter(code, "manual-code");
     enter(address, "  http://100.82.53.91:3773/pair#token=test-pairing-code\n");
     expect(address.value).toBe("http://100.82.53.91:3773");
+    expect(code.value).toBe("test-pairing-code");
 
-    for (const [value, expected] of [
-      ["", ""],
-      ["100.82.53.92:3773", "100.82.53.92:3773"],
-      ["http://100.82.53.92:3773/", "http://100.82.53.92:3773"],
-    ] as const) {
+    enter(code, "replacement-code");
+    for (const value of ["", "100.82.53.92:3773", "http://100.82.53.92:3773/"]) {
       enter(address, value);
-      expect(address.value).toBe(expected);
+      expect(address.value).toBe(value);
+      expect(code.value).toBe("replacement-code");
     }
   } finally {
     act(() => root.unmount());

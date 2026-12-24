@@ -1,11 +1,124 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
-import { describe, it } from "@effect/vitest";
+import { describe, it, expect } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { HubRequest, HubEnvelope, sealHubMessage, openHubMessage } from "@t3tools/shared/mobileHub";
+import { makeMobileHub } from "../src/mobileHub.ts";
 
 import * as Story from "../testkit/story/Story.ts";
 
 const { Auth, Connection, Onboarding } = Story;
+const decodePacket = Schema.decodeUnknownSync(Schema.fromJsonString(HubEnvelope));
+const decodeHubRequest = Schema.decodeUnknownSync(HubRequest);
+const encodePacket = Schema.encodeSync(Schema.fromJsonString(HubEnvelope));
 
 describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
+  it.effect(
+    "scans one Hub QR, preserves a pinned Android route, then discovers a late SSH host after restart",
+    () => {
+      const local = Story.Host.define("hub-local", {
+        label: "Local",
+        httpBaseUrl: "http://192.168.1.5:3773",
+        dpopEnabled: true,
+      });
+      const ssh = Story.Host.define("hub-ssh", {
+        label: "SSH",
+        httpBaseUrl: "http://192.168.1.5:3774",
+        dpopEnabled: true,
+      });
+      const id = "a".repeat(32),
+        inviteKey = "B".repeat(43);
+      const pairingUrl = "http://192.168.1.5:38658/#token=hub1." + id + "." + inviteKey;
+      let key = inviteKey;
+      let sequence = 0;
+      let stored: string | null = null;
+      let late = false;
+      let enrolled = 0;
+      const mobile = () =>
+        makeMobileHub({
+          name: "Android",
+          random: (size) => new Uint8Array(size).fill(++sequence),
+          read: async () => stored,
+          write: async (value) => {
+            stored = value;
+          },
+          fetch: async (url, init) => {
+            expect(url).toBe("http://192.168.1.5:38658/mobile/v1");
+            const envelope = decodePacket(init?.body);
+            const message = decodeHubRequest(openHubMessage(envelope, key));
+            const grants = [];
+            if (message.type === "enroll") {
+              enrolled++;
+              key = message.key;
+            } else {
+              if (!late || !message.known.includes(local.environmentId)) {
+                grants.push({
+                  environmentId: local.environmentId,
+                  label: "Local",
+                  port: 3773,
+                  token: "local-token",
+                  expiresIn: 3600,
+                });
+              }
+              if (late) {
+                expect(message.known).toEqual([local.environmentId]);
+                grants.push({
+                  environmentId: ssh.environmentId,
+                  label: "SSH",
+                  port: 3774,
+                  token: "ssh-token",
+                  expiresIn: 3600,
+                });
+              }
+            }
+            return new Response(
+              encodePacket(
+                sealHubMessage(
+                  id,
+                  key,
+                  new Uint8Array(24).fill(++sequence),
+                  {
+                    type: message.type === "enroll" ? "enrolled" : "sync",
+                    grants,
+                    removed: [],
+                  },
+                  envelope.nonce,
+                ),
+              ),
+            );
+          },
+        });
+      return Story.make({
+        name: "mobile-hub",
+        hosts: [local, ssh],
+        dpopThumbprint: "C".repeat(43),
+      })(
+        Story.Client.registerBearer(local, { legacyAnonymous: true }),
+        Story.Client.awaitPhase(local, "blocked"),
+        Connection.setPinned(local, true),
+        Story.do("scan the QR once", (state) =>
+          mobile().pair({ pairingUrl }).pipe(Effect.provide(state.runtimeContext()), Effect.asVoid),
+        ),
+        Story.Client.awaitConnected(local),
+        Connection.expectEntry(local, { pinned: true }),
+        Onboarding.expectStorage(local, { credential: { tag: "DpopConnectionCredential" } }),
+        Story.do("preserve the catalog across app restarts", (state) => {
+          late = true;
+          return state.restart();
+        }),
+        Story.do("sync using the saved device grant", (state) =>
+          mobile().sync.pipe(Effect.provide(state.runtimeContext())),
+        ),
+        Story.Client.awaitConnected(ssh),
+        Connection.expectEntry(local, { pinned: true }),
+        Story.do("check enrollment", () => {
+          expect(enrolled).toBe(1);
+          expect(stored).not.toContain(inviteKey);
+        }),
+      );
+    },
+  );
+
   it.effect("keeps an address-only profile blocked until it is paired in place", () => {
     const host = Story.Host.define("old-lan", {
       label: "Old LAN",

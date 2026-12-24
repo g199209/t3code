@@ -10,8 +10,8 @@ export const releasePackageFiles = [
 
 export const homeLabRelease = {
   baseVersion: "0.1.17",
-  revision: 3,
-  androidVersionCode: 46,
+  revision: 4,
+  androidVersionCode: 47,
 } as const;
 
 export function resolveHomeLabSourceVersion(repoRoot: string, manifestVersion: string): string {

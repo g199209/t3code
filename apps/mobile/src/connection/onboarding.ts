@@ -1,3 +1,13 @@
+import {
+  MOBILE_HUB_STORAGE,
+  makeMobileHub,
+  watchMobileHub,
+} from "@t3tools/client-runtime/mobile-hub";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { AppState, Platform } from "react-native";
+import * as SecureStore from "expo-secure-store";
+import { getRandomBytes } from "expo-crypto";
+import { appAtomRegistry } from "../state/atom-registry";
 import { ConnectionOnboarding } from "@t3tools/client-runtime/connection";
 import {
   createAtomCommandScheduler,
@@ -9,6 +19,29 @@ import * as Effect from "effect/Effect";
 import { connectionAtomRuntime } from "./runtime";
 
 const onboardingScheduler = createAtomCommandScheduler();
+
+const mobileHub = makeMobileHub({
+  name: Platform.OS === "ios" ? "iOS" : "Android",
+  random: (n) => getRandomBytes(n),
+  read: () => SecureStore.getItemAsync(MOBILE_HUB_STORAGE),
+  write: (value) => SecureStore.setItemAsync(MOBILE_HUB_STORAGE, value),
+  fetch: (input, init) => fetch(input, init),
+});
+const syncHub = createRuntimeCommand(connectionAtomRuntime, {
+  label: "mobile:hub:sync",
+  execute: (_input: null) => mobileHub.sync,
+});
+
+export function watchHubs() {
+  return watchMobileHub(
+    () => runAtomCommand(appAtomRegistry, syncHub, null, { reportFailure: false }),
+    () => AppState.currentState === "active",
+    (wake) => {
+      const sub = AppState.addEventListener("change", wake);
+      return () => sub.remove();
+    },
+  );
+}
 
 export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
   label: "mobile:connection:connect-pairing-url",
@@ -22,10 +55,7 @@ export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
   execute: (input: {
     readonly pairingUrl: string;
     readonly expectedEnvironmentId?: EnvironmentId;
-  }) =>
-    ConnectionOnboarding.ConnectionOnboarding.pipe(
-      Effect.flatMap((onboarding) => onboarding.registerPairing(input)),
-    ),
+  }) => mobileHub.pair(input),
 });
 
 export const updateBearerConnection = createRuntimeCommand(connectionAtomRuntime, {

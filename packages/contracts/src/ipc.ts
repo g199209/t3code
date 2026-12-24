@@ -543,6 +543,29 @@ export const DesktopServerExposureStateSchema = Schema.Struct({
   tailscaleServePort: Schema.Number,
 });
 
+export const DesktopMobileHubCommand = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("status") }),
+  Schema.Struct({ type: Schema.Literal("invite") }),
+  Schema.Struct({ type: Schema.Literal("cancel"), id: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("revoke"), id: Schema.String }),
+]);
+export type DesktopMobileHubCommand = typeof DesktopMobileHubCommand.Type;
+export const DesktopMobileHubStatus = Schema.Struct({
+  available: Schema.Boolean,
+  invite: Schema.optionalKey(
+    Schema.Struct({ id: Schema.String, url: Schema.String, expires: Schema.Number }),
+  ),
+  devices: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      revoking: Schema.Boolean,
+      count: Schema.Number,
+    }),
+  ),
+});
+export type DesktopMobileHubStatus = typeof DesktopMobileHubStatus.Type;
+
 export const DesktopLanForwardSchema = Schema.Struct({
   environmentId: EnvironmentId,
   url: Schema.String,
@@ -1246,6 +1269,7 @@ export interface DesktopBridge {
   onSshPasswordPromptSettled: (listener: (requestId: string) => void) => () => void;
   resolveSshPasswordPrompt: (requestId: string, password: string | null) => Promise<void>;
   getServerExposureState: () => Promise<DesktopServerExposureState>;
+  mobileHub?: (command: DesktopMobileHubCommand) => Promise<DesktopMobileHubStatus>;
   getLanForwards?: () => Promise<readonly DesktopLanForward[]>;
   getAndroidUpdateAddress?: () => Promise<string | null>;
   setServerExposureMode: (mode: DesktopServerExposureMode) => Promise<DesktopServerExposureState>;

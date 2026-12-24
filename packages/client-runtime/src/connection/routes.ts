@@ -481,6 +481,7 @@ function withNetwork(route: ConnectionRoute, tailscale: boolean): ConnectionRout
         label: profile.label,
         httpBaseUrl: profile.httpBaseUrl,
         wsBaseUrl: profile.wsBaseUrl,
+        ...(profile.mobileHubId === undefined ? {} : { mobileHubId: profile.mobileHubId }),
         ...(profile.learned === undefined ? {} : { learned: profile.learned }),
         ...(profile.authorization === undefined ? {} : { authorization: profile.authorization }),
         ...(tailscale ? { network: "tailscale" as const } : {}),

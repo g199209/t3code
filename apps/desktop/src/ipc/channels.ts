@@ -48,6 +48,7 @@ export const GET_SYSTEM_LOCALE_CHANNEL = "desktop:get-system-locale";
 export const GET_PREFERRED_SYSTEM_LANGUAGES_CHANNEL = "desktop:get-preferred-system-languages";
 export const GET_PRIMARY_PASTE_ENABLED_CHANNEL = "desktop:get-primary-paste-enabled";
 export const GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL = "desktop:get-local-environment-bootstraps";
+export const MOBILE_HUB_CHANNEL = "desktop:mobile-hub";
 export const GET_LAN_FORWARDS_CHANNEL = "desktop:get-lan-forwards";
 export const GET_ANDROID_UPDATE_ADDRESS_CHANNEL = "desktop:get-android-update-address";
 export const GET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL = "desktop:get-local-environment-enabled";

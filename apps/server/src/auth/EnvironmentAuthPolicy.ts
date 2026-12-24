@@ -14,6 +14,7 @@ import { isRemoteReachableHost, resolveSessionCookieName } from "./utils.ts";
 export class EnvironmentAuthPolicy extends Context.Service<
   EnvironmentAuthPolicy,
   {
+    readonly environmentId: string;
     readonly getDescriptor: () => Effect.Effect<ServerAuthDescriptor>;
   }
 >()("t3/auth/EnvironmentAuthPolicy") {}
@@ -39,6 +40,7 @@ export const make = Effect.gen(function* () {
         ? ["desktop-bootstrap", "one-time-token"]
         : ["one-time-token"];
 
+  const environmentId = yield* serverEnvironment.getEnvironmentId;
   const descriptor: ServerAuthDescriptor = {
     policy,
     bootstrapMethods,
@@ -49,12 +51,13 @@ export const make = Effect.gen(function* () {
       port: config.port,
       host: config.host,
       instanceKey: config.stateDir,
-      environmentId: yield* serverEnvironment.getEnvironmentId,
+      environmentId,
       development: config.devUrl !== undefined,
     }),
   };
 
   return EnvironmentAuthPolicy.of({
+    environmentId,
     getDescriptor: Effect.fn("EnvironmentAuthPolicy.getDescriptor")(function () {
       return Effect.succeed(descriptor);
     }),

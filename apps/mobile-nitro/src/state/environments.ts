@@ -1,3 +1,14 @@
+import {
+  MOBILE_HUB_STORAGE,
+  makeMobileHub,
+  watchMobileHub,
+} from "@t3tools/client-runtime/mobile-hub";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { Platform } from "nitro-ui-core";
+import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
+import { t3Platform } from "../platform/native.ts";
+import { platformFetch } from "../platform/globals.ts";
+import { appAtomRegistry } from "./registry.ts";
 import { ConnectionOnboarding } from "@t3tools/client-runtime/connection";
 import { createEnvironmentPresentationAtoms } from "@t3tools/client-runtime/state/presentation";
 import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
@@ -39,13 +50,31 @@ export const updateBearerConnection = createRuntimeCommand(connectionAtomRuntime
     ),
 });
 
+const mobileHub = makeMobileHub({
+  name: Platform.OS === "ios" ? "iOS" : "Android",
+  random: (n) => new Uint8Array(t3Platform().randomBytes(n)),
+  read: async () => t3Platform().getSecureItem(MOBILE_HUB_STORAGE) ?? null,
+  write: async (value) => {
+    t3Platform().setSecureItem(MOBILE_HUB_STORAGE, value);
+  },
+  fetch: (input, init) => platformFetch(input, init),
+});
+const syncHub = createRuntimeCommand(connectionAtomRuntime, {
+  label: "nitro:hub:sync",
+  execute: (_input: null) => mobileHub.sync,
+});
+export function watchHubs() {
+  return watchMobileHub(
+    () => runAtomCommand(appAtomRegistry, syncHub, null, { reportFailure: false }),
+    () => currentAppState() === "active",
+    onAppStateChange,
+  );
+}
+
 export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
   label: "nitro:connection:connect-pairing-url",
   concurrency: { mode: "singleFlight", key: (pairingUrl: string) => pairingUrl },
-  execute: (pairingUrl: string) =>
-    ConnectionOnboarding.ConnectionOnboarding.pipe(
-      Effect.flatMap((onboarding) => onboarding.registerPairing({ pairingUrl })),
-    ),
+  execute: (pairingUrl: string) => mobileHub.pair({ pairingUrl }),
 });
 
 export const connectExpectedPairingUrl = createRuntimeCommand(connectionAtomRuntime, {

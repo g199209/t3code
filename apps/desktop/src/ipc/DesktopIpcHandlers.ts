@@ -21,6 +21,7 @@ import {
   getAdvertisedEndpoints,
   getAndroidUpdateAddress,
   getLanForwards,
+  mobileHub,
   getServerExposureState,
   setServerExposureMode,
   setTailscaleServeEnabled,
@@ -168,6 +169,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(setTailscaleServeEnabled);
   yield* ipc.handle(getAdvertisedEndpoints);
   yield* ipc.handle(getLanForwards);
+  yield* ipc.handle(mobileHub);
   yield* ipc.handle(getAndroidUpdateAddress);
 
   yield* ipc.handle(getWslState);

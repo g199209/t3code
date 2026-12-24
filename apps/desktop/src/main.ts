@@ -59,6 +59,7 @@ import * as DesktopLinuxUrlHandler from "./app/DesktopLinuxUrlHandler.ts";
 import * as DesktopShutdown from "./app/DesktopShutdown.ts";
 import * as DesktopObservability from "./app/DesktopObservability.ts";
 import * as DesktopServerExposure from "./backend/DesktopServerExposure.ts";
+import * as DesktopMobileHub from "./backend/DesktopMobileHubStore.ts";
 import * as DesktopLanForwards from "./backend/DesktopLanForwards.ts";
 import * as DesktopClientSettings from "./settings/DesktopClientSettings.ts";
 import * as DesktopSavedEnvironments from "./settings/DesktopSavedEnvironments.ts";
@@ -264,7 +265,10 @@ const layerDesktopLanForwards = Layer.unwrap(
             Effect.orElseSucceed(() => null),
           )
         : null;
-    return DesktopLanForwards.layer(publication);
+    return DesktopLanForwards.layer(publication, {
+      store: yield* DesktopMobileHub.makeHubStore,
+      primaryToken: (yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth).getBearerToken,
+    });
   }),
 ).pipe(Layer.provide(layerDesktopSsh), Layer.provide(layerDesktopWslBackend));
 

@@ -258,6 +258,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   resolveSshPasswordPrompt: (requestId, password) =>
     ipcRenderer.invoke(IpcChannels.RESOLVE_SSH_PASSWORD_PROMPT_CHANNEL, { requestId, password }),
   getServerExposureState: () => ipcRenderer.invoke(IpcChannels.GET_SERVER_EXPOSURE_STATE_CHANNEL),
+  mobileHub: (command) => ipcRenderer.invoke(IpcChannels.MOBILE_HUB_CHANNEL, command),
   getLanForwards: () => ipcRenderer.invoke(IpcChannels.GET_LAN_FORWARDS_CHANNEL),
   getAndroidUpdateAddress: () => ipcRenderer.invoke(IpcChannels.GET_ANDROID_UPDATE_ADDRESS_CHANNEL),
   setServerExposureMode: (mode) =>

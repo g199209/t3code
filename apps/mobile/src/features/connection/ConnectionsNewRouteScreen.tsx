@@ -25,8 +25,8 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { AppText as Text, AppTextInput, type AppTextInputProps } from "../../components/ui/AppText";
 import { FrostedCutout } from "../../components/ui/FrostedCutout";
-import { extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
-import { resolveRemoteAddress } from "@t3tools/shared/remote";
+import { HUB_PREFIX } from "@t3tools/shared/mobileHub";
+import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
@@ -101,6 +101,7 @@ function PairingForm({
   const insets = useSafeAreaInsets();
   const [initialPairing] = useState(() => parsePairingUrl(routePairingUrl || connectionPairingUrl));
   const [hostInput, setHostInput] = useState(linked?.host ?? initialPairing.host);
+  const [codeInput, setCodeInput] = useState(initialPairing.code);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   // The user's own edit or submit dismisses the dev auto-connect report.
@@ -131,7 +132,8 @@ function PairingForm({
 
   const headerIconColor = useUniwindTheme()["--color-icon"];
 
-  const connectDisabled = connecting || hostInput.trim().length === 0;
+  const connectDisabled =
+    connecting || hostInput.trim().length === 0 || codeInput.trim().length === 0;
 
   const clearError = () => {
     setSubmitError(null);
@@ -139,7 +141,18 @@ function PairingForm({
   };
 
   const handleHostChange = (value: string) => {
-    setHostInput(parsePairingUrl(value).host);
+    const pairing = parsePairingUrl(value);
+    if (pairing.code) {
+      setHostInput(pairing.host);
+      setCodeInput(pairing.code);
+    } else {
+      setHostInput(value);
+    }
+    clearError();
+  };
+
+  const handleCodeChange = (value: string) => {
+    setCodeInput(value);
     clearError();
   };
 
@@ -169,8 +182,9 @@ function PairingForm({
 
     try {
       const pairingUrl = extractPairingUrlFromQrPayload(data);
-      const { host } = parsePairingUrl(pairingUrl);
+      const { host, code } = parsePairingUrl(pairingUrl);
       setHostInput(host);
+      setCodeInput(code);
       onChangeConnectionPairingUrl(pairingUrl);
       setScannerPaused(true);
       setScannerLocked(false);
@@ -189,22 +203,12 @@ function PairingForm({
   };
 
   const handleSubmit = async () => {
-    let address: string;
-    try {
-      address = resolveRemoteAddress(hostInput).httpBaseUrl;
-    } catch (error) {
-      setSubmitError(
-        error instanceof Error
-          ? (errorDisplayMessage(error, m) ?? error.message)
-          : gt`Enter an http or https URL.`,
-      );
-      return;
-    }
+    const pairingUrl = buildPairingUrl(hostInput, codeInput);
     setOwnAttempt(true);
     setSubmitError(null);
     setIsSubmitting(true);
-    onChangeConnectionPairingUrl(address);
-    const outcome = await onConnectPress(address, routeFor);
+    onChangeConnectionPairingUrl(pairingUrl);
+    const outcome = await onConnectPress(pairingUrl, routeFor);
     if (!mountedRef.current) return;
     setIsSubmitting(false);
     setSubmitError(outcome.error);
@@ -297,7 +301,15 @@ function PairingForm({
                 placeholder="192.168.1.100:3773"
                 value={hostInput}
                 onChangeText={handleHostChange}
+              />
+              <View className="ml-4 border-t border-border-subtle" />
+              <PairingInputRow
+                label={gt({ context: "pairing code field" })`Code`}
+                placeholder={gt`Pairing code`}
                 returnKeyType="go"
+                secureTextEntry={codeInput.startsWith(HUB_PREFIX)}
+                value={codeInput}
+                onChangeText={handleCodeChange}
                 onSubmitEditing={() => {
                   if (!connectDisabled) void handleSubmit();
                 }}
@@ -311,7 +323,9 @@ function PairingForm({
               )}
             >
               {pairingConnectionError ??
-                gt`For machines on your local network or tailnet. The machine keeps its own provider credentials.`}
+                (linked
+                  ? gt`Create a pairing code on ${{ environment: linked.label }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`
+                  : gt`For machines on your local network or tailnet. The machine keeps its own provider credentials.`)}
             </Text>
           </View>
 

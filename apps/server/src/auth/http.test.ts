@@ -53,7 +53,7 @@ const layerEnvironmentAuth = EnvironmentAuth.layer.pipe(
   Layer.provide(ManagedPolicy.layerTest()),
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(ServerSecretStore.layer),
-  Layer.provide(ServerEnvironment.layerIdentity),
+  Layer.provideMerge(ServerEnvironment.layerIdentity),
   Layer.provide(layerConfig),
 );
 const layerRoutes = HttpApiBuilder.layer(AuthTestApi).pipe(
@@ -71,6 +71,7 @@ const layerRoutes = HttpApiBuilder.layer(AuthTestApi).pipe(
 );
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeMobileToken = Schema.decodeUnknownEffect(Schema.Struct({ token: Schema.String }));
 const postJson = (path: string, body: unknown, headers?: Readonly<Record<string, string>>) =>
   new Request(`http://127.0.0.1${path}`, {
     method: "POST",
@@ -255,6 +256,68 @@ it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
       ),
     ),
   ),
+);
+
+it.live("delegates mobile sessions only to a device key and revokes only that Hub grant", () =>
+  Effect.gen(function* () {
+    const services = yield* Layer.build(
+      HttpRouter.serve(layerRoutes, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.provideMerge(layerEnvironmentAuth),
+        Layer.provide(ServerSecretStore.layer.pipe(Layer.provide(layerConfig))),
+        Layer.provideMerge(NodeHttpServer.layerTest),
+      ),
+    );
+    const auth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
+    const id = yield* Context.get(services, ServerEnvironment.ServerEnvironmentIdentity)
+      .getEnvironmentId;
+    const client = Context.get(services, HttpClient.HttpClient);
+    const desktop = yield* auth.issueSession();
+    const narrow = yield* auth.issueSession({ scopes: ["access:write"] });
+    const phone = makeDpopKey();
+    const action = { type: "issue", thumbprint: phone.thumbprint, label: "Test phone" };
+    const call = (
+      deviceId: string,
+      token: string,
+      operation: unknown = action,
+      environmentId: string = id,
+    ) =>
+      HttpClientRequest.post("/api/auth/mobile-session").pipe(
+        HttpClientRequest.setHeader("authorization", "Bearer " + token),
+        HttpClientRequest.bodyJson({ deviceId, environmentId, action: operation }),
+        Effect.flatMap(client.execute),
+        Effect.flatMap((response) =>
+          response.json.pipe(Effect.map((body) => ({ status: response.status, body }))),
+        ),
+      );
+    const a = "a".repeat(32),
+      b = "b".repeat(32);
+    expect((yield* call(a, narrow.token)).status).toBe(403);
+    expect((yield* call(a, desktop.token, action, "another-host")).status).toBe(401);
+    const first = yield* call(a, desktop.token);
+    expect(first).toMatchObject({ status: 200, body: { type: "issued", expiresIn: 3600 } });
+    const { token } = yield* decodeMobileToken(first.body);
+    expect(
+      (yield* auth.renewAccessToken(token, makeDpopKey().thumbprint, Effect.void).pipe(Effect.flip))
+        ._tag,
+    ).toBeDefined();
+    expect((yield* auth.renewAccessToken(token, phone.thumbprint, Effect.void)).token_type).toBe(
+      "DPoP",
+    );
+    yield* call(a, desktop.token);
+    yield* call(b, desktop.token);
+    const subjects = () =>
+      auth.listSessions().pipe(
+        Effect.map((rows) =>
+          rows
+            .filter((row) => row.subject.startsWith("desktop-mobile:"))
+            .map((row) => row.subject)
+            .sort(),
+        ),
+      );
+    expect(yield* subjects()).toEqual(["desktop-mobile:" + a, "desktop-mobile:" + b]);
+    expect((yield* call(a, desktop.token, { type: "revoke" })).status).toBe(200);
+    expect(yield* subjects()).toEqual(["desktop-mobile:" + b]);
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("reports expired and revoked sessions on 401 without revealing unverified tokens", () =>
