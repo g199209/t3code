@@ -47,6 +47,7 @@ import {
   entryWithRoutes,
   insertRoute,
   routeHttpBaseUrl,
+  usableRoutes,
   type ReportedEndpoint,
 } from "./routes.ts";
 
@@ -729,7 +730,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     const activeId = connectionRouteId(lease.prepared.target);
     const checkNow = yield* Clock.monotonicTimeNanos;
     const cooldowns = yield* Ref.get(routeCooldowns);
-    const alternates = connectionRoutes(latest).filter((route) => {
+    const alternates = usableRoutes(latest).filter((route) => {
       const id = connectionRouteId(route.target);
       return id !== activeId && (cooldowns.get(id) ?? 0n) <= checkNow;
     });
@@ -745,7 +746,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       Ref.get(currentEntry).pipe(
         Effect.map((entry) => {
           const usableIds = new Set(
-            connectionRoutes(entry).map((route) => connectionRouteId(route.target)),
+            usableRoutes(entry).map((route) => connectionRouteId(route.target)),
           );
           const candidate = alternates.find(
             (route, position) =>
@@ -1170,7 +1171,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }
     if (next._tag === "BetterRouteAvailable") {
       if (!upgradeConnected()) return undefined;
-      const stillUsable = connectionRoutes(yield* Ref.get(currentEntry)).some(
+      const stillUsable = usableRoutes(yield* Ref.get(currentEntry)).some(
         (route) => connectionRouteId(route.target) === next.routeId,
       );
       if (!stillUsable) {

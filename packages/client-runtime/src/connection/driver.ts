@@ -26,6 +26,8 @@ import {
   routeEntry,
   routeHttpBaseUrl,
   routeKeepsItsHost,
+  sendsTokenInClear,
+  usableRoutes,
 } from "./routes.ts";
 import { issueRemoteWebSocketTicket } from "../authorization/remote.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
@@ -117,7 +119,7 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
   routeOrder: RouteOrder = "responsive",
   options?: ConnectionConnectOptions,
 ) {
-  const allRoutes = connectionRoutes(entry).filter(
+  const allRoutes = usableRoutes(entry).filter(
     (route) =>
       options?.onlyRouteId === undefined || connectionRouteId(route.target) === options.onlyRouteId,
   );
@@ -511,9 +513,12 @@ export const make = Effect.gen(function* () {
   });
 
   const preflight = (entry: ConnectionCatalogEntry, route: ConnectionRoute) =>
-    preflightRoute(checkRoute(entry, route), resolver.prepare(routeEntry(entry, route))).pipe(
-      Effect.withSpan("ConnectionDriver.preflight"),
-    );
+    preflightRoute(
+      sendsTokenInClear(connectionRoutes(entry), route)
+        ? Effect.succeed("silent" as const)
+        : checkRoute(entry, route),
+      resolver.prepare(routeEntry(entry, route)),
+    ).pipe(Effect.withSpan("ConnectionDriver.preflight"));
 
   return ConnectionDriver.of({ connect, preflight, checkHost });
 });

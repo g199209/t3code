@@ -38,7 +38,7 @@ const layerEnvironmentAuth = (
   overrides?: Partial<Pick<ServerConfig.ServerConfig["Service"], "desktopBootstrapToken">>,
   policy?: ManagedPolicyDocument,
 ) =>
-  EnvironmentAuth.layerLegacy.pipe(
+  EnvironmentAuth.layer.pipe(
     Layer.provide(ManagedPolicy.layerTest(policy)),
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provideMerge(SqlitePersistence.layerMemory),

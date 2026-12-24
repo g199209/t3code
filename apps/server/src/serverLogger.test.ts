@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 
@@ -11,11 +12,17 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as TestConsole from "effect/testing/TestConsole";
 
+import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ServerConfig from "./config.ts";
+import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as Sqlite from "./persistence/Sqlite.ts";
+import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ServerLogger from "./serverLogger.ts";
+import * as ServerSettings from "./serverSettings.ts";
 import {
-  announceStartupAddress,
+  announceStartupPairingUrl,
   logBrowserAutoOpenUnavailable,
   maybeOpenBrowser,
   openStartupBrowser,
@@ -130,15 +137,14 @@ describe("ServerLoggerLive", () => {
     }),
   );
 
-  describe("startup address", () => {
+  describe("startup pairing URL", () => {
     const pairingToken = "PAIRTOKEN7Q4K9";
     const pairingUrl = `http://localhost:3773/pair#token=${pairingToken}`;
-    const address = "http://192.168.1.20:3773/";
-    const announce = announceStartupAddress(address).pipe(
+    const announce = announceStartupPairingUrl(pairingUrl).pipe(
       Effect.andThen(logBrowserAutoOpenUnavailable),
     );
 
-    it.effect("prints the address without exporting it to the log collector", () =>
+    it.effect("prints the full URL but keeps its token out of exported log records", () =>
       Effect.gen(function* () {
         const { bodies } = yield* logInSpanThrough(
           { otlpLogsUrl: "https://collector.example.com/v1/logs" },
@@ -146,28 +152,57 @@ describe("ServerLoggerLive", () => {
         );
 
         const body = bodies.join("\n");
-        assert.include(body, "T3 Code is ready");
-        assert.notInclude(body, address);
+        assert.include(body, "Authentication required");
+        assert.notInclude(body, pairingToken);
         const printed = yield* printedLines;
-        assert.isTrue(printed.some((line) => line.includes(`address: ${address}`)));
+        assert.isTrue(printed.some((line) => line.trim() === `pairingUrl: ${pairingUrl}`));
       }).pipe(Effect.provide(TestConsole.layer)),
     );
 
-    it.effect("prints the address and opens the browser on the server's own URL", () =>
+    it.effect("prints the pairing URL and opens the browser on the server's own URL", () =>
       Effect.gen(function* () {
         const launched: Array<string> = [];
+        let issuedPairingUrl: string | undefined;
+        const layerAuth = Layer.effect(
+          EnvironmentAuth.EnvironmentAuth,
+          Effect.map(EnvironmentAuth.EnvironmentAuth, (real) =>
+            EnvironmentAuth.EnvironmentAuth.of({
+              ...real,
+              issueStartupPairingUrl: (baseUrl) =>
+                real.issueStartupPairingUrl(baseUrl).pipe(
+                  Effect.tap((url) =>
+                    Effect.sync(() => {
+                      issuedPairingUrl = url;
+                    }),
+                  ),
+                ),
+            }),
+          ),
+        ).pipe(
+          Layer.provide(EnvironmentAuth.layer),
+          Layer.provide(ManagedPolicy.layerTest()),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(Sqlite.layerMemory),
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(ServerEnvironment.layerIdentity),
+          Layer.provideMerge(layerConfig({ host: "localhost", port: 3773 })),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
         yield* openStartupBrowser.pipe(
           Effect.provide(
             Layer.mergeAll(
-              layerConfig({ host: "localhost", port: 3773 }),
+              layerAuth,
               layerExternalLauncher((target) => Effect.sync(() => void launched.push(target))),
             ),
           ),
         );
 
+        // Another OS account can read a launcher's command line, so the token stays off it.
         assert.deepStrictEqual(launched, ["http://localhost:3773"]);
+        assert.isDefined(issuedPairingUrl);
+        assert.isTrue(issuedPairingUrl.startsWith("http://localhost:3773/pair#token="));
         const printed = yield* printedLines;
-        assert.isTrue(printed.some((line) => line.includes("address: http://localhost:3773")));
+        assert.isTrue(printed.some((line) => line.trim() === `pairingUrl: ${issuedPairingUrl}`));
       }).pipe(Effect.provide(TestConsole.layer)),
     );
 

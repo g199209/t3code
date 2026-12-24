@@ -103,6 +103,7 @@ describe("LinkEnvironmentDialog", () => {
   it("links a map machine at its reported address only if that address answers as it", async () => {
     await using _screen = await renderDialog();
 
+    await userEvent.fill(page.getByPlaceholder("From Sharing & access there, or t3 pair"), "CODE");
     await userEvent.click(page.getByRole("button", { name: "Link", exact: true }));
 
     await vi.waitFor(() => expect(mocks.link).toHaveBeenCalledOnce());
@@ -116,14 +117,18 @@ describe("LinkEnvironmentDialog", () => {
   it("still names the map machine when its address only gains surrounding spaces", async () => {
     await using _screen = await renderDialog();
 
-    await userEvent.fill(page.getByPlaceholder("http://host:3773"), " https://vm.example.ts.net ");
+    await userEvent.fill(
+      page.getByPlaceholder("https://box.example.ts.net"),
+      " https://vm.example.ts.net ",
+    );
+    await userEvent.fill(page.getByPlaceholder("From Sharing & access there, or t3 pair"), "CODE");
     await userEvent.click(page.getByRole("button", { name: "Link", exact: true }));
 
     await vi.waitFor(() => expect(mocks.link).toHaveBeenCalledOnce());
     expect(linkInput()).toMatchObject({ expectedEnvironmentId: vmId });
   });
 
-  it("links again at every address the source saved without a pairing code", async () => {
+  it("links again at every address the source saved, with a code got there or through a link", async () => {
     const saved = {
       address: "https://vm.lan",
       alternateAddresses: ["https://vm.example.ts.net"],
@@ -131,12 +136,17 @@ describe("LinkEnvironmentDialog", () => {
     };
     {
       await using _screen = await renderDialog(saved);
+      await userEvent.fill(
+        page.getByPlaceholder("From Sharing & access there, or t3 pair"),
+        "CODE",
+      );
       await userEvent.click(page.getByRole("button", { name: "Link", exact: true }));
       await vi.waitFor(() => expect(mocks.link).toHaveBeenCalledOnce());
       expect(linkInput()).toMatchObject({
         url: "https://vm.lan",
         alternateUrls: ["https://vm.example.ts.net"],
         expectedEnvironmentId: vmId,
+        pairingCode: "CODE",
       });
     }
     {
@@ -147,18 +157,23 @@ describe("LinkEnvironmentDialog", () => {
         url: "https://vm.lan",
         alternateUrls: ["https://vm.example.ts.net"],
         expectedEnvironmentId: vmId,
+        pairingCode: "MINTED",
       });
     }
   });
 
-  it("links directly to the prefilled machine when through metadata is also present", async () => {
+  it("links a new link through another machine at that machine's addresses for it", async () => {
     await using _screen = await renderDialog({ through });
     await userEvent.click(page.getByRole("button", { name: "Link", exact: true }));
     await vi.waitFor(() => expect(mocks.link).toHaveBeenCalledOnce());
-    expect(mocks.pairThrough).not.toHaveBeenCalled();
+    expect(mocks.pairThrough).toHaveBeenCalledWith({
+      environmentId: through.viaEnvironmentId,
+      input: { environmentId: vmId, access: "approval-required" },
+    });
     expect(linkInput()).toMatchObject({
-      url: "https://vm.example.ts.net",
+      url: "https://vm.other.example",
       expectedEnvironmentId: vmId,
+      pairingCode: "MINTED",
     });
     expect(linkInput()).not.toHaveProperty("alternateUrls");
   });
@@ -166,7 +181,11 @@ describe("LinkEnvironmentDialog", () => {
   it("links a typed address alone", async () => {
     await using _screen = await renderDialog();
 
-    await userEvent.fill(page.getByPlaceholder("http://host:3773"), "https://other.example");
+    await userEvent.fill(
+      page.getByPlaceholder("https://box.example.ts.net"),
+      "https://other.example",
+    );
+    await userEvent.fill(page.getByPlaceholder("From Sharing & access there, or t3 pair"), "CODE");
     await userEvent.click(page.getByRole("button", { name: "Link", exact: true }));
 
     await vi.waitFor(() => expect(mocks.link).toHaveBeenCalledOnce());

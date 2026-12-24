@@ -165,9 +165,9 @@ describe("desktop SSH pairing", () => {
       }),
   );
 
-  it.effect("reuses one code-free SSH setup after repeated interrupted provisions", () =>
+  it.effect("exchanges one setup credential after repeated interrupted provisions", () =>
     Effect.gen(function* () {
-      const bridge = makeBridge([], { unauthenticatedAccess: true });
+      const bridge = makeBridge([]);
       const setup = pendingSetup();
       const ensure = vi.spyOn(bridge, "ensureSshEnvironment").mockReturnValue(setup.promise);
       const exchange = vi.spyOn(bridge, "bootstrapSshBearerSession");
@@ -185,16 +185,19 @@ describe("desktop SSH pairing", () => {
       setup.resolve(SSH_BOOTSTRAP);
       const provisioned = yield* Fiber.join(retry);
 
-      expect(provisioned.bearerToken).toBe("");
-      expect(ensure).toHaveBeenCalledExactlyOnceWith(TARGET, { issuePairingToken: false });
-      expect(exchange).not.toHaveBeenCalled();
+      expect(provisioned.bearerToken).toBe("bearer-token");
+      expect(ensure).toHaveBeenCalledExactlyOnceWith(TARGET, { issuePairingToken: true });
+      expect(exchange).toHaveBeenCalledExactlyOnceWith(
+        SSH_BOOTSTRAP.httpBaseUrl,
+        "abandoned-token",
+      );
     }),
   );
 
   it.effect("starts fresh after an abandoned setup settles in success or failure", () =>
     Effect.gen(function* () {
       for (const outcome of ["success", "failure"]) {
-        const bridge = makeBridge([], { unauthenticatedAccess: true });
+        const bridge = makeBridge([]);
         const setup = pendingSetup();
         const ensure = vi.spyOn(bridge, "ensureSshEnvironment").mockReturnValueOnce(setup.promise);
         const exchange = vi.spyOn(bridge, "bootstrapSshBearerSession");
@@ -214,9 +217,12 @@ describe("desktop SSH pairing", () => {
 
         const provisioned = yield* provisionDesktopSshEnvironment(bridge, TARGET);
 
-        expect(provisioned.bearerToken).toBe("");
+        expect(provisioned.bearerToken).toBe("bearer-token");
         expect(ensure).toHaveBeenCalledTimes(2);
-        expect(exchange).not.toHaveBeenCalled();
+        expect(exchange).toHaveBeenCalledExactlyOnceWith(
+          SSH_BOOTSTRAP.httpBaseUrl,
+          "pairing-token",
+        );
       }
     }),
   );
@@ -224,7 +230,7 @@ describe("desktop SSH pairing", () => {
   it.effect("disconnect invalidates unfinished setup even before provision is interrupted", () =>
     Effect.gen(function* () {
       const calls: string[] = [];
-      const bridge = makeBridge(calls, { unauthenticatedAccess: true });
+      const bridge = makeBridge(calls);
       const setup = pendingSetup();
       const ensure = vi.spyOn(bridge, "ensureSshEnvironment").mockReturnValueOnce(setup.promise);
       const exchange = vi.spyOn(bridge, "bootstrapSshBearerSession");
@@ -240,10 +246,41 @@ describe("desktop SSH pairing", () => {
       setup.resolve(SSH_BOOTSTRAP);
       const provisioned = yield* Fiber.join(retry);
 
-      expect(provisioned.bearerToken).toBe("");
+      expect(provisioned.bearerToken).toBe("bearer-token");
       expect(ensure).toHaveBeenCalledTimes(2);
-      expect(calls).toEqual(["disconnect", "ensure", "descriptor"]);
-      expect(exchange).not.toHaveBeenCalled();
+      expect(calls).toEqual(["disconnect", "ensure", "descriptor", "token"]);
+      expect(exchange).toHaveBeenCalledTimes(1);
+    }),
+  );
+
+  it.effect("upgrades an empty HomeLab SSH credential without prompting for a code", () =>
+    Effect.gen(function* () {
+      const calls: string[] = [];
+      const prepared = yield* prepareDesktopSshEnvironment(makeBridge(calls), {
+        target: TARGET,
+        expectedEnvironmentId: EnvironmentId.make("environment-ssh"),
+        bearerToken: "",
+      });
+      expect(prepared.bearerToken).toBe("bearer-token");
+      expect(calls).toEqual(["ensure", "descriptor", "token"]);
+    }),
+  );
+
+  it.effect("does not send credentials to an old anonymous SSH server", () =>
+    Effect.gen(function* () {
+      for (const bearerToken of ["", "saved-token"]) {
+        const calls: string[] = [];
+        const error = yield* prepareDesktopSshEnvironment(
+          makeBridge(calls, { unauthenticatedAccess: true }),
+          {
+            target: TARGET,
+            expectedEnvironmentId: EnvironmentId.make("environment-ssh"),
+            bearerToken,
+          },
+        ).pipe(Effect.flip);
+        expect(error).toMatchObject({ reason: "authentication" });
+        expect(calls).toEqual(["ensure", "descriptor"]);
+      }
     }),
   );
 
@@ -314,15 +351,7 @@ describe("desktop SSH pairing", () => {
       );
 
       expect(prepared.bearerToken).toBe("bearer-token");
-      expect(calls).toEqual([
-        "ensure",
-        "descriptor",
-        "session",
-        "ensure",
-        "descriptor",
-        "ensure",
-        "token",
-      ]);
+      expect(calls).toEqual(["ensure", "descriptor", "session", "ensure", "descriptor", "token"]);
     }),
   );
 
@@ -342,15 +371,7 @@ describe("desktop SSH pairing", () => {
       );
 
       expect(prepared.bearerToken).toBe("bearer-token");
-      expect(calls).toEqual([
-        "ensure",
-        "descriptor",
-        "session",
-        "ensure",
-        "descriptor",
-        "ensure",
-        "token",
-      ]);
+      expect(calls).toEqual(["ensure", "descriptor", "session", "ensure", "descriptor", "token"]);
     }),
   );
 

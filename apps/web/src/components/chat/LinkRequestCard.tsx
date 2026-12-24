@@ -9,6 +9,9 @@ import {
   linkRequestFailureMessage,
   linkRequestInitialMachine,
   type LinkRequestItem,
+  type LinkPairingInput,
+  linkPairing,
+  staleLinkChoices,
   linkRequestTarget,
   linkRequestTargetName,
   rankMachinesByHint,
@@ -18,20 +21,33 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  AuthAccessWriteScope,
   type AuthMcpClientAccess,
   type EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { CheckIcon, LinkIcon, MinusIcon, XIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
+import {
+  useEnvironmentScope,
+  useEnvironmentScopeDenied,
+  usePreparedConnection,
+} from "../../state/session";
+import { mintPairingCodeOn } from "../../state/peerPairingCode";
 import { peerLinkEnvironment, useLinkableMachines } from "../../state/peerLinks";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { accessConfig } from "../auth/ConnectAgentSurface";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { LinkAccessPicker } from "../settings/LinkAccessPicker";
-import { LinkAddressWarning, LinkMachineBadge } from "../settings/LinkMachineSelect";
+import {
+  LinkAddressWarning,
+  LinkMachineBadge,
+  LinkPairingWait,
+} from "../settings/LinkMachineSelect";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 import { Input } from "../ui/input";
@@ -186,13 +202,20 @@ function LinkRequestDialog(props: {
   const [choice, setChoice] = useState<string | null>(null);
   const [address, setAddress] = useState(item.url ?? "");
   const [access, setAccess] = useState<AuthMcpClientAccess>(() => linkRequestDefaultAccess(item));
+  // Kept with the target it was pasted for, so it never goes to another machine or address.
+  const [pasted, setPasted] = useState({ key: "", code: "" });
+  // The target the user chose to paste a code for while this app could not create one.
+  const [manualFor, setManualFor] = useState<string | null>(null);
   const [step, setStep] = useState<LinkStep>("machine");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Machines whose minting already failed, so the dialog asks for a code instead.
+  const [mintFailed, setMintFailed] = useState<ReadonlySet<EnvironmentId>>(new Set());
   // Enter then a click can both run before a re-render; this guard is synchronous.
   const inFlight = useRef(false);
   const answer = useAtomCommand(peerLinkEnvironment.answerRequest, {
     label: "answer link request",
+    // The failure cause holds the request, and with it the code; keep it out of the console.
     reportFailure: false,
     reportDefect: false,
   });
@@ -207,8 +230,35 @@ function LinkRequestDialog(props: {
       target.kind === "machine" &&
       machines.some((machine) => machine.environmentId === target.environmentId)
     );
+  const targetId = target.kind === "machine" ? target.environmentId : null;
+  const prepared = usePreparedConnection(targetId);
+  const mayMint = useEnvironmentScope(targetId, AuthAccessWriteScope);
+  const mintDenied = useEnvironmentScopeDenied(targetId, AuthAccessWriteScope);
   const needsAddress =
     target.kind === "address" || (target.kind === "machine" && target.urls.length === 0);
+  const machine = machines.find((candidate) => candidate.environmentId === targetId);
+  const targetKey = `${targetId ?? target.kind}\n${needsAddress ? address.trim() : ""}`;
+  const pairingCode = pasted.key === targetKey ? pasted.code : "";
+  const failedHere = targetId !== null && mintFailed.has(targetId);
+  const pairingInput = {
+    machine,
+    needsAddress,
+    prepared: Option.isSome(prepared),
+    access: mayMint ? "granted" : mintDenied ? "denied" : "pending",
+    mintFailed: failedHere,
+    pasted: pairingCode.trim().length > 0,
+    pasteChosen: manualFor === targetKey,
+  } satisfies LinkPairingInput;
+  const pairing = linkPairing(pairingInput);
+  // Dropped during render, keyed off the machine's own state rather than the form shown.
+  const stale = staleLinkChoices(pairingInput);
+  if (stale.mintFailed) {
+    setMintFailed((failed) => new Set([...failed].filter((id) => id !== targetId)));
+    setError(null);
+  }
+  if (stale.pasteChosen) setManualFor(null);
+  const canMint = pairing.kind === "mint";
+  const waiting = pairing.kind === "checking" || pairing.kind === "unavailable" ? pairing : null;
   // An address the agent gave is already filled in; only one the user must type is asked for.
   const asksAddress = needsAddress && item.url === undefined;
   const useExisting = target.kind === "machine" && target.linked;
@@ -218,23 +268,27 @@ function LinkRequestDialog(props: {
   const current: LinkStep = steps.includes(step) ? step : "access";
   const machineReady =
     target.kind !== "none" && (useExisting || !needsAddress || address.trim().length > 0);
-  const ready = machineReady;
+  const ready = machineReady && (useExisting || canMint || pairingCode.trim().length > 0);
 
   const reset = () => {
     setChoice(null);
     setAddress(item.url ?? "");
     setAccess(linkRequestDefaultAccess(item));
+    setPasted({ key: "", code: "" });
+    setManualFor(null);
+    setMintFailed(new Set());
     setStep("machine");
     setError(null);
   };
 
+  // Every close resets, so a reopened dialog never shows the last answer or its pairing code.
   const close = () => {
     props.onOpenChange(false);
     reset();
   };
 
   // Settles to the answer to send, an error to show, or nothing to do.
-  const prepareAnswer = () => {
+  const prepareAnswer = async () => {
     if (target.kind === "none") return null;
     if (target.kind === "machine" && target.linked) {
       return linkRequestAnswerInput(item, {
@@ -242,19 +296,30 @@ function LinkRequestDialog(props: {
         environmentId: target.environmentId,
       });
     }
+    let code = pairingCode;
+    if (canMint && targetId !== null) {
+      const minted = await mintPairingCodeOn(targetId, access);
+      if (Result.isFailure(minted)) {
+        setMintFailed((failed) => new Set(failed).add(targetId));
+        setError(linkRequestFailureMessage(minted.failure, messages));
+        return null;
+      }
+      code = minted.success;
+    }
     return linkRequestAnswerInput(item, {
       type: "link",
       target: target.kind === "machine" && target.urls.length > 0 ? target : { url: address },
       access,
+      pairingCode: code,
     });
   };
 
   const submit = async () => {
-    if (inFlight.current || !ready) return;
+    if (inFlight.current || target.kind === "none") return;
     inFlight.current = true;
     setBusy(true);
     setError(null);
-    const input = prepareAnswer();
+    const input = await prepareAnswer();
     const result =
       input === null ? null : await answer({ environmentId: props.environmentId, input });
     inFlight.current = false;
@@ -339,7 +404,7 @@ function LinkRequestDialog(props: {
                     <Input
                       value={address}
                       onChange={(event) => setAddress(event.target.value)}
-                      placeholder="http://host:3773"
+                      placeholder="https://machine.tailnet.ts.net"
                       disabled={busy}
                       nativeInput
                       spellCheck={false}
@@ -349,17 +414,21 @@ function LinkRequestDialog(props: {
                         {unnamed ? (
                           <T>
                             This app has no address for a machine that another machine can reach.
-                            Enter its HTTP or HTTPS address.
+                            Enter its https or Tailscale address.
                           </T>
                         ) : (
                           <T>
                             This app has no address for <Var>{target.label}</Var> that another
-                            machine can reach. Enter its HTTP or HTTPS address.
+                            machine can reach. Enter its https or Tailscale address.
                           </T>
                         )}
                       </span>
                     ) : null}
                   </label>
+                ) : null}
+                {/* Reconnecting may find an address, so it is offered before one is asked for. */}
+                {asksAddress && !machineReady && waiting !== null && machine !== undefined ? (
+                  <LinkPairingWait machine={machine} pairing={waiting} disabled={busy} />
                 ) : null}
               </>
             ) : (
@@ -370,6 +439,52 @@ function LinkRequestDialog(props: {
                 {useExisting ? null : (
                   <>
                     {needsAddress ? <LinkAddressWarning address={address} /> : null}
+                    {canMint ? null : waiting !== null && machine !== undefined ? (
+                      <LinkPairingWait
+                        machine={machine}
+                        pairing={waiting}
+                        disabled={busy}
+                        onUseCode={() => setManualFor(targetKey)}
+                      />
+                    ) : (
+                      <label className="block space-y-1.5">
+                        <span className="block text-xs font-medium text-foreground">
+                          <T>Pairing code</T>
+                        </span>
+                        <Input
+                          data-broadcast-field
+                          value={pairingCode}
+                          onChange={(event) =>
+                            setPasted({ key: targetKey, code: event.target.value })
+                          }
+                          placeholder={gt`Paste the code`}
+                          disabled={busy}
+                          autoComplete="one-time-code"
+                          nativeInput
+                          spellCheck={false}
+                        />
+                        {pairing.kind === "manual" && pairing.denied ? (
+                          <span className="block text-xs text-muted-foreground">
+                            <T>
+                              Your session on <Var>{targetName}</Var> cannot create pairing codes.
+                            </T>
+                          </span>
+                        ) : null}
+                        <span className="block text-xs text-muted-foreground">
+                          {unnamed ? (
+                            <T>
+                              Create a link on a machine: Settings → Sharing & access → Authorized
+                              clients → Create link, then paste its code here.
+                            </T>
+                          ) : (
+                            <T>
+                              Create a link on <Var>{targetName}</Var>: Settings → Sharing & access
+                              → Authorized clients → Create link, then paste its code here.
+                            </T>
+                          )}
+                        </span>
+                      </label>
+                    )}
                     <LinkAccessPicker value={access} onChange={setAccess} disabled={busy} />
                   </>
                 )}

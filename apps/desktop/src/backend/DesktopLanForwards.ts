@@ -86,7 +86,11 @@ const make = Effect.fn("DesktopLanForwards.make")(function* (
     fetchRemoteEnvironmentDescriptor({
       httpBaseUrl: url.href,
       timeoutMs: 2_000,
-    }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.option);
+    }).pipe(
+      Effect.provideService(HttpClient.HttpClient, httpClient),
+      Effect.option,
+      Effect.map(Option.filter((state) => !state.capabilities.unauthenticatedAccess)),
+    );
 
   const refreshSsh = Effect.fn("DesktopLanForwards.refreshSsh")(function* (
     id: EnvironmentId,

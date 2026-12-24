@@ -62,6 +62,7 @@ import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as HealthTelemetry from "./telemetry/HealthTelemetry.ts";
 import { getServerOwners } from "./telemetry/Identify.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { headlessServeOutput, resolveLocalOrigin } from "./startupAccess.ts";
 
 export class ServerRuntimeStartupError extends Schema.TaggedError<ServerRuntimeStartupError>()(
@@ -426,13 +427,15 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
   } satisfies AutoBootstrapWelcomeTargets;
 });
 
-export const announceStartupAddress = (address: string) =>
-  Effect.logInfo("T3 Code is ready. Open the address shown in the terminal.").pipe(
-    Effect.andThen(Console.log(`  address: ${address}`)),
+/** Prints the one-time admin pairing URL to stdout only; logger records reach trace files and collectors. */
+export const announceStartupPairingUrl = (pairingUrl: string) =>
+  Effect.logInfo("Authentication required. Open T3 Code using the pairing URL.").pipe(
+    Effect.andThen(Console.log(`  pairingUrl: ${pairingUrl}`)),
   );
 
+// Pairing tokens belong only in announceStartupPairingUrl's stdout output.
 export const logBrowserAutoOpenUnavailable = Effect.logInfo("browser auto-open unavailable", {
-  hint: "Open the address above in your browser.",
+  hint: "Open the pairing URL above in your browser.",
 });
 
 export const maybeOpenBrowser = Effect.fn("serverRuntimeStartup.maybeOpenBrowser")(function* (
@@ -458,14 +461,16 @@ const runStartupPhase = <A, E, R>(phase: string, effect: Effect.Effect<A, E, R>)
   );
 
 /**
- * Web mode prints the server address; HomeLab does not mint or announce a startup pairing token.
+ * Web mode prints the one-time pairing URL; the browser opens on the pairing page without it,
+ * because another OS account can read the launcher's command line.
  */
 export const openStartupBrowser = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const target =
     serverConfig.devUrl?.toString() ?? resolveLocalOrigin(serverConfig.host, serverConfig.port);
   if (serverConfig.mode !== "desktop") {
-    yield* announceStartupAddress(target);
+    const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+    yield* announceStartupPairingUrl(yield* serverAuth.issueStartupPairingUrl(target));
   }
   yield* runStartupPhase("browser.open", maybeOpenBrowser(target));
 });

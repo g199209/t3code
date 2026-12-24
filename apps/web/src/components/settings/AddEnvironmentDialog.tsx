@@ -32,6 +32,7 @@ import {
 } from "../ui/autocomplete";
 import {
   Dialog,
+  DialogDescription,
   DialogHeader,
   DialogPanel,
   DialogPopup,
@@ -62,6 +63,7 @@ import {
 import {
   parseManualDesktopSshTarget,
   parsePairingUrlFields,
+  parseRemotePairingFields,
   formatDesktopSshConnectionError,
 } from "./ConnectionsSettings.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -79,16 +81,13 @@ export function AddEnvironmentDialog({
   routeTarget,
   error,
   savedEnvironments,
-  initialHost = "",
   onOpenChange,
   onErrorChange,
 }: {
   readonly open: boolean;
-  /** A machine the user chose elsewhere to connect to. */
+  /** A machine the user chose elsewhere to pair with; they supply only the pairing code. */
   readonly prefill?: AddEnvironmentPrefill | null;
   readonly routeTarget: EnvironmentPresentation | null;
-  /** An address already known for the machine being added, such as one a link uses. */
-  readonly initialHost?: string;
   readonly error: string | null;
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
   readonly onOpenChange: (open: boolean) => void;
@@ -124,7 +123,8 @@ export function AddEnvironmentDialog({
     return keys;
   })();
   const [savedBackendMode, setSavedBackendMode] = useState<"remote" | "ssh">("remote");
-  const [savedBackendHost, setSavedBackendHost] = useState(prefill?.host ?? initialHost);
+  const [savedBackendHost, setSavedBackendHost] = useState(prefill?.host ?? "");
+  const [savedBackendPairingCode, setSavedBackendPairingCode] = useState("");
   const [savedBackendSshHost, setSavedBackendSshHost] = useState("");
   const [savedBackendSshUsername, setSavedBackendSshUsername] = useState("");
   const [savedBackendSshPort, setSavedBackendSshPort] = useState("");
@@ -165,7 +165,8 @@ export function AddEnvironmentDialog({
     if (!nextOpen) {
       savedBackendSessionRef.current += 1;
       setSavedBackendMode("remote");
-      setSavedBackendHost(initialHost);
+      setSavedBackendHost(prefill?.host ?? "");
+      setSavedBackendPairingCode("");
       setSavedBackendSshHost("");
       setSavedBackendSshUsername("");
       setSavedBackendSshPort("");
@@ -229,9 +230,35 @@ export function AddEnvironmentDialog({
     setIsAddingSavedBackend(true);
     onErrorChange(null);
     const session = savedBackendSessionRef.current;
+    let remotePairingInput: ReturnType<typeof parseRemotePairingFields>;
+    try {
+      remotePairingInput = parseRemotePairingFields(
+        {
+          host: savedBackendHost,
+          pairingCode: savedBackendPairingCode,
+        },
+        m,
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? (thrownErrorMessage(error, m) ?? error.message)
+          : gt`Failed to add backend.`;
+      onErrorChange(message);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not add backend`,
+          description: message,
+        }),
+      );
+      setIsAddingSavedBackend(false);
+      return;
+    }
+
     const expected = routeTarget ?? prefill;
     const result = await connectPairing({
-      host: savedBackendHost,
+      ...remotePairingInput,
       ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
     });
     if (result._tag === "Failure") {
@@ -353,6 +380,7 @@ export function AddEnvironmentDialog({
     const parsedPairingUrl = parsePairingUrlFields(value);
     if (parsedPairingUrl) {
       setSavedBackendHost(parsedPairingUrl.host);
+      setSavedBackendPairingCode(parsedPairingUrl.pairingCode);
       return;
     }
     setSavedBackendHost(value);
@@ -403,19 +431,41 @@ export function AddEnvironmentDialog({
   };
 
   const renderRemoteFields = () => (
-    <label className="block">
-      <span className="mb-1.5 block text-xs font-medium text-foreground">
-        <T>Address</T>
-      </span>
-      <Input
-        dir="ltr"
-        value={savedBackendHost}
-        onChange={(event) => handleSavedBackendHostChange(event.target.value)}
-        placeholder="http://192.168.1.100:3773"
-        disabled={isAddingSavedBackend}
-        spellCheck={false}
-      />
-    </label>
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+        <label className="block">
+          <span className="mb-1.5 block text-xs font-medium text-foreground">
+            <T>Host</T>
+          </span>
+          <Input
+            dir="ltr"
+            value={savedBackendHost}
+            onChange={(event) => handleSavedBackendHostChange(event.target.value)}
+            placeholder="backend.example.com"
+            disabled={isAddingSavedBackend}
+            spellCheck={false}
+          />
+        </label>
+        <label className="block">
+          <span className="mb-1.5 block text-xs font-medium text-foreground">
+            <T>Pairing code</T>
+          </span>
+          <Input
+            data-broadcast-field
+            value={savedBackendPairingCode}
+            onChange={(event) => setSavedBackendPairingCode(event.target.value)}
+            placeholder={gt`PAIRCODE`}
+            disabled={isAddingSavedBackend}
+            spellCheck={false}
+          />
+        </label>
+      </div>
+      <div>
+        <span className="mt-1 block text-2xs text-muted-foreground">
+          <T>Paste a full pairing URL here to fill both fields automatically.</T>
+        </span>
+      </div>
+    </div>
   );
   const relayRouteOffer =
     routeTarget !== null &&
@@ -646,6 +696,13 @@ export function AddEnvironmentDialog({
                 ? gt`Connect to ${{ environment: prefill.label }}`
                 : gt`Add Environment`}
           </DialogTitle>
+          <DialogDescription>
+            {routeTarget
+              ? gt`Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.`
+              : prefill
+                ? gt`Create a pairing code on ${{ environment: prefill.label }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`
+                : gt`Pair another environment to this client.`}
+          </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-4">
@@ -653,7 +710,7 @@ export function AddEnvironmentDialog({
               {renderConnectionModeCard({
                 mode: "remote",
                 title: gt`Remote link`,
-                description: gt`Connect to an environment by address.`,
+                description: gt`Enter a backend host and pairing code.`,
                 icon: <ChevronsLeftRightEllipsisIcon aria-hidden className="size-4" />,
               })}
               {desktopBridge

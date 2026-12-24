@@ -42,12 +42,11 @@ export function withOrchestrationProtocolHeader(
 }
 
 /**
- * Cookie sessions need credentialed mode across origins. Anonymous hosts use wildcard CORS.
+ * Cookie-authenticated environments need credentialed mode for cross-origin fetches; bearer/DPoP uses headers.
  * `FetchHttpClient` reads `RequestInit` from the fiber context per request.
  */
 const withEnvironmentRequestInit = <A, E, R>(
   authorization: PreparedHttpAuthorization | null,
-  unauthenticatedAccess: boolean,
   requestInit: RequestInit | undefined,
   request: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> => {
@@ -55,9 +54,7 @@ const withEnvironmentRequestInit = <A, E, R>(
   return request.pipe(
     Effect.provideService(FetchHttpClient.RequestInit, {
       ...requestInit,
-      ...(authorization === null
-        ? { credentials: unauthenticatedAccess ? "omit" : "include" }
-        : {}),
+      ...(authorization === null ? { credentials: "include" as const } : {}),
     }),
   );
 };
@@ -168,7 +165,7 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
 >(input: {
   readonly prepared: Pick<
     PreparedConnection,
-    "environmentId" | "httpBaseUrl" | "httpAuthorization" | "target" | "descriptor"
+    "environmentId" | "httpBaseUrl" | "httpAuthorization" | "target"
   >;
   readonly signer: Option.Option<ManagedRelay.ManagedRelayDpopSigner["Service"]>;
   readonly remoteAuthorization?: Option.Option<
@@ -292,7 +289,6 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
         input.timeoutMs,
         withEnvironmentRequestInit(
           authorization,
-          input.prepared.descriptor?.capabilities.unauthenticatedAccess === true,
           input.requestInit,
           input.request({ client, headers }),
         ),

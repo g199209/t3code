@@ -24,6 +24,7 @@ import {
 } from "./catalog.ts";
 import * as ConnectionCredentialStore from "./credentialStore.ts";
 import {
+  credentialMissingError,
   environmentMismatchError,
   mapRemoteEnvironmentError,
   profileMissingError,
@@ -141,14 +142,28 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
       });
       return { ...authorized, target } satisfies PreparedConnection;
     }
-    const credential =
-      profile.authorization === "anonymous"
-        ? undefined
-        : Option.getOrUndefined(
-            yield* credentials.get(credentialConnectionId(target.connectionId)),
-          );
+    if (profile.authorization === "anonymous") {
+      return yield* new ConnectionBlockedError({
+        reason: "authentication",
+        ...translatableDetail(
+          msg("Pair this address again with a code from the host, or add an SSH route."),
+        ),
+        hop: "device",
+      });
+    }
+    const credential = yield* credentials.get(credentialConnectionId(target.connectionId)).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.fail(credentialMissingError(target.connectionId)),
+          onSome: Effect.succeed,
+        }),
+      ),
+    );
+    if (isBearerCredential(credential) && !credential.token) {
+      return yield* credentialMissingError(target.connectionId);
+    }
     const authorized =
-      credential?._tag === "DpopConnectionCredential"
+      credential._tag === "DpopConnectionCredential"
         ? yield* remote.authorizeDirectDpop({
             expectedEnvironmentId: target.environmentId,
             connectionId: credentialConnectionId(target.connectionId),
@@ -159,7 +174,7 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
             expectedEnvironmentId: target.environmentId,
             httpBaseUrl: profile.httpBaseUrl,
             wsBaseUrl: profile.wsBaseUrl,
-            bearerToken: credential?.token ?? "",
+            bearerToken: credential.token,
             connectionMethod: "direct",
           });
     return {

@@ -406,7 +406,7 @@ export class SessionStore extends Context.Service<
     readonly issue: (input?: {
       readonly ttl?: Duration.Duration;
       readonly subject?: string;
-      readonly method?: Exclude<ServerAuthSessionMethod, "anonymous">;
+      readonly method?: ServerAuthSessionMethod;
       readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
       readonly client?: AuthClientMetadata;
       readonly proofKeyThumbprint?: string;
@@ -1289,7 +1289,6 @@ const make = Effect.gen(function* () {
     sessionId: AuthSessionId,
     proofKeyThumbprint?: string,
   ) {
-    if (sessionId === anonymousLanSessionId) return yield* Effect.never;
     return yield* Effect.scoped(
       Effect.gen(function* () {
         // Subscribe before reading: revocation can race with the WebSocket upgrade.
@@ -1390,7 +1389,5 @@ const make = Effect.gen(function* () {
     markDisconnected,
   });
 });
-
-export const anonymousLanSessionId = AuthSessionId.make("homelab-lan");
 
 export const layer = Layer.effect(SessionStore, make).pipe(Layer.provideMerge(AuthSessions.layer));

@@ -13,6 +13,7 @@ import {
   type ConnectionAttemptError,
   ConnectionTransientError,
   Connectivity,
+  legacyAnonymousHostError,
   mapRemoteEnvironmentError,
   type PlatformConnectionRegistration,
   PrimaryConnectionRegistration,
@@ -225,21 +226,17 @@ const releaseSshTunnelClaim = (bridge: DesktopBridge, claim: string) =>
     catch: sshPreparationError,
   }).pipe(Effect.ignore({ log: "Warn" }));
 
-const sshSetupKey = (
-  target: DesktopSshEnvironmentTarget,
-  claimTunnel: boolean,
-  issuePairingToken = false,
-) => `${claimTunnel}:${issuePairingToken}:${sshTargetKey(target)}`;
+const sshSetupKey = (target: DesktopSshEnvironmentTarget, claimTunnel: boolean) =>
+  `${claimTunnel}:${sshTargetKey(target)}`;
 
 const ensureDesktopSshEnvironment = (
   bridge: DesktopBridge,
   target: DesktopSshEnvironmentTarget,
   claimTunnel: boolean,
-  issuePairingToken = false,
 ) =>
   Effect.tryPromise({
     try: (signal) => {
-      const key = sshSetupKey(target, claimTunnel, issuePairingToken);
+      const key = sshSetupKey(target, claimTunnel);
       const pending = pendingSshSetups.get(key);
       if (pending?.signal.aborted) {
         pending.signal = signal;
@@ -247,7 +244,7 @@ const ensureDesktopSshEnvironment = (
       }
       const setup = {
         promise: bridge.ensureSshEnvironment(target, {
-          issuePairingToken,
+          issuePairingToken: true,
           ...(claimTunnel ? { claimTunnel } : {}),
         }),
         signal,
@@ -280,7 +277,7 @@ export const provisionDesktopSshEnvironment = Effect.fn(
       const bootstrap = yield* restore(ensureDesktopSshEnvironment(bridge, target, claimTunnel));
       const claim = bootstrap.tunnelClaim;
       const provisioned = yield* restore(
-        authenticateDesktopSshEnvironment(bridge, target, bootstrap, expectedEnvironmentId),
+        authenticateDesktopSshEnvironment(bridge, bootstrap, expectedEnvironmentId),
       ).pipe(
         Effect.onExit((exit) =>
           Exit.isFailure(exit) && claim !== undefined
@@ -302,13 +299,19 @@ const authenticateDesktopSshEnvironment = Effect.fn(
   "web.connectionPlatform.ssh.authenticateDesktop",
 )(function* (
   bridge: DesktopBridge,
-  target: DesktopSshEnvironmentTarget,
-  initial: DesktopSshEnvironmentBootstrap,
+  bootstrap: DesktopSshEnvironmentBootstrap,
   expectedEnvironmentId: EnvironmentId | undefined,
 ) {
   const m = yield* Effect.promise(() => getMessages());
+  const pairingToken = bootstrap.pairingToken;
+  if (pairingToken === null) {
+    return yield* new ConnectionBlockedError({
+      reason: "authentication",
+      detail: m(msg("The SSH environment did not issue a pairing credential.")),
+    });
+  }
   const descriptor = yield* Effect.tryPromise({
-    try: () => bridge.fetchSshEnvironmentDescriptor(initial.httpBaseUrl),
+    try: () => bridge.fetchSshEnvironmentDescriptor(bootstrap.httpBaseUrl),
     catch: sshPreparationError,
   });
   if (expectedEnvironmentId !== undefined && descriptor.environmentId !== expectedEnvironmentId) {
@@ -319,22 +322,7 @@ const authenticateDesktopSshEnvironment = Effect.fn(
       ),
     });
   }
-  if (descriptor.capabilities.unauthenticatedAccess === true) {
-    return {
-      environmentId: descriptor.environmentId,
-      label: descriptor.label,
-      bootstrap: initial,
-      bearerToken: "",
-    };
-  }
-  const bootstrap = yield* ensureDesktopSshEnvironment(bridge, target, false, true);
-  const pairingToken = bootstrap.pairingToken;
-  if (pairingToken === null) {
-    return yield* new ConnectionBlockedError({
-      reason: "authentication",
-      detail: m(msg("The SSH environment did not issue a pairing credential.")),
-    });
-  }
+  if (descriptor.capabilities.unauthenticatedAccess) return yield* legacyAnonymousHostError();
   const access = yield* Effect.tryPromise({
     try: () => bridge.bootstrapSshBearerSession(bootstrap.httpBaseUrl, pairingToken),
     catch: (cause) => {
@@ -376,7 +364,7 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
   ) {
     const m = yield* Effect.promise(() => getMessages());
     const bearerToken = input.bearerToken;
-    if (bearerToken !== undefined) {
+    if (bearerToken) {
       const bootstrap = yield* Effect.tryPromise({
         try: () => bridge.ensureSshEnvironment(input.target, { issuePairingToken: false }),
         catch: sshPreparationError,
@@ -394,8 +382,7 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
           ),
         });
       }
-      if (descriptor.capabilities.unauthenticatedAccess === true)
-        return { bootstrap, bearerToken: "" };
+      if (descriptor.capabilities.unauthenticatedAccess) return yield* legacyAnonymousHostError();
       const session = yield* Effect.tryPromise({
         try: () => bridge.fetchSshSessionState(bootstrap.httpBaseUrl, bearerToken),
         catch: sshPreparationError,
@@ -502,7 +489,6 @@ const layerCapabilities = Layer.effectContext(
         }
         pendingSshSetups.delete(sshSetupKey(target, false));
         pendingSshSetups.delete(sshSetupKey(target, true));
-        pendingSshSetups.delete(sshSetupKey(target, false, true));
         yield* Effect.tryPromise({
           try: () => bridge.disconnectSshEnvironment(target),
           catch: (cause) =>

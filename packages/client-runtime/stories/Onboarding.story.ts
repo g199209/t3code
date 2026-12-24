@@ -6,6 +6,30 @@ import * as Story from "../testkit/story/Story.ts";
 const { Auth, Connection, Onboarding } = Story;
 
 describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
+  it.effect("keeps an address-only profile blocked until it is paired in place", () => {
+    const host = Story.Host.define("old-lan", {
+      label: "Old LAN",
+      httpBaseUrl: "https://lan.example.test",
+    });
+    return Story.make({ name: "upgrade-address-only", hosts: [host] })(
+      Story.Client.registerBearer(host, { legacyAnonymous: true }),
+      Story.Client.awaitPhase(host, "blocked"),
+      Connection.expectState(host, {
+        phase: "blocked",
+        failure: { tag: "ConnectionBlockedError", reason: "authentication" },
+      }),
+      Connection.expectTransport(host, {
+        httpRequests: { pathname: "/api/auth/websocket-ticket/rpc", count: 0 },
+      }),
+      Story.Client.pair(host, {
+        pairingCode: "new-code",
+        expectedEnvironmentId: host.environmentId,
+      }),
+      Story.Client.awaitConnected(host),
+      Onboarding.expectStorage(host, { credential: { tag: "BearerConnectionCredential" } }),
+    );
+  });
+
   it.effect(
     "negotiates DPoP pairing with restricted scopes, adds multi-route LAN pairing, and normalizes bearer URL updates",
     () => {
@@ -72,6 +96,11 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
         httpBaseUrl: "https://future.example.test",
         orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION + 1,
       });
+      const anonymous = Story.Host.define("env-legacy-anonymous", {
+        label: "Older HomeLab",
+        httpBaseUrl: "https://old.example.test",
+        capabilities: { repositoryIdentity: true, unauthenticatedAccess: true },
+      });
       const selfUpdatable = Story.Host.define("env-self-update", {
         label: "Older Self-Updatable",
         httpBaseUrl: "https://older.example.test",
@@ -85,10 +114,16 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
 
       return Story.make({
         name: "pairing-security-and-compatibility-guards",
-        hosts: [hostA, attacker, outdated, selfUpdatable],
+        hosts: [hostA, attacker, outdated, selfUpdatable, anonymous],
       })(
         Story.Client.pair(hostA, { pairingCode: "init-code" }),
         Story.Client.awaitConnected(hostA, { minGeneration: 1 }),
+
+        Onboarding.expectPairBlocked(anonymous, {
+          pairingCode: "unused-code",
+          reason: "authentication",
+          expectZeroTokenExchanges: true,
+        }),
 
         // Protocol-incompatible host refuses before calling /oauth/token.
         Onboarding.expectPairBlocked(outdated, {
@@ -451,20 +486,4 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
       );
     },
   );
-
-  it.effect("registers an HTTP address without a credential exchange", () => {
-    const anonHost = Story.Host.define("env-anon-http", {
-      label: "Anonymous HTTP Host",
-      httpBaseUrl: "http://203.0.113.20:3773",
-      capabilities: { repositoryIdentity: true, unauthenticatedAccess: true },
-    });
-
-    return Story.make({ name: "anonymous-http-onboarding", hosts: [anonHost] })(
-      Onboarding.expectAnonymousRegistration(anonHost, {
-        host: "203.0.113.20:3773",
-        expectedHttpBaseUrl: "http://203.0.113.20:3773/",
-        expectedWsBaseUrl: "ws://203.0.113.20:3773/",
-      }),
-    );
-  });
 });

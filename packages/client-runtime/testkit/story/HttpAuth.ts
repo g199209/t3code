@@ -29,7 +29,6 @@ import type * as Scope from "effect/Scope";
 
 import { DpopConnectionCredential } from "../../src/connection/catalog.ts";
 import {
-  PrimaryConnectionTarget,
   RelayConnectionTarget,
   type PreparedConnection,
   type PreparedHttpAuthorization,
@@ -221,7 +220,7 @@ type EndpointResponseMode =
   | { readonly kind: "status"; readonly status: number; readonly body: unknown };
 
 type FetchOptions = {
-  readonly auth?: "stale-relay" | "current-prepared" | "cookie" | "bearer" | "anonymous-primary";
+  readonly auth?: "stale-relay" | "current-prepared" | "cookie" | "bearer";
   readonly bearerToken?: string;
   readonly baseUrl?: string;
   readonly threadId?: ThreadId;
@@ -416,28 +415,6 @@ const buildRuntimeAuthInput = Effect.fn("HttpAuthStory.buildRuntimeAuthInput")(f
     Context.get(state.runtimeContext(), ManagedRelay.ManagedRelayDpopSigner),
   );
   const authMode = options.auth ?? "stale-relay";
-  if (authMode === "anonymous-primary") {
-    const fakeHost = state.host(host);
-    const httpBaseUrl = options.baseUrl ?? fakeHost.httpBaseUrl;
-    const wsBaseUrl = fakeHost.wsBaseUrl;
-    const target = new PrimaryConnectionTarget({
-      environmentId: fakeHost.environmentId,
-      label: fakeHost.descriptor.label,
-      httpBaseUrl,
-      wsBaseUrl,
-    });
-    return {
-      prepared: {
-        ...getStaleRelayPrepared(ctx, host),
-        httpBaseUrl,
-        socketUrl: wsBaseUrl,
-        httpAuthorization: null,
-        target,
-        descriptor: fakeHost.descriptor,
-      },
-      signer: Option.none(),
-    };
-  }
   if (authMode === "cookie" || authMode === "bearer") {
     const httpAuthorization: PreparedHttpAuthorization | null =
       authMode === "cookie"

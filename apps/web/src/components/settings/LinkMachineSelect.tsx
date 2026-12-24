@@ -30,7 +30,10 @@ export function LinkAddressWarning({ address }: { readonly address: string }) {
         <T>Check this address</T>
       </AlertTitle>
       <AlertDescription>
-        <T>The linking environment will connect to this address.</T>
+        <T>
+          This app cannot confirm it is one of your machines. The pairing code you paste is sent
+          there.
+        </T>
         <span className="block break-all">{linkDestination(address)}</span>
       </AlertDescription>
     </Alert>

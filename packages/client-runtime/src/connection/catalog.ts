@@ -23,6 +23,7 @@ export class BearerConnectionProfile extends Schema.TaggedClass<BearerConnection
     httpBaseUrl: Schema.String,
     wsBaseUrl: Schema.String,
     learned: Schema.optionalKey(Schema.Literal(true)),
+    // Decode old address-only profiles so the environment can be paired again in place.
     authorization: Schema.optionalKey(Schema.Literals(["t3-connect", "anonymous"])),
     /**
      * "tailscale" on a learned route the server found on its Tailscale

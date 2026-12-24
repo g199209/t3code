@@ -8,11 +8,8 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentAuthPolicy from "./EnvironmentAuthPolicy.ts";
 
-const layerEnvironmentAuthPolicy = (
-  overrides?: Partial<ServerConfig.ServerConfig["Service"]>,
-  policyLayer = EnvironmentAuthPolicy.layer,
-) =>
-  policyLayer.pipe(
+const layerEnvironmentAuthPolicy = (overrides?: Partial<ServerConfig.ServerConfig["Service"]>) =>
+  EnvironmentAuthPolicy.layer.pipe(
     Layer.provide(ServerEnvironment.layerIdentity),
     Layer.provide(
       Layer.effect(
@@ -33,14 +30,13 @@ const layerEnvironmentAuthPolicy = (
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   "EnvironmentAuthPolicy.layer",
   (it) => {
-    it.effect("uses anonymous access for desktop mode when bound beyond loopback", () =>
+    it.effect("uses remote-reachable policy for desktop mode when bound beyond loopback", () =>
       Effect.gen(function* () {
         const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
         const descriptor = yield* policy.getDescriptor();
 
-        expect(descriptor.policy).toBe("unsafe-no-auth");
-        expect(descriptor.bootstrapMethods).toEqual([]);
-        expect(descriptor.sessionMethods).toEqual(["anonymous"]);
+        expect(descriptor.policy).toBe("remote-reachable");
+        expect(descriptor.bootstrapMethods).toEqual(["desktop-bootstrap", "one-time-token"]);
       }).pipe(
         Effect.provide(
           layerEnvironmentAuthPolicy({
@@ -51,7 +47,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       ),
     );
 
-    it.effect("preserves the legacy loopback browser descriptor", () =>
+    it.effect("uses loopback-browser policy for loopback web hosts", () =>
       Effect.gen(function* () {
         const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
         const descriptor = yield* policy.getDescriptor();
@@ -62,10 +58,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         expect(descriptor.sessionCookieName).toMatch(/^t3_session_3773_[a-f0-9]{12}$/);
       }).pipe(
         Effect.provide(
-          layerEnvironmentAuthPolicy(
-            { mode: "web", host: "127.0.0.1", port: 3773 },
-            EnvironmentAuthPolicy.layerLegacy,
-          ),
+          layerEnvironmentAuthPolicy({
+            mode: "web",
+            host: "127.0.0.1",
+            port: 3773,
+          }),
         ),
       ),
     );

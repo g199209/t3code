@@ -11,7 +11,7 @@ import {
   resolveEnvironmentMachineKind,
   type ServerConfig,
 } from "@t3tools/contracts";
-import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
+import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 import * as Option from "effect/Option";
 
 import {
@@ -118,10 +118,15 @@ export interface LinkableMachine {
   readonly urls: ReadonlyArray<string>;
 }
 
-/** A loopback address names whichever machine opens it: the linking server, not this one. */
-const isLoopbackUrl = (url: string) => {
-  const hostname = parsedUrl(url)?.hostname;
-  return hostname !== undefined && isLocalLoopbackHost(hostname);
+// Match PeerLinks.peerOrigin before selecting an address for a one-time code.
+// Loopback would identify the linking server itself.
+const canPairPeer = (url: string) => {
+  const peer = parsedUrl(url);
+  return (
+    peer !== undefined &&
+    !isLocalLoopbackHost(peer.hostname) &&
+    (peer.protocol === "https:" || (peer.protocol === "http:" && isTailnetHost(peer.hostname)))
+  );
 };
 
 /**
@@ -167,14 +172,14 @@ export function linkableMachines(input: {
         linked: linkedIds.has(environment.environmentId),
         saved: { enabled: environment.entry.enabled, connection: environment.connection },
         urls:
-          hubUrl === undefined
+          hubUrl === undefined || !canPairPeer(hubUrl)
             ? [
                 ...new Set([
                   ...reported,
                   ...routes,
                   ...(connect === undefined ? [] : [connect.httpBaseUrl]),
                 ]),
-              ].filter((url) => !isLoopbackUrl(url))
+              ].filter(canPairPeer)
             : [hubUrl],
       };
     });
@@ -197,7 +202,7 @@ export function linkableMachines(input: {
         connectOnly: true,
         linked: linkedIds.has(environment.environmentId),
         saved: null,
-        urls: [environment.endpoint.httpBaseUrl].filter((url) => !isLoopbackUrl(url)),
+        urls: [environment.endpoint.httpBaseUrl].filter(canPairPeer),
       };
     });
   return [...saved, ...connectOnly];

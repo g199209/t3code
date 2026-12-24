@@ -126,9 +126,6 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
         .link({ url: b.url, pairingCode: "not-a-code", access: "auto" })
         .pipe(Effect.flip);
       expect(refused.reason).toBe("pairing_rejected");
-      expect((yield* a.links.link({ url: b.url, access: "auto" }).pipe(Effect.flip)).reason).toBe(
-        "pairing_rejected",
-      );
       expect(yield* linkedSessions(b)).toEqual([]);
 
       const pairing = yield* b.auth.issuePairingCredential({
@@ -185,54 +182,6 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
         removed: true,
         endedThere: false,
       });
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("links two anonymous environments directly with scoped, revocable sessions", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* servePeer(
-        box,
-        McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers),
-        Layer.empty,
-        true,
-      );
-      const a = yield* makeA(laptop);
-      const input = {
-        url: b.url,
-        expectedEnvironmentId: box.environmentId,
-        access: "read-only",
-      } as const;
-      const link = yield* a.links.link(input);
-      expect(link).toMatchObject({ environmentId: box.environmentId, access: "read-only" });
-      expect((yield* b.linkedSessions).map(({ client }) => client.label)).toEqual([
-        "T3 Code · Laptop",
-      ]);
-      expect(yield* probe(a)).toMatchObject({ caller: "T3 Code · Laptop" });
-
-      const server = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
-      const reversePeer = yield* servePeer(
-        laptop,
-        McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers),
-        Layer.empty,
-        true,
-      ).pipe(Effect.provideContext(server));
-      const reverse = yield* makeA(box);
-      expect(
-        yield* reverse.links.link({
-          url: reversePeer.url,
-          expectedEnvironmentId: laptop.environmentId,
-          access: "approval-required",
-        }),
-      ).toMatchObject({ environmentId: laptop.environmentId, access: "approval-required" });
-      expect((yield* reversePeer.linkedSessions).map(({ client }) => client.label)).toEqual([
-        "T3 Code · Box",
-      ]);
-
-      expect(yield* a.links.unlink(box.environmentId)).toEqual({ removed: true, endedThere: true });
-      expect(yield* b.linkedSessions).toEqual([]);
-      expect((yield* reversePeer.linkedSessions).length).toBe(1);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -597,7 +546,7 @@ it.effect("tells the agent to link again once the peer revokes the link or it ex
 );
 
 it.effect(
-  "refuses to link itself, an unsupported protocol, or a peer that cannot hold a linked agent to its limits",
+  "refuses to link itself, plain http off this machine and the tailnet, or a peer that cannot hold a linked agent to its limits",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -617,24 +566,24 @@ it.effect(
           .pipe(Effect.flip);
         expect(unfenced.reason).toBe("incompatible");
 
-        // Unsupported protocols are rejected before a credential is used.
+        // Plain http to a LAN address would carry the code and token in clear.
         const lan = yield* a.links
           .link({
-            url: "ftp://192.168.1.20:3773",
+            url: "http://192.168.1.20:3773",
             pairingCode: pairing.credential,
             access: "auto",
           })
           .pipe(Effect.flip);
-        expect(lan.message).toContain("not an http or https address");
+        expect(lan.message).toContain("plain http");
         const lanAlternate = yield* a.links
           .link({
             url: b.url,
-            alternateUrls: ["ftp://192.168.1.20:3773"],
+            alternateUrls: ["http://192.168.1.20:3773"],
             pairingCode: pairing.credential,
             access: "auto",
           })
           .pipe(Effect.flip);
-        expect(lanAlternate.message).toContain("not an http or https address");
+        expect(lanAlternate.message).toContain("plain http");
 
         yield* Ref.set(b.descriptor, laptop);
         const self = yield* a.links

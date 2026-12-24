@@ -141,7 +141,7 @@ const needsRestart = (before: Routes, after: Routes) =>
 
 const CHOICES = {
   connect: { title: "T3 Connect", description: "Creates a tunnel to control your PC." },
-  lan: { title: "Local network", description: "LAN and tailnet. Connect by address." },
+  lan: { title: "Local network", description: "LAN and tailnet. Pair with a code." },
 } satisfies Record<Route, { readonly title: string; readonly description: string }>;
 
 /** The commands hints name, run with the caller's --base-dir and launcher. */
@@ -200,13 +200,13 @@ const formatSetup = (setup: Setup, hints: Hints) => {
         : setup.lanFromOldDefault
           ? "on · kept from an older install"
           : setup.lan
-            ? "on · address only"
+            ? "on · pairing required"
             : "off",
     ],
   ];
   const notes = [
     ...(setup.host === undefined && setup.lan
-      ? ["Devices on your LAN or tailnet can connect using the server address."]
+      ? [`Run \`${hints.pair}\` on this machine to authorize a device.`]
       : []),
     ...(setup.lanFromOldDefault
       ? [`Older installs keep LAN access on. Turn it off: \`${hints.upNoLan}\`.`]
@@ -508,7 +508,7 @@ export const upCommand = Command.make("up", {
   Command.withExamples([
     { command: "t3 up", description: "Choose remote access." },
     { command: "t3 up --connect", description: "Turn on T3 Connect. Keep other settings." },
-    { command: "t3 up --lan", description: "Allow LAN access by address." },
+    { command: "t3 up --lan", description: "Allow LAN access with pairing codes." },
     { command: "t3 up --no-lan", description: "Stop LAN access." },
     { command: "t3 up --yes", description: "Take the defaults with no questions." },
     { command: "t3 status --json", description: "Read the settings from a script." },
