@@ -1,4 +1,8 @@
 {
+  "1a5b0e9e00288578": "Desktop Hub unavailable or pairing expired. Check the address or scan a new QR code.",
+  "ccd0f6843102cb49": "Could not access secure storage for Desktop Hub.",
+  "498006dd5db18fc5": "Invalid pairing URL.",
+  "6aa25b47d612ff74": "Scan a Desktop Hub code from Add Environment.",
   "50b334d6f70f8d11": "Raw audio",
   "e5b62c3f63ffccc9": "Attach a recording instead of transcribing it when the model supports audio.",
   "a412efdadf33bfca": "This model accepts audio. You can turn on raw audio in Voice settings.",

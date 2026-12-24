@@ -72,6 +72,7 @@ import {
 } from "./environment.ts";
 import {
   DpopFailureReason,
+  EnvironmentId,
   AuthSessionId,
   ForwardCompatibleOptional,
   ThreadId,
@@ -528,6 +529,30 @@ export const AuthPairingLinkRevokeResult = Schema.Struct({
 });
 export type AuthPairingLinkRevokeResult = typeof AuthPairingLinkRevokeResult.Type;
 
+/** Desktop delegates its standard client scopes to a specific phone's DPoP key. */
+export const MobileSessionRequest = Schema.Struct({
+  environmentId: EnvironmentId,
+  deviceId: Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}$/)),
+  action: Schema.Union([
+    Schema.Struct({ type: Schema.Literal("revoke") }),
+    Schema.Struct({
+      type: Schema.Literal("issue"),
+      thumbprint: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/)),
+      label: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+    }),
+  ]),
+});
+export type MobileSessionRequest = typeof MobileSessionRequest.Type;
+export const MobileSessionResult = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("revoked") }),
+  Schema.Struct({
+    type: Schema.Literal("issued"),
+    token: TrimmedNonEmptyString,
+    expiresIn: Schema.Number,
+  }),
+]);
+export type MobileSessionResult = typeof MobileSessionResult.Type;
+
 export const AuthClientSessionRevokeResult = Schema.Struct({
   revoked: Schema.Boolean,
 });
@@ -580,6 +605,14 @@ class EnvironmentAuthHttpApi extends HttpApiGroup.make("auth")
       params: AuthWebSocketTicketParams,
       success: AuthWebSocketTicketResult,
       error: [EnvironmentInternalError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("mobileSession", "/api/auth/mobile-session", {
+      headers: OptionalBearerHeaders,
+      payload: MobileSessionRequest,
+      success: MobileSessionResult,
+      error: EnvironmentPairingCredentialErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(

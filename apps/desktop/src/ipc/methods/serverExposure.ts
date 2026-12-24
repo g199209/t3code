@@ -1,6 +1,8 @@
 import {
   AdvertisedEndpoint,
   DesktopLanForwardSchema,
+  DesktopMobileHubCommand,
+  DesktopMobileHubStatus,
   DesktopServerExposureModeSchema,
   DesktopServerExposureStateSchema,
 } from "@t3tools/contracts";
@@ -26,6 +28,17 @@ export const getServerExposureState = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.serverExposure.getState")(function* () {
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
     return yield* serverExposure.getState;
+  }),
+});
+
+export const mobileHub = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.MOBILE_HUB_CHANNEL,
+  payload: DesktopMobileHubCommand,
+  result: DesktopMobileHubStatus,
+  handler: Effect.fn("desktop.ipc.serverExposure.mobileHub")(function* (command) {
+    const forwards = yield* Effect.serviceOption(DesktopLanForwards.DesktopLanForwards);
+    if (Option.isNone(forwards)) return { available: false, devices: [] };
+    return yield* forwards.value.mobileHub(command);
   }),
 });
 

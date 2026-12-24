@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./mobileHub": "./src/mobileHub.ts",
     "./androidUpdate": "./src/androidUpdate.ts",
     "./homeLabDesktopUpdate": "./src/homeLabDesktopUpdate.ts",
     "./forkFeatures": "./src/forkFeatures.ts",
@@ -220,6 +221,7 @@
     "./turnFoldReplies": "./src/turnFoldReplies.ts"
   },
   "dependencies": {
+    "@noble/ciphers": "2.4.0",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "@t3tools/contracts": "workspace:*",

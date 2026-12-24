@@ -5,6 +5,8 @@ import {
   AuthOrchestrationOperateScope,
   AuthAdministrativeClientScopes,
   AuthStandardClientScopes,
+  type MobileSessionRequest,
+  type MobileSessionResult,
   type AuthAccessTokenResult,
   type AuthBrowserSessionResult,
   type AuthClientMetadata,
@@ -628,6 +630,13 @@ export class EnvironmentAuth extends Context.Service<
       readonly excludeSubjects?: ReadonlyArray<string>;
     }) => Effect.Effect<ReadonlyArray<AuthPairingLink>, ServerAuthInternalError>;
     readonly revokePairingLink: (id: string) => Effect.Effect<boolean, ServerAuthInternalError>;
+    readonly mobileSession: (
+      input: MobileSessionRequest,
+      callerSessionId: AuthSessionId,
+    ) => Effect.Effect<
+      MobileSessionResult,
+      ServerAuthInternalError | ServerAuthCredentialError | ManagedLimits.ManagedPolicyRefusedError
+    >;
     readonly issueSession: (input?: {
       readonly ttl?: Duration.Duration;
       readonly subject?: string;
@@ -1484,6 +1493,50 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.revokeSession"),
     );
 
+  // A phone has one independently revocable session per Desktop grant. Never
+  // revoke other sessions that happen to use the same phone's DPoP key.
+  const mobileSession: EnvironmentAuth["Service"]["mobileSession"] = Effect.fn(
+    "EnvironmentAuth.mobileSession",
+  )(function* (input, callerSessionId) {
+    yield* sessions.verifyActive(callerSessionId).pipe(mapSessionVerificationErrors);
+    if (policy.environmentId !== input.environmentId) {
+      return yield* new ServerAuthMissingCredentialError({});
+    }
+    const subject = `desktop-mobile:${input.deviceId}`;
+    if (input.action.type === "revoke") {
+      for (const active of yield* listSessions()) {
+        if (active.subject === subject)
+          yield* sessions
+            .revoke(active.sessionId)
+            .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
+      }
+      return { type: "revoked" } as const;
+    }
+    if (!ManagedLimits.allowsRemoteClients(managedPolicy)) {
+      return yield* ManagedLimits.refuseRemoteClients(
+        managedPolicy,
+        "so this server cannot authorize mobile devices",
+      );
+    }
+    const issued = yield* sessions
+      .issue({
+        method: "dpop-access-token",
+        client: { label: input.action.label, deviceType: "mobile" },
+        subject,
+        scopes: AuthStandardClientScopes,
+        proofKeyThumbprint: input.action.thumbprint,
+        ttl: RENEWABLE_ACCESS_TOKEN_TTL,
+        renewalWindow: RENEWABLE_SESSION_WINDOW,
+        replaceActiveForSubjectAndMethod: true,
+      })
+      .pipe(Effect.mapError((cause) => new ServerAuthSessionTokenIssueError({ cause })));
+    return {
+      type: "issued",
+      token: issued.token,
+      expiresIn: Duration.toSeconds(RENEWABLE_ACCESS_TOKEN_TTL),
+    } as const;
+  }, connectTrustLock.withPermits(1));
+
   const revokeOtherSessionsExcept = (sessionId: AuthSessionId) =>
     sessions.revokeAllExcept(sessionId).pipe(
       Effect.mapError((cause) => new ServerAuthOtherSessionsRevocationError({ cause })),
@@ -1852,6 +1905,7 @@ export const make = Effect.gen(function* () {
     issueStartupPairingCredential,
     listPairingLinks,
     revokePairingLink,
+    mobileSession,
     issueSession,
     listSessions,
     revokeSession,
@@ -1907,6 +1961,7 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
   const sessions = (yield* stores.sessions.listActive()).filter(
     (session) =>
       disallowed.has(session.subject) ||
+      (!remoteAllowed && session.subject.startsWith("desktop-mobile:")) ||
       // The startup link also pairs browsers on this machine; only a device elsewhere goes.
       (!remoteAllowed &&
         session.subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT &&

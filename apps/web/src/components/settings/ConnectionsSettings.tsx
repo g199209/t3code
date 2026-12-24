@@ -105,6 +105,7 @@ import { RemoveT3ConnectEnvironmentDialog } from "../clerk/RemoveT3ConnectEnviro
 import { authEnvironment } from "~/state/auth";
 import { environmentCatalog } from "~/connection/catalog";
 import { useDesktopAndroidUpdateAddress, useDesktopLanForwards } from "~/state/desktopLanForwards";
+import { MobileHubSettings } from "./MobileHubSettings";
 import { CopyLanConnectionAddress } from "./LanConnectionAddress";
 import {
   readEnvironmentScope,
@@ -1334,6 +1335,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
   const primarySettings = (
     <>
       {accessEnvironmentPicker}
+      {desktopBridge?.mobileHub ? <MobileHubSettings manage={desktopBridge.mobileHub} /> : null}
       {androidUpdateAddress ? (
         <SettingsSection title={gt`Android updates`}>
           <SettingsRow

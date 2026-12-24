@@ -57,6 +57,7 @@ import {
 import { installAgentThreadRowLayout } from "./features/threads/agentThreadRowLayout";
 import { RootStack, rootPathnameFromState, workspaceLocationFromState } from "./Stack";
 import { I18nProvider } from "./i18n/I18nProvider";
+import { watchHubs } from "./connection/onboarding";
 import { appAtomRegistry } from "./state/atom-registry";
 import {
   moveComposerDraftContent,
@@ -414,6 +415,8 @@ export default function App() {
 }
 
 function AppContent() {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attach the paired hub foreground watcher for this app lifetime.
+  useEffect(watchHubs, []);
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
 

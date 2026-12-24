@@ -1,3 +1,4 @@
+import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { useAtomValue } from "@effect/atom-react";
 import { hasRelayRoute } from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -62,11 +63,11 @@ export function AddEnvironmentScreen() {
   const [cameraGranted, setCameraGranted] = useState(() => cameraPermission() === "granted");
   const signedIn = useAtomValue(cloudAccountAtom) !== null;
   const loaded = useAtomValue(cloudAccountLoadedAtom);
-  const showSignIn = !signedIn && params?.mode !== "direct";
+  const showSignIn = SHOW_UPSTREAM_SERVICES && !signedIn && params?.mode !== "direct";
   const signInFirst = showSignIn && !linkedPairingUrl;
   // Wait for a tap when sign-in comes first, and park the camera after a good scan.
   const [scannerPaused, setScannerPaused] = useState(signInFirst);
-  const connectDisabled = connecting || host.trim() === "";
+  const connectDisabled = connecting || host.trim() === "" || code.trim() === "";
 
   const fill = (next: { readonly host: string; readonly code: string }) => {
     setHost(next.host);
@@ -285,6 +286,7 @@ export function AddEnvironmentScreen() {
               key={`code:${fieldsKey}`}
               label={m(msg({ context: "pairing code field" })`Code`)}
               placeholder={m(msg("Pairing code"))}
+              secret
               defaultValue={code}
               onChange={(value) => {
                 setCode(value);
@@ -308,7 +310,7 @@ export function AddEnvironmentScreen() {
           </Text>
         </View>
 
-        {signedIn ? <T3ConnectSection key="connect" /> : null}
+        {SHOW_UPSTREAM_SERVICES && signedIn ? <T3ConnectSection key="connect" /> : null}
         {!signInFirst ? signIn : null}
       </ScrollPage>
     </View>

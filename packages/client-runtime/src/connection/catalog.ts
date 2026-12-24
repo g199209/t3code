@@ -22,6 +22,7 @@ export class BearerConnectionProfile extends Schema.TaggedClass<BearerConnection
     ...ConnectionProfileBase,
     httpBaseUrl: Schema.String,
     wsBaseUrl: Schema.String,
+    mobileHubId: Schema.optionalKey(Schema.String),
     learned: Schema.optionalKey(Schema.Literal(true)),
     // Decode old address-only profiles so the environment can be paired again in place.
     authorization: Schema.optionalKey(Schema.Literals(["t3-connect", "anonymous"])),

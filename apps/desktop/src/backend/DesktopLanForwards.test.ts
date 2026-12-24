@@ -9,6 +9,15 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { vi } from "vite-plus/test";
 
+import {
+  HUB_PATH,
+  HubEnvelope,
+  HubReply,
+  openHubMessage,
+  readHubInvite,
+  sealHubMessage,
+} from "@t3tools/shared/mobileHub";
+import * as Schema from "effect/Schema";
 import * as Catalog from "../app/DesktopConnectionCatalogStore.ts";
 import * as Config from "../app/DesktopConfig.ts";
 import * as Policy from "../app/DesktopManagedPolicy.ts";
@@ -38,11 +47,22 @@ const catalogDocument = {
       target,
     },
   ],
-  credentials: [],
+  credentials: [
+    {
+      connectionId: "ssh",
+      credential: { _tag: "BearerConnectionCredential", token: "desktop-ssh" },
+    },
+    {
+      connectionId: "local:ubuntu",
+      credential: { _tag: "BearerConnectionCredential", token: "desktop-wsl" },
+    },
+  ],
   remoteDpopTokens: [],
   disabledEnvironmentIds: [] as EnvironmentId[],
 };
 
+const decodeEnvelope = Schema.decodeUnknownSync(HubEnvelope);
+const decodeReply = Schema.decodeUnknownSync(HubReply);
 const openFixture = Effect.fn("DesktopLanForwardsTest.openFixture")(function* (
   id: EnvironmentId,
   label: string,
@@ -50,6 +70,16 @@ const openFixture = Effect.fn("DesktopLanForwardsTest.openFixture")(function* (
 ) {
   const server = NodeHttp.createServer((_request, response) => {
     response.setHeader("content-type", "application/json");
+    if (_request.url === "/api/auth/mobile-session") {
+      const expected = id === sshId ? "desktop-ssh" : "desktop-wsl";
+      if (_request.headers.authorization !== "Bearer " + expected) {
+        response.writeHead(401);
+        response.end();
+        return;
+      }
+      response.end(JSON.stringify({ type: "issued", token: "issued-" + id, expiresIn: 3600 }));
+      return;
+    }
     response.end(
       JSON.stringify({
         environmentId: id,
@@ -93,7 +123,10 @@ it.live("restores WSL and SSH ports and follows their replacement backends", () 
       runningDistro: "Ubuntu",
       httpBaseUrl: wsl.url,
     } as DesktopBackendStartConfig;
-    const withDependencies = Forwards.layer().pipe(
+    const withDependencies = Forwards.layer(null, {
+      store: { now: () => 1000, load: async () => [], save: async () => {} },
+      primaryToken: Effect.succeed("unused"),
+    }).pipe(
       Layer.provide(
         Layer.mergeAll(
           NodeHttpClient.layerUndici,
@@ -119,6 +152,7 @@ it.live("restores WSL and SSH ports and follows their replacement backends", () 
           Layer.mock(Backends.DesktopBackendPool)({
             list: Effect.succeed([
               {
+                id: "ubuntu",
                 currentConfig: Effect.sync(() => Option.some(wslConfig)),
                 snapshot: Effect.succeed({ ready: true }),
               } as Backends.DesktopBackendInstance,
@@ -166,6 +200,48 @@ it.live("restores WSL and SSH ports and follows their replacement backends", () 
     const initial = yield* withPublisher((service) =>
       Effect.gen(function* () {
         const forwards = yield* awaitChange(service, (items) => Effect.succeed(items.length === 2));
+        const { invite } = yield* service.mobileHub({ type: "invite" });
+        const qr = readHubInvite(invite!.url)!;
+        const key = "A".repeat(43);
+        const post = async (message: HubEnvelope) => {
+          // oxlint-disable-next-line effecttsgo/global-fetch -- Exercise the actual loopback control listener with the mobile fetch wire format.
+          const response = await fetch(qr.origin + HUB_PATH, {
+            method: "POST",
+            body: JSON.stringify(message),
+            headers: { "Content-Type": "application/json; charset=utf-8" },
+          });
+          assert.equal(response.status, 200);
+          return decodeReply(
+            openHubMessage(decodeEnvelope(await response.json()), key, message.nonce),
+          );
+        };
+        yield* Effect.promise(() =>
+          post(
+            sealHubMessage(qr.id, qr.key, new Uint8Array(24), {
+              type: "enroll",
+              thumbprint: "C".repeat(43),
+              key,
+              name: "Android",
+            }),
+          ),
+        );
+        const sync = yield* Effect.promise(() =>
+          post(
+            sealHubMessage(qr.id, key, new Uint8Array(24).fill(1), {
+              type: "sync",
+              time: 1000,
+              known: [],
+            }),
+          ),
+        );
+        assert.lengthOf(sync.grants, 2);
+        for (const grant of sync.grants) {
+          assert.equal(grant.token, "issued-" + grant.environmentId);
+          assert.equal(
+            forwards.find((f) => f.environmentId === grant.environmentId)?.url,
+            "http://127.0.0.1:" + grant.port,
+          );
+        }
         const wslForward = forwards.find((item) => item.environmentId === wslId)!;
         const sshForward = forwards.find((item) => item.environmentId === sshId)!;
         assert.strictEqual(yield* readLabel(wslForward.url), "WSL");
