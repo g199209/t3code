@@ -47,6 +47,7 @@ export const HubReply = Schema.Struct({
   type: Schema.Literals(["enrolled", "sync"]),
   grants: Schema.Array(HubGrant),
   removed: Schema.Array(EnvironmentId),
+  replaced: Schema.optionalKey(Schema.Array(HubId)),
 });
 export type HubReply = typeof HubReply.Type;
 

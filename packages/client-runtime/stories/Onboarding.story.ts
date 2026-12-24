@@ -1,8 +1,12 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
 import { describe, it, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HubRequest, HubEnvelope, sealHubMessage, openHubMessage } from "@t3tools/shared/mobileHub";
+import { EnvironmentRegistry } from "../src/connection/registry.ts";
+import { connectionRoutes } from "../src/connection/routes.ts";
 import { makeMobileHub } from "../src/mobileHub.ts";
 
 import * as Story from "../testkit/story/Story.ts";
@@ -115,6 +119,280 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
           expect(enrolled).toBe(1);
           expect(stored).not.toContain(inviteKey);
         }),
+      );
+    },
+  );
+
+  it.effect(
+    "replaces stale Hub origins and migrates online and late-returning routes in place after a Desktop IP change",
+    () => {
+      const local = Story.Host.define("hub-ip-local", {
+        label: "Local",
+        httpBaseUrl: "http://192.168.1.5:3773",
+        aliasOrigins: ["http://192.168.1.9:3773"],
+        dpopEnabled: true,
+      });
+      const ssh = Story.Host.define("hub-ip-ssh", {
+        label: "SSH",
+        httpBaseUrl: "http://192.168.1.5:3774",
+        aliasOrigins: ["http://192.168.1.9:3774"],
+        dpopEnabled: true,
+      });
+      const oldId = "a".repeat(32);
+      const newId = "b".repeat(32);
+      const oldInviteKey = "B".repeat(43);
+      const newInviteKey = "D".repeat(43);
+      const oldPairingUrl = "http://192.168.1.5:38658/#token=hub1." + oldId + "." + oldInviteKey;
+      const newPairingUrl = "http://192.168.1.9:38658/#token=hub1." + newId + "." + newInviteKey;
+      const keys = new Map<string, string>([
+        [oldId, oldInviteKey],
+        [newId, newInviteKey],
+      ]);
+      const fetchedUrls: string[] = [];
+      let sequence = 0;
+      let stored: string | null = null;
+      let sshOnlineOnNewHub = false;
+
+      const mobile = () =>
+        makeMobileHub({
+          name: "Android",
+          random: (size) => new Uint8Array(size).fill(++sequence),
+          read: async () => stored,
+          write: async (value) => {
+            stored = value;
+          },
+          fetch: async (url, init) => {
+            fetchedUrls.push(String(url));
+            const envelope = decodePacket(init?.body);
+            const activeKey = keys.get(envelope.id)!;
+            const message = decodeHubRequest(openHubMessage(envelope, activeKey));
+            if (message.type === "enroll") {
+              keys.set(envelope.id, message.key);
+              return new Response(
+                encodePacket(
+                  sealHubMessage(
+                    envelope.id,
+                    message.key,
+                    new Uint8Array(24).fill(++sequence),
+                    {
+                      type: "enrolled",
+                      grants: [],
+                      removed: [],
+                      ...(envelope.id === newId ? { replaced: [oldId] } : {}),
+                    },
+                    envelope.nonce,
+                  ),
+                ),
+              );
+            }
+            const grants = [];
+            if (!message.known.includes(local.environmentId)) {
+              grants.push({
+                environmentId: local.environmentId,
+                label: "Local",
+                port: 3773,
+                token: `${envelope.id}-local-token`,
+                expiresIn: 3600,
+              });
+            }
+            if (
+              (envelope.id === oldId || sshOnlineOnNewHub) &&
+              !message.known.includes(ssh.environmentId)
+            ) {
+              grants.push({
+                environmentId: ssh.environmentId,
+                label: "SSH",
+                port: 3774,
+                token: `${envelope.id}-ssh-token`,
+                expiresIn: 3600,
+              });
+            }
+            return new Response(
+              encodePacket(
+                sealHubMessage(
+                  envelope.id,
+                  activeKey,
+                  new Uint8Array(24).fill(++sequence),
+                  { type: "sync", grants, removed: [] },
+                  envelope.nonce,
+                ),
+              ),
+            );
+          },
+        });
+
+      return Story.make({
+        name: "mobile-hub-ip-change",
+        hosts: [local, ssh],
+        dpopThumbprint: "C".repeat(43),
+      })(
+        Story.do("pair on old IP", (state) =>
+          mobile()
+            .pair({ pairingUrl: oldPairingUrl })
+            .pipe(Effect.provide(state.runtimeContext()), Effect.asVoid),
+        ),
+        Story.Client.awaitConnected(local),
+        Story.Client.awaitConnected(ssh),
+        Connection.setPinned(local, true),
+        Story.do("re-pair after Desktop IP changes while ssh is offline", (state) =>
+          Effect.gen(function* () {
+            fetchedUrls.length = 0;
+            yield* mobile().pair({ pairingUrl: newPairingUrl });
+            const registry = yield* EnvironmentRegistry;
+            const entries = yield* SubscriptionRef.get(registry.entries);
+            const localRoutes = connectionRoutes(entries.get(local.environmentId)!);
+            expect(localRoutes).toHaveLength(1);
+            const localProfile = Option.getOrUndefined(localRoutes[0]!.profile);
+            expect(localProfile?._tag).toBe("BearerConnectionProfile");
+            if (localProfile?._tag === "BearerConnectionProfile") {
+              expect(localProfile.httpBaseUrl).toBe("http://192.168.1.9:3773/");
+              expect(localProfile.mobileHubId).toBe(newId);
+            }
+            // Old IP hub is gone from storage; oldId stays in replaces until ssh migrates.
+            expect(stored).not.toContain("192.168.1.5");
+            expect(stored).toContain(oldId);
+            expect(fetchedUrls.every((u) => u.startsWith("http://192.168.1.9:"))).toBe(true);
+          }).pipe(Effect.provide(state.runtimeContext())),
+        ),
+        Connection.expectEntry(local, { pinned: true }),
+        Story.do("migrate offline ssh in place once it returns and prune replaces", (state) =>
+          Effect.gen(function* () {
+            fetchedUrls.length = 0;
+            sshOnlineOnNewHub = true;
+            yield* mobile().sync;
+            const registry = yield* EnvironmentRegistry;
+            const entries = yield* SubscriptionRef.get(registry.entries);
+            const sshRoutes = connectionRoutes(entries.get(ssh.environmentId)!);
+            expect(sshRoutes).toHaveLength(1);
+            const sshProfile = Option.getOrUndefined(sshRoutes[0]!.profile);
+            expect(sshProfile?._tag).toBe("BearerConnectionProfile");
+            if (sshProfile?._tag === "BearerConnectionProfile") {
+              expect(sshProfile.httpBaseUrl).toBe("http://192.168.1.9:3774/");
+              expect(sshProfile.mobileHubId).toBe(newId);
+            }
+            expect(fetchedUrls).toEqual(["http://192.168.1.9:38658/mobile/v1"]);
+            expect(stored).not.toContain(oldId);
+          }).pipe(Effect.provide(state.runtimeContext())),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "re-enables a hub-removed environment when Desktop adds it back, while keeping user-disabled ones off",
+    () => {
+      const ssh = Story.Host.define("hub-reenable-ssh", {
+        label: "SSH",
+        httpBaseUrl: "http://192.168.1.5:3774",
+        dpopEnabled: true,
+      });
+      const manual = Story.Host.define("hub-reenable-manual", {
+        label: "Manual",
+        httpBaseUrl: "http://192.168.1.5:3775",
+        dpopEnabled: true,
+      });
+      const id = "e".repeat(32);
+      const inviteKey = "F".repeat(43);
+      const pairingUrl = "http://192.168.1.5:38658/#token=hub1." + id + "." + inviteKey;
+      let key = inviteKey;
+      let sequence = 0;
+      let stored: string | null = null;
+      let sshRemoved = false;
+
+      const mobile = () =>
+        makeMobileHub({
+          name: "Android",
+          random: (size) => new Uint8Array(size).fill(++sequence),
+          read: async () => stored,
+          write: async (value) => {
+            stored = value;
+          },
+          fetch: async (_url, init) => {
+            const envelope = decodePacket(init?.body);
+            const message = decodeHubRequest(openHubMessage(envelope, key));
+            if (message.type === "enroll") {
+              key = message.key;
+              return new Response(
+                encodePacket(
+                  sealHubMessage(
+                    id,
+                    key,
+                    new Uint8Array(24).fill(++sequence),
+                    { type: "enrolled", grants: [], removed: [] },
+                    envelope.nonce,
+                  ),
+                ),
+              );
+            }
+            const grants = [];
+            if (!sshRemoved && !message.known.includes(ssh.environmentId)) {
+              grants.push({
+                environmentId: ssh.environmentId,
+                label: "SSH",
+                port: 3774,
+                token: `ssh-token-${sequence}`,
+                expiresIn: 3600,
+              });
+            }
+            if (!message.known.includes(manual.environmentId)) {
+              grants.push({
+                environmentId: manual.environmentId,
+                label: "Manual",
+                port: 3775,
+                token: `manual-token-${sequence}`,
+                expiresIn: 3600,
+              });
+            }
+            return new Response(
+              encodePacket(
+                sealHubMessage(
+                  id,
+                  key,
+                  new Uint8Array(24).fill(++sequence),
+                  {
+                    type: "sync",
+                    grants,
+                    removed: sshRemoved ? [ssh.environmentId] : [],
+                  },
+                  envelope.nonce,
+                ),
+              ),
+            );
+          },
+        });
+
+      return Story.make({
+        name: "mobile-hub-remove-and-readd",
+        hosts: [ssh, manual],
+        dpopThumbprint: "C".repeat(43),
+      })(
+        Story.do("pair both environments", (state) =>
+          mobile().pair({ pairingUrl }).pipe(Effect.provide(state.runtimeContext()), Effect.asVoid),
+        ),
+        Story.Client.awaitConnected(ssh),
+        Story.Client.awaitConnected(manual),
+        Story.do("user manually disables manual; Desktop removes ssh", (state) =>
+          Effect.gen(function* () {
+            const registry = yield* EnvironmentRegistry;
+            yield* registry.setEnabled(manual.environmentId, false);
+            sshRemoved = true;
+            yield* mobile().sync;
+            const entries = yield* SubscriptionRef.get(registry.entries);
+            expect(entries.get(ssh.environmentId)?.enabled).toBe(false);
+            expect(entries.get(manual.environmentId)?.enabled).toBe(false);
+          }).pipe(Effect.provide(state.runtimeContext())),
+        ),
+        Story.do("Desktop adds ssh back; sync re-enables ssh but keeps manual disabled", (state) =>
+          Effect.gen(function* () {
+            sshRemoved = false;
+            yield* mobile().sync;
+            const registry = yield* EnvironmentRegistry;
+            const entries = yield* SubscriptionRef.get(registry.entries);
+            expect(entries.get(ssh.environmentId)?.enabled).toBe(true);
+            expect(entries.get(manual.environmentId)?.enabled).toBe(false);
+          }).pipe(Effect.provide(state.runtimeContext())),
+        ),
+        Story.Client.awaitConnected(ssh),
       );
     },
   );

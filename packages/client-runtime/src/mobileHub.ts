@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts";
 import {
   HUB_PATH,
   HubEnvelope,
@@ -34,7 +34,13 @@ import { BearerConnectionTarget } from "./connection/model.ts";
 import { connectionRoutes } from "./connection/routes.ts";
 
 export const MOBILE_HUB_STORAGE = "t3code.mobile-hubs.v1";
-const SavedHub = Schema.Struct({ origin: Schema.String, id: HubId, key: HubKey });
+const SavedHub = Schema.Struct({
+  origin: Schema.String,
+  id: HubId,
+  key: HubKey,
+  replaces: Schema.optionalKey(Schema.Array(HubId)),
+  disabled: Schema.optionalKey(Schema.Array(EnvironmentId)),
+});
 type SavedHub = typeof SavedHub.Type;
 const decodeHubs = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(SavedHub)));
 const encodeHubs = Schema.encodeSync(Schema.fromJsonString(Schema.Array(SavedHub)));
@@ -68,6 +74,11 @@ export function makeMobileHub(platform: MobileHubPlatform) {
     try: async () => decodeHubs((await platform.read()) ?? "[]"),
     catch: storeError,
   });
+  const saveHubs = (hubs: ReadonlyArray<SavedHub>) =>
+    Effect.tryPromise({
+      try: () => platform.write(encodeHubs(hubs)),
+      catch: storeError,
+    });
   const exchange = (hub: SavedHub, request: HubRequest) =>
     Effect.tryPromise({
       try: async (signal) => {
@@ -96,6 +107,18 @@ export function makeMobileHub(platform: MobileHubPlatform) {
     const entries = yield* SubscriptionRef.get(registry.entries);
     const known: EnvironmentId[] = [];
     const ports: { environmentId: EnvironmentId; port: number }[] = [];
+    const replaces = new Set(hub.replaces ?? []);
+    const disabled = new Set(hub.disabled ?? []);
+    let hubStateChanged = false;
+
+    for (const id of disabled) {
+      const entry = entries.get(id);
+      if (entry === undefined || entry.enabled) {
+        disabled.delete(id);
+        hubStateChanged = true;
+      }
+    }
+
     for (const [id, entry] of entries) {
       const profile = connectionRoutes(entry).flatMap((route) => {
         const candidate = Option.getOrUndefined(route.profile);
@@ -104,6 +127,9 @@ export function makeMobileHub(platform: MobileHubPlatform) {
           : [];
       })[0];
       if (!profile) continue;
+      // An environment previously disabled by this hub stays omitted from `known` so that if
+      // Desktop adds it back later, sync re-issues a grant and re-enables it automatically.
+      if (!entry.enabled && disabled.has(id)) continue;
       const state = yield* registry.state(id).pipe(Effect.option);
       if (
         Option.isSome(state) &&
@@ -122,6 +148,7 @@ export function makeMobileHub(platform: MobileHubPlatform) {
       ports,
       time: yield* Clock.currentTimeMillis,
     });
+    const hubIds = new Set([hub.id, ...replaces]);
     for (const id of result.removed) {
       const entry = entries.get(id);
       // Ignore removals on other hubs and preserve local history for a later return.
@@ -129,10 +156,19 @@ export function makeMobileHub(platform: MobileHubPlatform) {
         entry?.enabled &&
         connectionRoutes(entry).every((route) => {
           const profile = Option.getOrUndefined(route.profile);
-          return profile?._tag === "BearerConnectionProfile" && profile.mobileHubId === hub.id;
+          return (
+            profile?._tag === "BearerConnectionProfile" &&
+            profile.mobileHubId !== undefined &&
+            hubIds.has(profile.mobileHubId)
+          );
         })
-      )
+      ) {
         yield* registry.setEnabled(id, false);
+        if (!disabled.has(id)) {
+          disabled.add(id);
+          hubStateChanged = true;
+        }
+      }
     }
     for (const grant of result.grants) {
       const { environmentId } = grant;
@@ -149,6 +185,7 @@ export function makeMobileHub(platform: MobileHubPlatform) {
       const previous =
         same ??
         profiles.find((p) => p.mobileHubId === hub.id) ??
+        profiles.find((p) => p.mobileHubId !== undefined && replaces.has(p.mobileHubId)) ??
         profiles.find((p) => p.authorization === "anonymous" && !p.learned);
       const connectionId = previous?.connectionId ?? `bearer:${environmentId}:${endpoint.origin}`;
       const label = existing?.target.label ?? grant.label;
@@ -171,7 +208,47 @@ export function makeMobileHub(platform: MobileHubPlatform) {
           }),
         }),
       );
+      if (disabled.delete(environmentId)) {
+        yield* registry.setEnabled(environmentId, true);
+        hubStateChanged = true;
+      }
       yield* registry.setCompatibility(environmentId, null);
+    }
+    if (replaces.size > 0) {
+      const latestEntries = yield* SubscriptionRef.get(registry.entries);
+      const referenced = new Set<string>();
+      for (const entry of latestEntries.values()) {
+        for (const route of connectionRoutes(entry)) {
+          const profile = Option.getOrUndefined(route.profile);
+          if (profile?._tag === "BearerConnectionProfile" && profile.mobileHubId !== undefined) {
+            referenced.add(profile.mobileHubId);
+          }
+        }
+      }
+      for (const oldId of replaces) {
+        if (!referenced.has(oldId)) {
+          replaces.delete(oldId);
+          hubStateChanged = true;
+        }
+      }
+    }
+    if (hubStateChanged) {
+      const saved = yield* load;
+      const nextReplaces = [...replaces];
+      const nextDisabled = [...disabled];
+      yield* saveHubs(
+        saved.map((item) =>
+          item.id === hub.id
+            ? {
+                origin: item.origin,
+                id: item.id,
+                key: item.key,
+                ...(nextReplaces.length > 0 ? { replaces: nextReplaces } : {}),
+                ...(nextDisabled.length > 0 ? { disabled: nextDisabled } : {}),
+              }
+            : item,
+        ),
+      );
     }
   });
   const sync = Effect.gen(function* () {
@@ -193,17 +270,28 @@ export function makeMobileHub(platform: MobileHubPlatform) {
     const saved = yield* load;
     const key = Base64Url.encode(platform.random(32));
     const thumbprint = yield* (yield* ManagedRelayDpopSigner).thumbprint;
-    yield* exchange(invite, {
+    const enrolled = yield* exchange(invite, {
       type: "enroll",
       name: platform.name.slice(0, 70) + " · " + invite.id.slice(-6),
       key,
       thumbprint,
     });
-    const hub = { ...invite, key };
-    yield* Effect.tryPromise({
-      try: () => platform.write(encodeHubs([...saved.filter((s) => s.origin !== hub.origin), hub])),
-      catch: storeError,
-    });
+    const replacedIds = new Set(enrolled.replaced ?? []);
+    const retired = saved.filter((s) => s.origin === invite.origin || replacedIds.has(s.id));
+    const replaces = [
+      ...new Set([...retired.flatMap((s) => [s.id, ...(s.replaces ?? [])]), ...replacedIds]),
+    ].filter((id) => id !== invite.id);
+    const disabled = [...new Set(retired.flatMap((s) => s.disabled ?? []))];
+    const hub: SavedHub = {
+      ...invite,
+      key,
+      ...(replaces.length > 0 ? { replaces } : {}),
+      ...(disabled.length > 0 ? { disabled } : {}),
+    };
+    yield* saveHubs([
+      ...saved.filter((s) => s.origin !== hub.origin && !replacedIds.has(s.id)),
+      hub,
+    ]);
     // Persist the grant before attempting discovery: offline targets can arrive later.
     yield* syncOne(hub);
   });

@@ -172,6 +172,7 @@ export function createHub(options: HubOptions) {
         sealHubMessage(packet.id, key, NodeCrypto.randomBytes(24), data, packet.nonce);
       if (request.type === "enroll") {
         if (!ticket || device) throw new Error("Expired invitation");
+        const replaced = saved.filter((d) => d.thumbprint === request.thumbprint).map((d) => d.id);
         await save([
           // Re-pairing the same key (for example after a LAN address change)
           // retires the prior grant, including any still-offline sessions.
@@ -185,7 +186,12 @@ export function createHub(options: HubOptions) {
           },
         ]);
         invite = undefined;
-        return reply(request.key, { type: "enrolled", grants: [], removed: [] });
+        return reply(request.key, {
+          type: "enrolled",
+          grants: [],
+          removed: [],
+          ...(replaced.length > 0 ? { replaced } : {}),
+        });
       }
       if (!device || Math.abs(now - request.time) > 120000 || seen.has(packet.nonce))
         throw new Error("Invalid sync");

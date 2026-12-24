@@ -108,3 +108,26 @@ it("rejects expired and cancelled QR codes", async () => {
   await hub.command(host, { type: "cancel", id: next.id });
   await expect(hub.handle(enroll(next.url))).rejects.toThrow();
 });
+
+it("reports replaced device IDs when the same phone key re-enrolls", async () => {
+  let saved: Saved = [];
+  const hub = createHub({
+    now: () => 1000,
+    load: async () => saved,
+    save: async (d) => {
+      saved = d;
+    },
+    targets: async () => [],
+  });
+  const firstInvite = (await hub.command(host, { type: "invite" })).invite!;
+  const firstPacket = enroll(firstInvite.url);
+  const firstReply = read(await hub.handle(firstPacket), firstPacket.nonce);
+  expect(firstReply.replaced).toBeUndefined();
+
+  const secondInvite = (await hub.command("192.168.1.9", { type: "invite" })).invite!;
+  const secondPacket = enroll(secondInvite.url);
+  const secondReply = read(await hub.handle(secondPacket), secondPacket.nonce);
+  expect(secondReply.replaced).toEqual([firstPacket.id]);
+  expect(saved.find((d) => d.id === firstPacket.id)?.key).toBeNull();
+  expect(saved.find((d) => d.id === secondPacket.id)?.key).toBe(phoneKey);
+});
