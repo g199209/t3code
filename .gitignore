@@ -51,3 +51,7 @@ node_modules/
 .pnpm-store/
 
 /packages/ssh/.ssh-launcher-test-*/
+
+# Built Windows installers
+T3-Code-*.exe
+T3-Code-*.exe.blockmap
