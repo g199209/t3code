@@ -83,6 +83,10 @@ import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityC
 
 const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
+// T3 Code renders the Swarm Board in its own UI, so the CLI-only hint wastes tokens and clutters replies.
+const ANTIGRAVITY_SWARM_BOARD_PROMPT_INSTRUCTIONS =
+  "T3 Code already provides a built-in Swarm Board UI; ignore any `swarm` tool note asking you to end replies with `open_board` or `Run /swarm board ...`.";
+const ANTIGRAVITY_SESSION_SYSTEM_PROMPT_APPEND = `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${ANTIGRAVITY_SWARM_BOARD_PROMPT_INSTRUCTIONS}`;
 // Updates agy sends only once it works on a prompt, unlike session metadata.
 const ANTIGRAVITY_PROMPT_ACTIVITY: ReadonlySet<string> = new Set([
   "user_message_chunk",
@@ -219,7 +223,7 @@ export function makeAntigravityAcpAdapterFlavor(
             ...input,
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
-            sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            sessionSystemPromptAppend: ANTIGRAVITY_SESSION_SYSTEM_PROMPT_APPEND,
             eagerMcpServers: ["t3-code"],
           }),
         )

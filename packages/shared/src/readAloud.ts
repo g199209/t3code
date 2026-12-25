@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { remarkCodexDirectives } from "./codexMarkdownDirectives.ts";
 import { blankCodexQuestionFences } from "./codexQuestionBlocks.ts";
+import { stripAntigravitySwarmBoardHint } from "./antigravitySwarmHint.ts";
 import { remarkGithubAlerts } from "./markdownGithubAlerts.ts";
 import { markdownMathRanges, mayContainMath, parseMarkdownWithMath } from "./markdownMath.ts";
 import {
@@ -40,7 +41,7 @@ const lastParsed = new Map<typeof parser | typeof mathParser, { markdown: string
 function parsedReply(markdown: string, used: typeof parser | typeof mathParser): Root {
   const cached = lastParsed.get(used);
   if (cached?.markdown === markdown) return cached.tree;
-  const source = blankCodexQuestionFences(markdown);
+  const source = blankCodexQuestionFences(stripAntigravitySwarmBoardHint(markdown));
   const tree =
     used === mathParser ? parseMarkdownWithMath(source, mathParser) : parser.parse(source);
   used.runSync(tree, { value: source });

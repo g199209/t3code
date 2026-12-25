@@ -20,6 +20,7 @@ import {
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
+import { stripAntigravitySwarmBoardHint } from "@t3tools/shared/antigravitySwarmHint";
 import {
   IDLE_COMPACTING_LABELS,
   IDLE_COMPACTION_TITLES,
@@ -818,10 +819,11 @@ export function resolveAssistantMessageCopyState({
   showCopyButton: boolean;
   streaming: boolean;
 }) {
-  const hasText = text !== null && text.trim().length > 0;
+  const cleaned = text === null ? null : stripAntigravitySwarmBoardHint(text);
+  const hasText = cleaned !== null && cleaned.trim().length > 0;
   const visible = showCopyButton && hasText && !streaming;
   return {
-    text: hasText ? (visible ? renderCodexDirectivesForCopy(text) : text) : null,
+    text: hasText ? (visible ? renderCodexDirectivesForCopy(cleaned) : cleaned) : null,
     visible,
   };
 }

@@ -64,6 +64,7 @@ import {
 } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
+import { stripAntigravitySwarmBoardHint } from "@t3tools/shared/antigravitySwarmHint";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/proposedPlanText";
 import { hostedThreadLink } from "@t3tools/shared/threadLinks";
@@ -912,7 +913,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       : noStreamingText,
   );
   const onCite = useCiteSelection(message.id);
-  const text = liveText ?? message.text;
+  const text = stripAntigravitySwarmBoardHint(liveText ?? message.text);
   const shownText = useMemo(() => blankCodexQuestionFences(text), [text]);
   const attachments = message.attachments ?? [];
   const hasText = text.trim().length > 0;
@@ -2097,18 +2098,19 @@ function SentMessageEntry(props: { readonly itemId: string; readonly text: strin
   const theme = useTheme();
   const { threadRef, workspaceRoot, canQuote, onQuote } = useActions();
   const onCite = useCiteSelection(MessageId.make(props.itemId));
-  const hasText = props.text.trim().length > 0;
+  const text = stripAntigravitySwarmBoardHint(props.text);
+  const hasText = text.trim().length > 0;
   return (
     <View layout={SENT_MESSAGE_OUTER}>
       <MessageMarkdown
         threadRef={threadRef}
         workspaceRoot={workspaceRoot}
         onCite={onCite}
-        text={props.text}
+        text={text}
       />
       {hasText ? (
         <View layout={ASSISTANT_META_LAYOUT}>
-          <CopyButton text={props.text} size={30} />
+          <CopyButton text={text} size={30} />
           {canQuote ? (
             <Pressable
               onPress={() =>
@@ -2116,7 +2118,7 @@ function SentMessageEntry(props: { readonly itemId: string; readonly text: strin
                   environmentId: threadRef.environmentId,
                   threadId: threadRef.threadId,
                   messageId: MessageId.make(props.itemId),
-                  markdown: props.text,
+                  markdown: text,
                   onCite: onQuote,
                 })
               }

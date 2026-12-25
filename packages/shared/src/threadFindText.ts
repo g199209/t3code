@@ -7,6 +7,7 @@ import {
 } from "./inlineSkills.ts";
 import { renderCodexInlineDirectivesAsMarkdown } from "./codexMarkdownDirectives.ts";
 import { blankCodexQuestionFences } from "./codexQuestionBlocks.ts";
+import { stripAntigravitySwarmBoardHint } from "./antigravitySwarmHint.ts";
 import {
   artifactTemplateFromHastProperties,
   codexArtifactTemplatePresentationLabel,
@@ -413,12 +414,12 @@ export function searchableMessageSegments(
     });
   }
   if (message.role !== "assistant") return null;
-  const text =
-    !message.streaming && message.text.trim().length === 0 ? "(empty response)" : message.text;
+  const cleaned = stripAntigravitySwarmBoardHint(message.text);
+  const text = !message.streaming && cleaned.trim().length === 0 ? "(empty response)" : cleaned;
   return markdownThreadFindText(blankCodexQuestionFences(text), {
     cwd,
     skills,
-    lineBreaks: shouldPreserveAssistantLineBreaks(message.text),
+    lineBreaks: shouldPreserveAssistantLineBreaks(cleaned),
     renderInsights: true,
     theme,
     windowsDrivePaths,

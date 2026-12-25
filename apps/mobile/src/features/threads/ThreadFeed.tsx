@@ -19,6 +19,7 @@ import {
 } from "../read-aloud/readAloudFollow";
 import { resolveWorktreeSetupAnchorIndex } from "./worktree-setup-state";
 import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
+import { stripAntigravitySwarmBoardHint } from "@t3tools/shared/antigravitySwarmHint";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { Sheet } from "../../components/ui/Sheet";
 import { ListActionRow } from "../../components/ui/ListActionRow";
@@ -2284,7 +2285,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       ? environmentThreadDetails.assistantMessageTextAtom(detailRef, itemId)
       : EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM,
   );
-  const renderedText = liveText ?? message.text;
+  const renderedText = stripAntigravitySwarmBoardHint(liveText ?? message.text);
   // Only an agent's reply holds a Codex question block; plans and reasoning stay as written.
   const shownMarkdown = useMemo(() => blankCodexQuestionFences(renderedText), [renderedText]);
   if (renderedText.trim().length === 0 && attachments.length === 0) {
@@ -2577,11 +2578,12 @@ function renderFeedEntry(
   if (entry.type === "home-widget") return <ThreadHomeWidgetUnsupported />;
 
   if (entry.type === "sent-message") {
+    const sentText = stripAntigravitySwarmBoardHint(entry.text);
     return (
       <View className="mb-1 px-1">
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
-            markdown={entry.text}
+            markdown={sentText}
             environmentId={props.environmentId}
             citationSource={{ threadId: props.threadId, messageId: MessageId.make(entry.itemId) }}
             onCiteAssistantText={props.onCiteAssistantText}
@@ -2592,11 +2594,11 @@ function renderFeedEntry(
             skills={props.skills}
           />
         </MarkdownImageAvailableWidthContext>
-        {entry.text.trim().length > 0 ? (
+        {sentText.trim().length > 0 ? (
           <View className="mt-1 flex-row items-center gap-1">
             <CopyTextButton
               accessibilityLabel={m(msg("Copy message"))}
-              text={entry.text}
+              text={sentText}
               onBeforeCopy={props.onCancelPendingWorkRowCopy}
               tintColor={iconSubtleColor}
               buttonSize={props.replyActionSize.button}

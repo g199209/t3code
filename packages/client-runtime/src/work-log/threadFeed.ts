@@ -59,6 +59,7 @@ import {
   type T3McpToolPresentation,
 } from "@t3tools/shared/t3McpToolPresentation";
 import { resolveT3McpToolPresentation } from "@t3tools/shared/t3McpToolPresentationCopy";
+import { stripAntigravitySwarmBoardHint } from "@t3tools/shared/antigravitySwarmHint";
 import type {
   ChatAttachment,
   EnvironmentId,
@@ -883,8 +884,9 @@ function itemPreview(item: OrchestrationV2TurnItem, resolve: M, locale?: string)
         msg`${{ completed: item.steps.filter((step) => step.status === "completed").length }}/${{ total: item.steps.length }} completed`,
       );
     case "user_message":
-    case "assistant_message":
       return item.text || null;
+    case "assistant_message":
+      return stripAntigravitySwarmBoardHint(item.text) || null;
   }
 }
 
