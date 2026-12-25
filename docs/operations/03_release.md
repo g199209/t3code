@@ -48,6 +48,14 @@ Windows packages the bundled server and its unpacked native modules in `resource
 
 For a HomeLab Android update, build and sign the APK with the existing application ID and key. Set `T3CODE_ANDROID_VERSION_CODE` during Android prebuild to a value greater than the last published APK. Pass `--android-apk /path/to/T3-Code.apk` to the Windows packager. It uses local Android SDK Build Tools (`ANDROID_HOME` or `T3CODE_ANDROID_BUILD_TOOLS_DIR`) to verify signing and read the APK's own version. Desktop serves this APK when running. The first Android build with this update flow is installed manually.
 
+## HomeLab macOS release
+
+On a Mac with Node/npm, rustup, the macOS 26 SDK and a running Docker Buildx builder capable of `linux/amd64`, run `bash scripts/release-homelab-mac.sh`. The bootstrap caches the pinned Node and pnpm versions and installs a compatible Rust toolchain if needed. The Mac app targets the host architecture. The embedded SSH runtime targets Linux x64, including when the Mac uses Apple Silicon. Docker builds and smoke-tests the CLI from this checkout using the same HomeLab version as Desktop.
+
+To reuse a trusted CLI archive without Docker, set `T3CODE_DESKTOP_LINUX_RUNTIME` to a matching `t3-<version>-linux-x64.tar.gz` or `t3-<version>-linux-arm64.tar.gz`. The application bundles one Linux architecture per release.
+
+The script copies the DMG to `~/Desktop` and archives the DMG and ZIP under `../artifacts/t3code/<version>/`. Override those roots with `T3_RELEASE_DESKTOP_DIR` and `T3_RELEASE_ARTIFACTS_DIR`. The Docker build uses the configured npm registry and accepts `T3_RELEASE_UBUNTU_IMAGE` for an alternate Ubuntu 24.04 image.
+
 ## One-time credentials setup
 
 ### npm OIDC trusted publishing
