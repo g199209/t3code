@@ -1,3 +1,4 @@
+import * as PairingResult from "effect/Result";
 import { useAtomValue } from "@effect/atom-react";
 import {
   HANDOFF_LINK_DEFAULT_ACCESS,
@@ -31,7 +32,7 @@ import { Button } from "../../components/ui/Button";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { SettingsSection } from "../settings/components/SettingsSection";
-import { peerLinkEnvironment, useLinkableMachines } from "../../state/peerLinks";
+import { mintPairingCodeOn, peerLinkEnvironment, useLinkableMachines } from "../../state/peerLinks";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { threadHandoffEnvironment, useCanMoveThreads } from "../../state/threadHandoff";
@@ -163,12 +164,15 @@ function PendingHandoffRequest(props: {
   const linkTo = async (machine: LinkableMachine): Promise<unknown> => {
     const [url, ...alternateUrls] = machine.urls;
     if (url === undefined) return "interrupted";
+    const code = await mintPairingCodeOn(machine.environmentId, access);
+    if (PairingResult.isFailure(code)) return code.failure;
     const linked = await link({
       environmentId: props.environmentId,
       input: {
         url,
         ...(alternateUrls.length === 0 ? {} : { alternateUrls }),
         access,
+        pairingCode: code.success,
         expectedEnvironmentId: machine.environmentId,
         expectedLabel: machine.label,
       },

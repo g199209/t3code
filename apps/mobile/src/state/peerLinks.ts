@@ -1,3 +1,5 @@
+import { appAtomRegistry } from "./atom-registry";
+import { createPeerCodeMinter } from "@t3tools/client-runtime/state/peerPairingCode";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   linkableMachines,
@@ -21,6 +23,7 @@ import { relayEnvironmentDiscovery } from "./relay";
 import { useEnvironmentQuery } from "./query";
 import { useAtomCommand } from "./use-atom-command";
 
+export const mintPairingCodeOn = createPeerCodeMinter(connectionAtomRuntime, appAtomRegistry);
 export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtomRuntime);
 
 const offersLinkedEnvironmentsAtom = Atom.family((environmentId: EnvironmentId) =>

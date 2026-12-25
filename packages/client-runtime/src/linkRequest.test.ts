@@ -1,10 +1,21 @@
-import { EnvironmentId, type ServerConfig, ThreadId, TurnItemId } from "@t3tools/contracts";
+import {
+  peerBridgeUrl,
+  EnvironmentId,
+  type ServerConfig,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
 import { BearerConnectionProfile } from "./connection/catalog.ts";
-import { BearerConnectionTarget, RelayConnectionTarget } from "./connection/model.ts";
+import {
+  PrimaryConnectionTarget,
+  SshConnectionTarget,
+  BearerConnectionTarget,
+  RelayConnectionTarget,
+} from "./connection/model.ts";
 import type { EnvironmentPresentation } from "./connection/presentation.ts";
 import type { RelayDiscoveredEnvironment } from "./relay/discovery.ts";
 import {
@@ -63,6 +74,7 @@ const presentation = (
     readonly saved?: ReadonlyArray<string>;
     readonly reported?: ReadonlyArray<string>;
     readonly peerTls?: boolean;
+    readonly bridge?: boolean;
     readonly connected?: boolean;
   } = {},
 ): EnvironmentPresentation & { readonly environmentId: EnvironmentId } => {
@@ -103,7 +115,7 @@ const presentation = (
         : ({
             environment: {
               platform: { machine: "laptop" },
-              capabilities: { peerLinkTls: options.peerTls },
+              capabilities: { peerLinkTls: options.peerTls, peerLinkBridge: options.bridge },
             },
             directEndpoints: options.reported.map((httpBaseUrl) => ({
               kind: "tailnet",
@@ -179,6 +191,71 @@ describe("linkedEnvironmentName", () => {
 });
 
 describe("linkableMachines", () => {
+  it("uses a connected client in every direction when only the SSH server has a LAN forward", () => {
+    const local = { peerTls: true, bridge: true, reported: [] };
+    const mac = presentation("mac", "Mac Studio", local);
+    const linux = presentation("linux", "Linux", local);
+    const wsl = presentation("wsl", "WSL", { ...local, saved: ["http://127.0.0.1:3775"] });
+    const environments = [
+      {
+        ...mac,
+        entry: {
+          ...mac.entry,
+          target: new PrimaryConnectionTarget({
+            label: "Mac Studio",
+            environmentId: mac.environmentId,
+            httpBaseUrl: "http://127.0.0.1:3773",
+            wsBaseUrl: "ws://127.0.0.1:3773",
+          }),
+        },
+      },
+      {
+        ...linux,
+        entry: {
+          ...linux.entry,
+          target: new SshConnectionTarget({
+            label: "Linux",
+            environmentId: linux.environmentId,
+            connectionId: "ssh",
+          }),
+        },
+      },
+      wsl,
+    ];
+    for (const threadEnvironmentId of [null, ...environments.map((e) => e.environmentId)]) {
+      const machines = linkableMachines({
+        environments,
+        threadEnvironmentId,
+        links: [],
+        connect: new Map(),
+        desktopLanForwards: [{ environmentId: linux.environmentId, url: "http://10.3.2.161:3774" }],
+      });
+      expect(machines).toHaveLength(threadEnvironmentId === null ? 3 : 2);
+      for (const machine of machines) {
+        expect(machine.urls).toContain(peerBridgeUrl(machine.environmentId));
+        expect(machine.urls.join(" ")).not.toContain("127.0.0.1");
+        expect(
+          linkPairing({
+            machine,
+            needsAddress: !machine.urls.length,
+            prepared: true,
+            access: "granted",
+            mintFailed: false,
+            pasted: false,
+            pasteChosen: false,
+          }),
+        ).toEqual({ kind: "mint" });
+      }
+    }
+    expect(
+      linkableMachines({
+        environments: [mac, presentation("old", "Old", { reported: [] })],
+        threadEnvironmentId: EnvironmentId.make("old"),
+        links: [],
+        connect: new Map(),
+      })[0]?.urls,
+    ).toEqual([]);
+  });
   it("automatically mints for known LAN, SSH and WSL peers when both servers support TLS", () => {
     const here = presentation("environment-here", "Here", { reported: [], peerTls: true });
     const ssh = presentation("environment-ssh", "SSH", {

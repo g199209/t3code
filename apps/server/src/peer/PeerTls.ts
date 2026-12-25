@@ -9,6 +9,13 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Undici from "undici";
 
+import {
+  isPeerBridgeUrl,
+  PEER_LINK_THREAD_HISTORY_ROUTE,
+  PEER_LINK_THREAD_STREAM_ROUTE,
+  PEER_LINK_THREAD_ITEM_ROUTE,
+} from "@t3tools/contracts";
+import type * as PeerBridge from "./PeerBridge.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { loadUndici } from "../outboundHttp.ts";
 
@@ -64,15 +71,37 @@ export const identity = Effect.gen(function* () {
 
 // CONNECT terminates locally on the existing listener, including through Desktop TCP forwards.
 // The inner HTTP server only dispatches ordinary requests, never another CONNECT or an upgrade.
-export const attach = (server: NodeHttp.Server, pair: typeof Identity.Type) => {
-  const inner = NodeHttp.createServer((request, response) =>
-    server.emit("request", request, response),
-  );
+const peerPaths = new Set([
+  "/.well-known/t3/environment",
+  "/oauth/mcp/register",
+  "/oauth/mcp/decision",
+  "/oauth/mcp/token",
+  "/oauth/mcp/revoke",
+  "/mcp",
+  "/api/peer-link/client-pairing",
+  PEER_LINK_THREAD_HISTORY_ROUTE,
+  PEER_LINK_THREAD_STREAM_ROUTE,
+  PEER_LINK_THREAD_ITEM_ROUTE,
+]);
+export const attach = (
+  server: NodeHttp.Server,
+  pair: typeof Identity.Type,
+  bridge?: ReturnType<typeof PeerBridge.make>,
+) => {
+  const inner = NodeHttp.createServer((request, response) => {
+    const path = request.url?.split("?", 1)[0] ?? "";
+    if (!peerPaths.has(path) && !/^\/api\/attachments\/upload\/[a-zA-Z0-9_.-]+$/.test(path)) {
+      response.writeHead(404).end();
+      return;
+    }
+    server.emit("request", request, response);
+  });
   const tls = NodeTls.createServer(
     { ...pair, minVersion: "TLSv1.3", handshakeTimeout: 10000 },
     (socket) => inner.emit("connection", socket),
   );
   tls.on("tlsClientError", (_error, socket) => socket.destroy());
+  bridge?.listen((socket) => tls.emit("connection", socket));
   server.on("connect", (request, socket, head) => {
     if (request.url !== `${host}:443` || head.length !== 0) {
       socket.destroy();
@@ -102,15 +131,54 @@ export const unpack = (value: string) => {
       };
 };
 
-export const makeFetch = (url: string, cert: string, lookup: NodeNet.LookupFunction) => {
+export const makeFetch = (
+  url: string,
+  cert: string,
+  lookup: NodeNet.LookupFunction,
+  bridge?: ReturnType<typeof PeerBridge.make>,
+) => {
   const undici = loadUndici();
   return (async (input, init) => {
-    const dispatcher = new undici.ProxyAgent({
-      uri: url,
-      allowH2: false,
-      proxyTls: { lookup },
-      requestTls: { ca: cert, servername: host, minVersion: "TLSv1.3", rejectUnauthorized: true },
-    });
+    const dispatcher = isPeerBridgeUrl(url)
+      ? new undici.Agent({
+          connect: (_options, callback) => {
+            const stream = bridge?.open(url);
+            if (!stream)
+              return callback(new Error("No connected client can reach this peer."), null);
+            const tls = NodeTls.connect({
+              socket: stream,
+              ca: cert,
+              servername: host,
+              minVersion: "TLSv1.3",
+              rejectUnauthorized: true,
+            });
+            const timedOut = () => tls.destroy(new Error("Peer handshake timed out."));
+            tls.setTimeout(10000, timedOut);
+            const failed = (error: Error) => {
+              tls.off("timeout", timedOut);
+              tls.setTimeout(0);
+              callback(error, null);
+            };
+            tls.once("error", failed);
+            tls.once("secureConnect", () => {
+              tls.off("timeout", timedOut);
+              tls.setTimeout(0);
+              tls.off("error", failed);
+              callback(null, tls);
+            });
+          },
+        })
+      : new undici.ProxyAgent({
+          uri: url,
+          allowH2: false,
+          proxyTls: { lookup },
+          requestTls: {
+            ca: cert,
+            servername: host,
+            minVersion: "TLSv1.3",
+            rejectUnauthorized: true,
+          },
+        });
     try {
       return await undici.fetch(
         input as Undici.RequestInfo,

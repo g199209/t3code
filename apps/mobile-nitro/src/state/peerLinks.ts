@@ -1,3 +1,4 @@
+import { createPeerCodeMinter } from "@t3tools/client-runtime/state/peerPairingCode";
 import { useAtomValue } from "@effect/atom-react";
 import {
   linkableMachines,
@@ -28,6 +29,7 @@ import {
 import { appAtomRegistry } from "./registry.ts";
 import { environmentServerConfigsAtom } from "./threadList.ts";
 
+export const mintPairingCodeOn = createPeerCodeMinter(connectionAtomRuntime, appAtomRegistry);
 export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtomRuntime);
 export const threadHandoffEnvironment = createThreadHandoffEnvironmentAtoms(connectionAtomRuntime);
 

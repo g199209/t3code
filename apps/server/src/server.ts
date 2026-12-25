@@ -199,6 +199,8 @@ import * as PrivateNetworkListener from "./environment/PrivateNetworkListener.ts
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
+import * as PeerBridge from "./peer/PeerBridge.ts";
+import * as PeerBridgeHttp from "./peer/bridgeHttp.ts";
 import * as PeerTls from "./peer/PeerTls.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts";
@@ -427,6 +429,7 @@ const layerHttpServer = Layer.unwrap(
         ),
       ),
     );
+    const bridge = peerIdentity ? PeerBridge.make() : undefined;
     let httpServer: NodeHttp.Server | undefined;
     const layerListen = NodeHttpServer.layer(
       () => {
@@ -436,7 +439,7 @@ const layerHttpServer = Layer.unwrap(
           ),
           () => Ref.getUnsafe(migrationProgress.current),
         );
-        if (peerIdentity) PeerTls.attach(server, peerIdentity);
+        if (peerIdentity) PeerTls.attach(server, peerIdentity, bridge);
         httpServer = server;
         return server;
       },
@@ -458,6 +461,7 @@ const layerHttpServer = Layer.unwrap(
       : layerListen;
     return PrivateNetworkListener.layer(() => httpServer!).pipe(
       Layer.provideMerge(layerServe),
+      Layer.merge(Layer.succeed(PeerBridge.Bridge, bridge)),
       Layer.merge(Layer.succeed(PeerTls.Certificate, peerIdentity?.cert)),
       Layer.merge(SpawnWorker.layerServer),
       Layer.merge(layerFileSystem),
@@ -1024,6 +1028,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,
     LinkThreadHttp.layer,
+    PeerBridgeHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,

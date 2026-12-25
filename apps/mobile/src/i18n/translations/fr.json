@@ -5957,6 +5957,7 @@
   "9a39c49efb0558f8": ["Impossible de vérifier quelles machines sont déjà associées ; aucune ne peut donc être choisie : ", ["error"]],
   "ca4c9a2f87404e30": "Machines",
   "84612fadbee54841": "Associée",
+  "2231c70290276788": "Relier chaque paire dans les deux sens",
   "dbc792cc6573e39b": [["linked", "plural", { "one": [0, " machine associée."], "other": [0, " machines associées."] }]],
   "63f700e941af192e": [["linked"], " sur ", ["total"], " associées. Celles qui ont échoué restent sélectionnées pour que vous puissiez réessayer."],
   "d0b7b6ce548dcd16": [["count", "plural", { "one": ["Associer ", 0, " machine"], "other": ["Associer ", 0, " machines"] }]],

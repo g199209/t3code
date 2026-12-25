@@ -983,7 +983,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const host = "192.168.1.50:3773";
         const socketUrl = `http://${host}/ws`;
         const iat = Math.floor((yield* DateTime.now).epochMilliseconds / 1_000);
-        const upgrade = (ticket: string, use: "rpc" | "media", proof?: string) =>
+        const upgrade = (ticket: string, use: "rpc" | "media" | "peer", proof?: string) =>
           serverAuth.authenticateWebSocketUpgrade(
             {
               method: "GET",
@@ -1025,6 +1025,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect((yield* upgrade(Redacted.value(media.ticket), "media")).sessionId).toBe(
           session.sessionId,
         );
+        const peer = yield* serverAuth.issueWebSocketTicket(session, { use: "peer" });
+        for (const ticket of [peer, media, rpc]) {
+          expect((yield* Effect.flip(upgrade(Redacted.value(ticket.ticket), "peer")))._tag).toBe(
+            "ServerAuthInvalidCredentialError",
+          );
+        }
         const mediaOnRpc = yield* Effect.flip(upgrade(Redacted.value(media.ticket), "rpc"));
         expect(mediaOnRpc._tag).toBe("ServerAuthInvalidCredentialError");
 

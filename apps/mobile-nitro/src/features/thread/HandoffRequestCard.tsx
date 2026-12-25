@@ -1,3 +1,4 @@
+import * as PairingResult from "effect/Result";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -32,6 +33,7 @@ import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import {
+  mintPairingCodeOn,
   peerLinkEnvironment,
   threadHandoffEnvironment,
   useCanMoveThreads,
@@ -211,6 +213,8 @@ function PendingHandoffRequest(props: {
   const linkTo = async (machine: LinkableMachine): Promise<unknown> => {
     const [url, ...alternateUrls] = machine.urls;
     if (url === undefined) return "interrupted";
+    const code = await mintPairingCodeOn(machine.environmentId, access);
+    if (PairingResult.isFailure(code)) return code.failure;
     const linked = await runAtomCommand(
       appAtomRegistry,
       peerLinkEnvironment.link,
@@ -220,6 +224,7 @@ function PendingHandoffRequest(props: {
           url,
           ...(alternateUrls.length === 0 ? {} : { alternateUrls }),
           access,
+          pairingCode: code.success,
           expectedEnvironmentId: machine.environmentId,
           expectedLabel: machine.label,
         },

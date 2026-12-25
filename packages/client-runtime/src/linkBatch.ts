@@ -47,13 +47,14 @@ export const linkBatchCandidates = (
   machines: ReadonlyArray<LinkableMachine>,
   writable: ReadonlySet<EnvironmentId>,
   links: LinkListState,
+  allPairs = false,
 ): ReadonlyArray<LinkBatchCandidate> =>
   machines.map((machine) => ({
     machine,
     blocked:
       links !== "loaded"
         ? "links_unknown"
-        : machine.linked
+        : machine.linked && !allPairs
           ? "linked"
           : !machine.connected
             ? "not_connected"
@@ -78,6 +79,23 @@ export const linkBatchBlockLabel = (blocked: LinkBatchBlock, resolve: M = mSourc
       return resolve(msg("No address another machine can reach"));
   }
 };
+
+/** Start with all eligible machines only when the user has not already chosen a subset. */
+export function batchSelection(
+  machines: ReadonlyArray<LinkableMachine>,
+  writable: ReadonlySet<EnvironmentId>,
+  lists: LinkListState,
+  selected: ReadonlySet<EnvironmentId>,
+  allPairs: boolean,
+) {
+  return new Set(
+    linkBatchCandidates(machines, writable, lists, allPairs).flatMap(({ machine, blocked }) =>
+      blocked === null && (selected.has(machine.environmentId) || (allPairs && selected.size === 0))
+        ? [machine.environmentId]
+        : [],
+    ),
+  );
+}
 
 /** Why the link back, from the linked machine to the linking one, is not offered. */
 export type LinkBackBlock =
@@ -244,6 +262,57 @@ export async function linkKnownMachine(input: {
   } catch {
     return { kind: "failed", failure: "other", detail: null };
   }
+}
+
+/** Fill only missing directions. Each selected row owns its outgoing links and the link to it from the primary. */
+export async function linkEveryPair(input: {
+  readonly source: BatchMachine;
+  readonly machines: ReadonlyArray<BatchMachine>;
+  readonly access: AuthMcpClientAccess;
+  readonly mint: MintPairingCode;
+  readonly existing: (id: EnvironmentId) => Promise<ReadonlySet<EnvironmentId> | null>;
+  readonly link: (
+    source: EnvironmentId,
+    input: PeerLinkCreateInput,
+  ) => Promise<Result.Result<unknown, unknown>>;
+  readonly refresh: (id: EnvironmentId) => void;
+}) {
+  const group = [input.source, ...input.machines];
+  const outcomes = new Map<EnvironmentId, LinkBatchOutcome>();
+  const changed = new Set<EnvironmentId>();
+  const queue = [...group];
+  const worker = async () => {
+    for (let source = queue.shift(); source !== undefined; source = queue.shift()) {
+      const id = source.environmentId;
+      const known = await input.existing(id).catch(() => null);
+      for (const machine of group) {
+        if (machine.environmentId === id || known?.has(machine.environmentId)) continue;
+        const row = id === input.source.environmentId ? machine.environmentId : id;
+        const outcome: LinkAttemptOutcome =
+          known === null
+            ? { kind: "failed", failure: "other", detail: null }
+            : await linkKnownMachine({
+                machine,
+                access: input.access,
+                mint: input.mint,
+                link: (payload) => input.link(id, { ...payload, keepExisting: true }),
+              });
+        if (outcome.kind === "linked") changed.add(id);
+        else if (!outcomes.has(row))
+          outcomes.set(row, {
+            ...outcome,
+            detail:
+              source.label + " → " + machine.label + (outcome.detail ? " · " + outcome.detail : ""),
+          });
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: LINK_BATCH_CONCURRENCY }, worker));
+  for (const id of changed) input.refresh(id);
+  for (const machine of input.machines)
+    if (!outcomes.has(machine.environmentId))
+      outcomes.set(machine.environmentId, { kind: "linked", back: { kind: "linked" } });
+  return outcomes;
 }
 
 /**

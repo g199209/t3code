@@ -1,4 +1,5 @@
 import {
+  isPeerBridgeUrl,
   type AuthEnvironmentScope,
   type AuthSessionId,
   AuthStandardClientScopes,
@@ -185,7 +186,8 @@ const make = Effect.gen(function* () {
         message: "This environment is no longer linked to that one.",
       });
     }
-    const { environmentId, label, urls, access, expiresAt } = stored.value;
+    const { environmentId, label, access, expiresAt } = stored.value;
+    const urls = stored.value.urls.filter((url) => !isPeerBridgeUrl(url));
     if (DateTime.isLessThanOrEqualTo(expiresAt, yield* DateTime.now)) {
       return yield* new PeerLinkError({
         reason: "expired",
@@ -204,6 +206,7 @@ const make = Effect.gen(function* () {
     });
     // The linked environment refuses this too; asking would only spend a round trip.
     if (access !== "full-access") return unsupported("link_access");
+    if (urls.length === 0) return unsupported("unreachable");
     const resolved = yield* links.resolve(input.environmentId).pipe(Effect.option);
     if (Option.isNone(resolved)) return unsupported("unreachable");
     const peer = resolved.value;

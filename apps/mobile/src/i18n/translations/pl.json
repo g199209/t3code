@@ -6369,6 +6369,7 @@
   "9a39c49efb0558f8": ["Nie udało się sprawdzić, jakie maszyny są już połączone, więc żadnej nie można wybrać: ", ["error"]],
   "ca4c9a2f87404e30": "Maszyny",
   "84612fadbee54841": "Połączono",
+  "2231c70290276788": "Połącz każdą parę w obu kierunkach",
   "dbc792cc6573e39b": [["linked", "plural", { "few": ["Połączono ", 0, " maszyny."], "many": ["Połączono ", 0, " maszyn."], "one": ["Połączono ", 0, " maszynę."], "other": ["Połączono ", 0, " maszyn."] }]],
   "63f700e941af192e": ["Połączono ", ["linked"], " z ", ["total"], ". Te, które się nie udały, pozostają wybrane, więc możesz spróbować ich ponownie."],
   "d0b7b6ce548dcd16": [["count", "plural", { "few": ["Połącz ", 0, " maszyny"], "many": ["Połącz ", 0, " maszyn"], "one": ["Połącz ", 0, " maszynę"], "other": ["Połącz ", 0, " maszyn"] }]],

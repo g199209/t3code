@@ -7,13 +7,15 @@
 import {
   type AuthCreatePairingCredentialInput,
   type AuthMcpClientAccess,
+  type EnvironmentId,
   type AuthPairingCredentialResult,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as Option from "effect/Option";
-import type { Atom } from "effect/reactivity";
+import * as Result from "effect/Result";
+import type { Atom, AtomRegistry } from "effect/reactivity";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
@@ -22,7 +24,7 @@ import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import { executeAuthenticatedEnvironmentHttpRequest } from "./environmentHttpAuth.ts";
-import { createEnvironmentCommand } from "./runtime.ts";
+import { createEnvironmentCommand, runAtomCommand, squashAtomCommandFailure } from "./runtime.ts";
 
 const MINT_TIMEOUT_MS = 8_000;
 const PEER_PAIRING_CODE_LABEL = "T3 Code link";
@@ -138,4 +140,22 @@ export function createMcpApprovalCodeCommand<R, E>(
     execute: (access: AuthMcpClientAccess) =>
       mintOnEnvironment({ label: MCP_APPROVAL_CODE_LABEL, access }),
   });
+}
+
+export function createPeerCodeMinter<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
+  registry: AtomRegistry.AtomRegistry,
+) {
+  const command = createPeerPairingCodeCommand(runtime);
+  return async (environmentId: EnvironmentId, access: AuthMcpClientAccess) => {
+    const result = await runAtomCommand(
+      registry,
+      command,
+      { environmentId, input: access },
+      { reportFailure: false, reportDefect: false },
+    );
+    return result._tag === "Success"
+      ? Result.succeed(result.value)
+      : Result.fail(squashAtomCommandFailure(result));
+  };
 }

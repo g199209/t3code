@@ -2,7 +2,13 @@ import { EnvironmentId, PeerLinkError } from "@t3tools/contracts";
 import * as Result from "effect/Result";
 import { describe, expect, it } from "vite-plus/test";
 
-import { linkBackOffer, linkBatchCandidates, linkBatchSummary, runLinkBatch } from "./linkBatch.ts";
+import {
+  linkEveryPair,
+  linkBackOffer,
+  linkBatchCandidates,
+  linkBatchSummary,
+  runLinkBatch,
+} from "./linkBatch.ts";
 import type { LinkableMachine } from "./linkRequest.ts";
 
 const machine = (name: string, overrides: Partial<LinkableMachine> = {}): LinkableMachine => ({
@@ -238,4 +244,32 @@ describe("runLinkBatch link back", () => {
     expect(minted.filter((environmentId) => environmentId === id("source")).length).toBe(2);
     expect(linkBatchSummary(outcomes)).toEqual({ linked: 3, failed: [id("d")] });
   });
+});
+
+it("fills missing directions between all three machines, preserving an existing link", async () => {
+  const calls: string[] = [];
+  let minted = 0;
+  const results = await linkEveryPair({
+    source: machine("mac"),
+    machines: [machine("linux"), machine("wsl")],
+    access: "approval-required",
+    existing: async (source) => new Set(source === id("linux") ? [id("mac")] : []),
+    mint: async () => Result.succeed(String(++minted)),
+    link: async (source, input) => {
+      expect(input.keepExisting).toBe(true);
+      expect(input.access).toBe("approval-required");
+      calls.push(source + "->" + input.expectedEnvironmentId);
+      return Result.succeed(undefined);
+    },
+    refresh: () => {},
+  });
+  expect(minted).toBe(5);
+  expect(calls.sort()).toEqual([
+    "environment-linux->environment-wsl",
+    "environment-mac->environment-linux",
+    "environment-mac->environment-wsl",
+    "environment-wsl->environment-linux",
+    "environment-wsl->environment-mac",
+  ]);
+  expect(linkBatchSummary(results)).toEqual({ linked: 2, failed: [] });
 });

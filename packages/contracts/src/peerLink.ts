@@ -47,6 +47,8 @@ export const PeerLinkCreateInput = Schema.Struct({
   url: TrimmedNonEmptyString,
   /** More addresses for the same peer, tried after `url`. */
   alternateUrls: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  /** Filling missing directions in a batch must not replace a concurrent link. */
+  keepExisting: Schema.optionalKey(Schema.Boolean),
   /** An explicit credential for a peer that requires authentication. */
   pairingCode: Schema.optionalKey(TrimmedNonEmptyString),
   access: AuthMcpClientAccess,
@@ -316,3 +318,28 @@ export class ThreadHandoffError extends Schema.TaggedError<ThreadHandoffError>()
     cause: Schema.optionalKey(Schema.Defect()),
   },
 ) {}
+
+// A bridge address is a routing key within an authenticated client, never a network origin.
+export const PEER_BRIDGE_PATH = "/api/peer-link/bridge";
+export const peerBridgeUrl = (id: EnvironmentId) => `t3-peer://client/${encodeURIComponent(id)}`;
+export const isPeerBridgeUrl = (url: string) => url.startsWith("t3-peer://client/");
+
+// Channel zero advertises the available destinations. Odd channels originate at a server,
+// even channels at its client. The payload on a data frame is always opaque TLS bytes.
+export const PeerBridgeOp = { open: 1, data: 2, close: 3, routes: 4 } as const;
+export const peerBridgeFrame = (op: number, channel: number, payload?: Uint8Array | string) => {
+  const bytes = typeof payload === "string" ? new TextEncoder().encode(payload) : payload;
+  const frame = new Uint8Array(5 + (bytes?.length ?? 0));
+  frame[0] = op;
+  new DataView(frame.buffer).setUint32(1, channel);
+  if (bytes) frame.set(bytes, 5);
+  return frame;
+};
+export const readPeerBridgeFrame = (frame: Uint8Array) =>
+  frame.length < 5
+    ? undefined
+    : {
+        op: frame[0],
+        channel: new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(1),
+        payload: frame.subarray(5),
+      };

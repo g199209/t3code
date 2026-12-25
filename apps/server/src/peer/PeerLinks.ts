@@ -6,6 +6,8 @@ import {
   EnvironmentId,
   type ExecutionEnvironmentCapabilities,
   managedCapabilityDenial,
+  peerBridgeUrl,
+  isPeerBridgeUrl,
   MCP_PEER_LINK_SOFTWARE_ID,
   type PeerLink,
   type PeerLinkCreateInput,
@@ -43,6 +45,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as PeerBridge from "./PeerBridge.ts";
 import * as PeerTls from "./PeerTls.ts";
 import * as PeerNameLookup from "./PeerNameLookup.ts";
 
@@ -177,7 +180,13 @@ const failStorage = (cause: unknown) =>
  * The base URL a peer is reached at, normalised to its origin. The pairing
  * code and token require either a trusted route or the selected peer's TLS certificate.
  */
-const peerOrigin = (url: string, certificate?: string): Effect.Effect<string, PeerLinkError> => {
+const peerOrigin = (
+  url: string,
+  certificate?: string,
+  expected?: EnvironmentId,
+): Effect.Effect<string, PeerLinkError> => {
+  if (expected !== undefined && certificate !== undefined && url === peerBridgeUrl(expected))
+    return Effect.succeed(url);
   const parsed = URL.parse(url);
   if (parsed === null || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
     return Effect.fail(
@@ -247,6 +256,7 @@ const linkLimitsHold = (peer: { readonly capabilities: ExecutionEnvironmentCapab
   peer.capabilities.mcpModeLimitHeader === true && peer.capabilities.linkFence === true;
 
 const make = Effect.gen(function* () {
+  const bridge = yield* PeerBridge.Bridge;
   const sql = yield* SqlClient.SqlClient;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const random = yield* SecureRandom.SecureRandom;
@@ -294,10 +304,12 @@ const make = Effect.gen(function* () {
 
   const peerHttpClient = withFetch(peerFetch.fetch);
   const transport = (origin: string, cert: string | undefined, directClient = peerHttpClient) =>
-    cert !== undefined && origin.startsWith("http:") && !isTailnetHost(new URL(origin).hostname)
+    cert !== undefined &&
+    (isPeerBridgeUrl(origin) ||
+      (origin.startsWith("http:") && !isTailnetHost(new URL(origin).hostname)))
       ? {
           url: PeerTls.origin,
-          httpClient: withFetch(PeerTls.makeFetch(origin, cert, peerNames.lookup)),
+          httpClient: withFetch(PeerTls.makeFetch(origin, cert, peerNames.lookup, bridge)),
         }
       : { url: origin, httpClient: directClient };
 
@@ -331,7 +343,7 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     cert?: string,
   ) {
-    const found = yield* peerOrigin(url, cert).pipe(
+    const found = yield* peerOrigin(url, cert, environmentId).pipe(
       Effect.flatMap((origin) => probe(origin, cert)),
       Effect.option,
     );
@@ -506,7 +518,7 @@ const make = Effect.gen(function* () {
       urls,
       (url) =>
         Effect.gen(function* () {
-          const origin = yield* peerOrigin(url, cert);
+          const origin = yield* peerOrigin(url, cert, environmentId);
           // Loopback is this machine, where anything may answer as the one picked.
           if (isOwnLoopback(new URL(origin).hostname)) {
             return yield* new PeerLinkError({
@@ -674,7 +686,7 @@ const make = Effect.gen(function* () {
   });
 
   const link: PeerLinks["Service"]["link"] = (input) =>
-    linkWith(input, false).pipe(Effect.map((result) => result.link));
+    linkWith(input, input.keepExisting === true).pipe(Effect.map((result) => result.link));
   const linkUnlessLinked: PeerLinks["Service"]["linkUnlessLinked"] = (input) =>
     linkWith(input, true);
 
@@ -695,7 +707,7 @@ const make = Effect.gen(function* () {
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
     // A race over no addresses never settles.
     if (link.urls.length === 0) return { ...link, status: "unreachable" };
-    const cert = link.urls.some((url) => url.startsWith("http:"))
+    const cert = link.urls.some((url) => url.startsWith("http:") || isPeerBridgeUrl(url))
       ? yield* secrets
           .get(secretName)
           .pipe(

@@ -7,6 +7,7 @@ import {
   type OrchestrationV2TurnItem,
   type PeerLinkRequestAnswerInput,
   type PeerLinkName,
+  peerBridgeUrl,
   type PeerLinkSummary,
   resolveEnvironmentMachineKind,
   type ServerConfig,
@@ -152,11 +153,19 @@ export function linkableMachines(input: {
   const forwarded = new Map(
     input.desktopLanForwards?.map(({ environmentId, url }) => [environmentId, url]),
   );
+  const source = input.environments.find(
+    (environment) => environment.environmentId === input.threadEnvironmentId,
+  );
   const sourceSupportsTls =
     input.threadEnvironmentId === null ||
-    input.environments.find(
-      (environment) => environment.environmentId === input.threadEnvironmentId,
-    )?.serverConfig?.environment.capabilities?.peerLinkTls === true;
+    source?.serverConfig?.environment.capabilities?.peerLinkTls === true;
+  const canBridge = (environment: EnvironmentPresentation) =>
+    environment.entry.enabled &&
+    environment.connection.phase === "connected" &&
+    environment.serverConfig?.environment.capabilities?.peerLinkBridge === true &&
+    environment.serverConfig.managedPolicy?.limits?.linkedEnvironments !== false;
+  const sourceSupportsBridge =
+    input.threadEnvironmentId === null || (source !== undefined && canBridge(source));
   const saved = input.environments
     .filter((environment) => environment.environmentId !== input.threadEnvironmentId)
     .map((environment) => {
@@ -173,6 +182,16 @@ export function linkableMachines(input: {
         sourceSupportsTls &&
         environment.serverConfig?.environment.capabilities?.peerLinkTls === true;
       const usable = (url: string) => canPairPeer(url, peerTls);
+      const direct =
+        hubUrl !== undefined && usable(hubUrl)
+          ? [hubUrl]
+          : [
+              ...new Set([
+                ...reported,
+                ...routes,
+                ...(connect === undefined ? [] : [connect.httpBaseUrl]),
+              ]),
+            ].filter(usable);
       return {
         environmentId: environment.environmentId,
         label: environment.entry.target.label,
@@ -182,15 +201,9 @@ export function linkableMachines(input: {
         linked: linkedIds.has(environment.environmentId),
         saved: { enabled: environment.entry.enabled, connection: environment.connection },
         urls:
-          hubUrl === undefined || !usable(hubUrl)
-            ? [
-                ...new Set([
-                  ...reported,
-                  ...routes,
-                  ...(connect === undefined ? [] : [connect.httpBaseUrl]),
-                ]),
-              ].filter(usable)
-            : [hubUrl],
+          sourceSupportsBridge && canBridge(environment)
+            ? [...direct, peerBridgeUrl(environment.environmentId)]
+            : direct,
       };
     });
   const savedIds = new Set<string>(saved.map((machine) => machine.environmentId));

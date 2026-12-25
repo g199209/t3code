@@ -6071,6 +6071,7 @@
   "9a39c49efb0558f8": ["Es konnte nicht geprüft werden, welche Rechner bereits verknüpft sind, daher kann keiner ausgewählt werden: ", ["error"]],
   "ca4c9a2f87404e30": "Rechner",
   "84612fadbee54841": "Verknüpft",
+  "2231c70290276788": "Alle Maschinen paarweise in beide Richtungen verknüpfen",
   "dbc792cc6573e39b": [["linked", "plural", { "one": [0, " Rechner verknüpft."], "other": [0, " Rechner verknüpft."] }]],
   "63f700e941af192e": [["linked"], " von ", ["total"], " verknüpft. Die fehlgeschlagenen bleiben ausgewählt, damit du es erneut versuchen kannst."],
   "d0b7b6ce548dcd16": [["count", "plural", { "one": [0, " Rechner verknüpfen"], "other": [0, " Rechner verknüpfen"] }]],

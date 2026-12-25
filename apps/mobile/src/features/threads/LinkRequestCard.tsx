@@ -1,3 +1,4 @@
+import * as PairingResult from "effect/Result";
 import { useAtomValue } from "@effect/atom-react";
 import {
   ANOTHER_ADDRESS,
@@ -30,7 +31,7 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import type { MessageResolver } from "../../i18n/messages";
-import { peerLinkEnvironment, useLinkableMachines } from "../../state/peerLinks";
+import { mintPairingCodeOn, peerLinkEnvironment, useLinkableMachines } from "../../state/peerLinks";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SettingsSection } from "../settings/components/SettingsSection";
@@ -247,7 +248,17 @@ function LinkRequestSheet(props: {
     inFlight.current = true;
     setBusy(true);
     setError(null);
-    const input = prepareAnswer();
+    let input = prepareAnswer();
+    if (input?.answer.type === "link" && input.answer.environmentId) {
+      const code = await mintPairingCodeOn(input.answer.environmentId, access);
+      if (PairingResult.isFailure(code)) {
+        inFlight.current = false;
+        setBusy(false);
+        setError(linkRequestFailureMessage(code.failure, m));
+        return;
+      }
+      input = { ...input, answer: { ...input.answer, pairingCode: code.success } };
+    }
     const result =
       input === null ? null : await answer({ environmentId: props.environmentId, input });
     inFlight.current = false;

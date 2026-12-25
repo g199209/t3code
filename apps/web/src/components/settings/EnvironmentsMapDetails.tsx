@@ -3,6 +3,7 @@ import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
 import type { PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
 import {
   AuthMcpClientAccess,
+  isPeerBridgeUrl,
   type EnvironmentId,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
@@ -336,7 +337,7 @@ function LinkButton({
           {m(accessConfig[edge.link.access].label)}
         </span>
         <span className="hidden truncate font-mono text-2xs text-muted-foreground lg:block">
-          {edge.link.urls[0]}
+          {isPeerBridgeUrl(edge.link.urls[0] ?? "") ? gt`Via connected client` : edge.link.urls[0]}
         </span>
         <span
           className={cn(
@@ -931,7 +932,7 @@ function LinkDetails({
         <dd className="min-w-0 font-mono text-2xs break-all text-foreground">
           {link.urls.map((url) => (
             <span key={url} className="block">
-              {url}
+              {isPeerBridgeUrl(url) ? gt`Via connected client` : url}
             </span>
           ))}
         </dd>

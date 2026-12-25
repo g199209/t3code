@@ -1,14 +1,17 @@
+import { appAtomRegistry } from "../../state/atom-registry";
 import { useAtomValue } from "@effect/atom-react";
 import {
   linkBatchBlockLabel,
   linkBatchCandidates,
+  batchSelection,
   linkBatchFailureLabel,
   type LinkBatchOutcome,
   linkBatchSummary,
   linkListState,
   runLinkBatch,
+  linkEveryPair,
 } from "@t3tools/client-runtime/link-batch";
-import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
+import { offersLinkedEnvironments, linkableMachines } from "@t3tools/client-runtime/link-request";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthAccessWriteScope,
@@ -29,7 +32,7 @@ import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { Sheet } from "../../components/ui/Sheet";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
-import { peerLinkEnvironment, useLinkableMachines } from "../../state/peerLinks";
+import { mintPairingCodeOn, peerLinkEnvironment, useLinkableMachines } from "../../state/peerLinks";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -71,6 +74,13 @@ function LinkSeveralSheet(props: {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
+  const { environments } = useEnvironments();
+  const primary = linkableMachines({
+    environments,
+    threadEnvironmentId: null,
+    links: [],
+    connect: new Map(),
+  }).find((machine) => machine.environmentId === props.environmentId);
   const machines = useLinkableMachines(props.environmentId, true);
   // The same shared list `useLinkableMachines` reads `linked` from.
   const links = useEnvironmentQuery(
@@ -99,9 +109,12 @@ function LinkSeveralSheet(props: {
     reportFailure: false,
     reportDefect: false,
   });
-  const candidates = linkBatchCandidates(machines, writable, linksState);
+  const [allPairs, setAllPairs] = useState(false);
+  const candidates = linkBatchCandidates(machines, writable, linksState, allPairs);
   const selectable = candidates.flatMap(({ machine, blocked }) =>
-    blocked === null && outcomes.get(machine.environmentId)?.kind !== "linked" ? [machine] : [],
+    blocked === null && (allPairs || outcomes.get(machine.environmentId)?.kind !== "linked")
+      ? [machine]
+      : [],
   );
   const chosen = selectable.filter((machine) => selected.has(machine.environmentId));
   const busy = linking.size > 0;
@@ -114,12 +127,45 @@ function LinkSeveralSheet(props: {
       if (!next.delete(id)) next.add(id);
       return next;
     });
+  const togglePairs = (checked: boolean) => {
+    setAllPairs(checked);
+    setOutcomes(NO_OUTCOMES);
+    setSelected(batchSelection(machines, writable, linksState, selected, checked));
+  };
   const submit = async () => {
-    if (inFlight.current || chosen.length === 0) return;
+    if (inFlight.current || chosen.length === 0 || (allPairs && !primary?.urls.length)) return;
     inFlight.current = true;
     setLinking(new Set(chosen.map((machine) => machine.environmentId)));
+    if (allPairs && primary) {
+      try {
+        const results = await linkEveryPair({
+          source: primary,
+          machines: chosen,
+          access,
+          mint: mintPairingCodeOn,
+          ...peerLinkEnvironment.batchLinks(appAtomRegistry),
+          link: async (environmentId, input) => {
+            const result = await link({ environmentId, input });
+            return result._tag === "Success"
+              ? Result.succeed(result.value)
+              : Result.fail(squashAtomCommandFailure(result));
+          },
+        });
+        setOutcomes(results);
+        setSelected(
+          linkBatchSummary(results).failed.length > 0
+            ? new Set(chosen.map((machine) => machine.environmentId))
+            : NO_MACHINES,
+        );
+      } finally {
+        inFlight.current = false;
+        setLinking(NO_MACHINES);
+      }
+      return;
+    }
     const results = await runLinkBatch({
       machines: chosen,
+      mint: mintPairingCodeOn,
       access,
       link: async (input) => {
         const result = await link({ environmentId: props.environmentId, input });
@@ -197,7 +243,7 @@ function LinkSeveralSheet(props: {
               {candidates.map(({ machine, blocked }, index) => {
                 const id = machine.environmentId;
                 const outcome = outcomes.get(id);
-                const available = blocked === null && outcome?.kind !== "linked";
+                const available = blocked === null && (allPairs || outcome?.kind !== "linked");
                 const checked = available && selected.has(id);
                 const status = linking.has(id)
                   ? gt`Linking…`
@@ -279,6 +325,14 @@ function LinkSeveralSheet(props: {
             />
           </>
         )}
+        {primary?.urls.length ? (
+          <ListChoiceRow
+            label={gt`Link every pair in both directions`}
+            selected={allPairs}
+            disabled={busy}
+            onPress={() => togglePairs(!allPairs)}
+          />
+        ) : null}
         <SettingsSection title={gt`What agents here may do there`}>
           {LINK_ACCESS_CHOICES.map((choice, index) => (
             <ListChoiceRow

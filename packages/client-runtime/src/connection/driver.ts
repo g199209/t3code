@@ -10,6 +10,7 @@ import * as Scope from "effect/Scope";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 
+import { makePeerBridge } from "./peerBridge.ts";
 import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
 import type {
   ConnectionAttemptError,
@@ -368,6 +369,8 @@ export const make = Effect.gen(function* () {
   const sessions = yield* RpcSession.RpcSessionFactory;
   const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
   const routeOrder = yield* ConnectionRouteOrder;
+  const bridge = makePeerBridge();
+  const bridgeContext = yield* Effect.context<HttpClient.HttpClient>();
   const httpClient = yield* HttpClient.HttpClient;
 
   // The descriptor is public, so this sends no credential to whatever
@@ -505,6 +508,17 @@ export const make = Effect.gen(function* () {
               Effect.forkScoped,
             );
         }
+        yield* session.initialConfig.pipe(
+          Effect.flatMap((config) =>
+            config.environment.capabilities.peerLinkBridge === true &&
+            config.managedPolicy?.limits?.linkedEnvironments !== false &&
+            config.environment.environmentId === prepared.environmentId
+              ? bridge(prepared).pipe(Effect.provideContext(bridgeContext))
+              : Effect.void,
+          ),
+          Effect.ignore,
+          Effect.forkScoped,
+        );
         return { prepared, session } satisfies RouteConnection;
       }),
       routeOrder,

@@ -1,8 +1,21 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Exercise HTTP CONNECT on the actual listener.
 import * as NodeHttp from "node:http";
+import * as PeerBridge from "./PeerBridge.ts";
+import * as BridgeHttp from "./bridgeHttp.ts";
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { makePeerBridge } from "../../../../packages/client-runtime/src/connection/peerBridge.ts";
+import { PrimaryConnectionTarget } from "../../../../packages/client-runtime/src/connection/model.ts";
+import * as Redacted from "effect/Redacted";
+import * as HttpRouter from "effect/http/HttpRouter";
 import * as PeerTls from "./PeerTls.ts";
 import { NodeHttpServer } from "@effect/platform-node";
-import { type ExecutionEnvironmentDescriptor, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  peerBridgeUrl,
+  PeerBridgeOp,
+  readPeerBridgeFrame,
+  type ExecutionEnvironmentDescriptor,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -327,6 +340,125 @@ const LOOPBACK = [{ address: "127.0.0.1", family: 4 }];
 
 /** The served peer's address under another host name, which the test's resolver decides. */
 const underName = (peer: ServedPeer, host: string) => peer.url.replace("127.0.0.1", host);
+
+it.live("links two local-only servers both ways over a connected client and revokes the link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const connect = makePeerBridge();
+      const start = Effect.fnUntraced(function* (descriptor: ExecutionEnvironmentDescriptor) {
+        const ready = yield* Deferred.make<void>();
+        const identity = yield* PeerTls.identity.pipe(
+          Effect.provide(layerEnvironmentAuth("t3-test-bridge-")),
+        );
+        const server = NodeHttp.createServer();
+        const bridge = PeerBridge.make();
+        const observed = {
+          ...bridge,
+          join(send: (data: Uint8Array) => void) {
+            const client = bridge.join(send);
+            return {
+              ...client,
+              receive(data: Uint8Array) {
+                client.receive(data);
+                const frame = readPeerBridgeFrame(data);
+                if (frame?.op === PeerBridgeOp.routes && frame.payload.length > 0)
+                  Deferred.doneUnsafe(ready, Effect.void);
+              },
+            };
+          },
+        };
+        PeerTls.attach(server, identity, bridge);
+        const http = yield* Layer.build(
+          NodeHttpServer.layer(() => server, { host: "127.0.0.1", port: 0 }),
+        );
+        const tickets = HttpRouter.use((router) =>
+          Effect.gen(function* () {
+            const auth = yield* EnvironmentAuth.EnvironmentAuth;
+            yield* router.add(
+              "POST",
+              "/api/auth/websocket-ticket/peer",
+              Effect.gen(function* () {
+                const session = yield* auth
+                  .authenticateHttpRequest(yield* HttpServerRequest.HttpServerRequest)
+                  .pipe(Effect.orDie);
+                const issued = yield* auth
+                  .issueWebSocketTicket(session, { use: "peer" })
+                  .pipe(Effect.orDie);
+                return HttpServerResponse.jsonUnsafe({
+                  ticket: Redacted.value(issued.ticket),
+                  expiresAt: issued.expiresAt,
+                });
+              }),
+            );
+          }),
+        );
+        const host = yield* servePeer(
+          descriptor,
+          McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers),
+          Layer.merge(BridgeHttp.layer, tickets),
+        ).pipe(
+          Effect.provideContext(http),
+          Effect.provideService(PeerTls.Certificate, identity.cert),
+          Effect.provideService(PeerBridge.Bridge, observed),
+        );
+        const source = yield* makeA(descriptor).pipe(
+          Effect.provideService(PeerBridge.Bridge, bridge),
+        );
+        const owner = yield* host.auth.issueSession();
+        const { environmentId, label } = descriptor;
+        const target = new PrimaryConnectionTarget({
+          environmentId,
+          label,
+          httpBaseUrl: host.url,
+          wsBaseUrl: host.url.replace("http", "ws"),
+        });
+        const session = yield* connect({
+          target,
+          environmentId,
+          label,
+          httpBaseUrl: host.url,
+          socketUrl: target.wsBaseUrl,
+          httpAuthorization: { _tag: "Bearer", token: owner.token },
+        }).pipe(Effect.provide(FetchHttpClient.layer), Effect.forkScoped);
+        const code = yield* host.auth.issuePairingCredential({
+          access: "auto",
+          purpose: "peer-link",
+        });
+        return {
+          host,
+          source,
+          ready,
+          session,
+          input: {
+            url: peerBridgeUrl(environmentId),
+            expectedEnvironmentId: environmentId,
+            access: "auto" as const,
+            pairingCode: code.credential,
+          },
+        };
+      });
+      const a = yield* start(laptop);
+      const b = yield* start(box);
+      yield* Deferred.await(a.ready);
+      yield* Deferred.await(b.ready);
+      yield* Effect.all([a.source.links.link(b.input), b.source.links.link(a.input)], {
+        concurrency: 2,
+      });
+      expect(yield* probe(a.source)).toEqual({
+        caller: "T3 Code · Laptop",
+        modes: "auto/default",
+      });
+      expect((yield* b.source.links.list)[0]?.status).toBe("reachable");
+      expect(yield* a.source.links.unlink(box.environmentId)).toEqual({
+        removed: true,
+        endedThere: true,
+      });
+      expect(yield* linkedSessions(b.host)).toEqual([]);
+      yield* Fiber.interrupt(a.session);
+      expect((yield* b.source.links.list)[0]?.status).toBe("unreachable");
+    }),
+  ),
+);
 
 it.live("authenticates a known HTTP forward over TLS and revokes the same MCP session", () =>
   Effect.scoped(

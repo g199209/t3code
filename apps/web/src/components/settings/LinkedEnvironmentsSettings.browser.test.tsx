@@ -1,5 +1,10 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { EnvironmentId, type PeerLinkCreateInput, type PeerLinkSummary } from "@t3tools/contracts";
+import {
+  peerBridgeUrl,
+  EnvironmentId,
+  type PeerLinkCreateInput,
+  type PeerLinkSummary,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as DateTime from "effect/DateTime";
@@ -101,7 +106,7 @@ vi.mock(import("~/state/peerLinks"), async (original) => {
     ],
     useLinkThroughRoutes: () => new Map(),
     useLinkBackOffers: (() => ({
-      source: { environmentId: hostId, label: "GMF-PC", urls: ["https://gmf-pc:3773"] },
+      source: { environmentId: hostId, label: "GMF-PC", urls: [peerBridgeUrl(hostId)] },
       offerFor: () => ({ kind: "offered" }),
     })) as never,
     peerLinkEnvironment: {
@@ -120,7 +125,7 @@ function ComposerReader() {
 }
 
 describe("LinkedEnvironmentsSettings", () => {
-  it("links the selected machine both ways using a separate one-time code per host", async () => {
+  it("links the selected machine back to a local-only host using a separate one-time code per host", async () => {
     setup();
     await using screen = await render(
       <LinkEnvironmentDialog
@@ -149,7 +154,7 @@ describe("LinkedEnvironmentsSettings", () => {
         {
           environmentId: vmLink.environmentId,
           input: {
-            url: "https://gmf-pc:3773",
+            url: peerBridgeUrl(hostId),
             expectedEnvironmentId: hostId,
             expectedLabel: "GMF-PC",
             pairingCode: "code-for-mac",

@@ -30,6 +30,7 @@ import { request, subscribe } from "../rpc/client.ts";
 import { type EnvironmentCatalogState, environmentTurnedOff } from "./connections.ts";
 import { type EnvironmentThreadShell, threadRuntimeIsActive } from "./models.ts";
 import {
+  executeAtomQuery,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
   followStreamInEnvironment,
@@ -121,6 +122,21 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
   return {
     list,
     names,
+    batchLinks: (registry: AtomRegistry.AtomRegistry) => ({
+      existing: async (environmentId: EnvironmentId) => {
+        const result = await executeAtomQuery(registry, names({ environmentId, input: {} }), {
+          refresh: true,
+          reportFailure: false,
+        });
+        return result._tag === "Success"
+          ? new Set(result.value.links.map((link) => link.environmentId))
+          : null;
+      },
+      refresh: (environmentId: EnvironmentId) => {
+        registry.refresh(list({ environmentId, input: {} }));
+        registry.refresh(names({ environmentId, input: {} }));
+      },
+    }),
     /**
      * Rereads `environmentId`'s link names when they lack one of `wanted`, however fresh they
      * are. Links made elsewhere (the CLI, another client, a batch) are not pushed, so a reader

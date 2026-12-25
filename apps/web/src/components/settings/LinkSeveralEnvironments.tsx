@@ -1,11 +1,14 @@
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   linkBatchBlockLabel,
   linkBatchCandidates,
+  batchSelection,
   linkBatchFailureLabel,
   type LinkBatchOutcome,
   linkBatchSummary,
   linkListState,
   runLinkBatch,
+  linkEveryPair,
 } from "@t3tools/client-runtime/link-batch";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -116,9 +119,12 @@ export function LinkSeveralEnvironmentsDialog({
     ...quiet,
   });
   const [alsoLinkBack, setAlsoLinkBack] = useState(false);
-  const candidates = linkBatchCandidates(machines, writable, linksState);
+  const [allPairs, setAllPairs] = useState(false);
+  const candidates = linkBatchCandidates(machines, writable, linksState, allPairs);
   const selectable = candidates.flatMap(({ machine, blocked }) =>
-    blocked === null && outcomes.get(machine.environmentId)?.kind !== "linked" ? [machine] : [],
+    blocked === null && (allPairs || outcomes.get(machine.environmentId)?.kind !== "linked")
+      ? [machine]
+      : [],
   );
   const chosen = selectable.filter((machine) => selected.has(machine.environmentId));
   const linkBack = useLinkBackOffers(
@@ -128,6 +134,7 @@ export function LinkSeveralEnvironmentsDialog({
   );
   const canLinkBack = (machine: { readonly environmentId: EnvironmentId }) =>
     linkBack.offerFor(machine.environmentId).kind === "offered";
+  const primary = linkBack.source;
   const backOffered = linkBack.source !== null && selectable.some(canLinkBack);
   const oneWayOnly = chosen.filter((machine) => !canLinkBack(machine)).length;
   const busy = linking.size > 0;
@@ -147,6 +154,7 @@ export function LinkSeveralEnvironmentsDialog({
       setOutcomes(NO_OUTCOMES);
       setAccess("approval-required");
       setAlsoLinkBack(false);
+      setAllPairs(false);
     }
   };
   const toggle = (id: EnvironmentId, checked: boolean) =>
@@ -156,10 +164,42 @@ export function LinkSeveralEnvironmentsDialog({
       else next.delete(id);
       return next;
     });
+  const togglePairs = (checked: boolean) => {
+    setAllPairs(checked);
+    setOutcomes(NO_OUTCOMES);
+    setSelected(batchSelection(machines, writable, linksState, selected, checked));
+  };
   const submit = async () => {
-    if (inFlight.current || chosen.length === 0) return;
+    if (inFlight.current || chosen.length === 0 || (allPairs && !primary?.urls.length)) return;
     inFlight.current = true;
     setLinking(new Set(chosen.map((machine) => machine.environmentId)));
+    if (allPairs && primary) {
+      try {
+        const results = await linkEveryPair({
+          source: primary,
+          machines: chosen,
+          access,
+          mint: mintPairingCodeOn,
+          ...peerLinkEnvironment.batchLinks(appAtomRegistry),
+          link: async (environmentId, input) => {
+            const result = await link({ environmentId, input });
+            return result._tag === "Success"
+              ? Result.succeed(result.value)
+              : Result.fail(squashAtomCommandFailure(result));
+          },
+        });
+        setOutcomes(results);
+        setSelected(
+          linkBatchSummary(results).failed.length > 0
+            ? new Set(chosen.map((machine) => machine.environmentId))
+            : NO_MACHINES,
+        );
+      } finally {
+        inFlight.current = false;
+        setLinking(NO_MACHINES);
+      }
+      return;
+    }
     const results = await runLinkBatch({
       machines: chosen,
       access,
@@ -293,7 +333,7 @@ export function LinkSeveralEnvironmentsDialog({
                   {candidates.map(({ machine, blocked }) => {
                     const id = machine.environmentId;
                     const outcome = outcomes.get(id);
-                    const available = blocked === null && outcome?.kind !== "linked";
+                    const available = blocked === null && (allPairs || outcome?.kind !== "linked");
                     const back = outcome?.kind === "linked" ? outcome.back : undefined;
                     const status = linking.has(id)
                       ? gt`Linking…`
@@ -392,8 +432,18 @@ export function LinkSeveralEnvironmentsDialog({
                   : null}
               </p>
             ) : null}
+            {primary?.urls.length ? (
+              <label className="flex cursor-pointer items-center gap-2.5 text-sm">
+                <Checkbox
+                  checked={allPairs}
+                  disabled={busy || linksState !== "loaded"}
+                  onCheckedChange={togglePairs}
+                />
+                {gt`Link every pair in both directions`}
+              </label>
+            ) : null}
             <LinkAccessPicker value={access} onChange={setAccess} disabled={busy} />
-            {backOffered && sourceLabel !== undefined ? (
+            {!allPairs && backOffered && sourceLabel !== undefined ? (
               <label className="flex cursor-pointer items-start gap-2.5 text-sm has-data-disabled:cursor-default">
                 <Checkbox
                   checked={alsoLinkBack}

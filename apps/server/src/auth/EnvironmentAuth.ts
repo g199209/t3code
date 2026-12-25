@@ -1686,7 +1686,7 @@ export const make = Effect.gen(function* () {
     sessions
       .issueWebSocketToken(session.sessionId, {
         ...(input?.use ? { audience: input.use } : {}),
-        ...(input?.use === "rpc" && session.proofKeyThumbprint
+        ...((input?.use === "rpc" || input?.use === "peer") && session.proofKeyThumbprint
           ? { proofKeyThumbprint: session.proofKeyThumbprint }
           : {}),
       })
@@ -1719,7 +1719,7 @@ export const make = Effect.gen(function* () {
           const session = yield* sessions
             .verifyWebSocketToken(websocketTicket)
             .pipe(mapSessionVerificationErrors, Effect.flatMap(rejectMcpClientAudience));
-          if (session.audience !== undefined && session.audience !== use) {
+          if ((use === "peer" || session.audience !== undefined) && session.audience !== use) {
             return yield* new ServerAuthInvalidCredentialError({
               diagnostic: `WebSocket ticket was issued for the ${session.audience} route.`,
             });
@@ -1758,6 +1758,7 @@ export const make = Effect.gen(function* () {
         }
       }
 
+      if (use === "peer") return yield* new ServerAuthMissingCredentialError({});
       return yield* authenticateRequest(request);
     });
 

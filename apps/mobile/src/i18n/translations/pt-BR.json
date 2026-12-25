@@ -5893,6 +5893,7 @@
   "9a39c49efb0558f8": ["Não foi possível verificar quais máquinas já estão vinculadas, então nenhuma pode ser escolhida: ", ["error"]],
   "ca4c9a2f87404e30": "Máquinas",
   "84612fadbee54841": "Vinculada",
+  "2231c70290276788": "Vincular cada par nos dois sentidos",
   "dbc792cc6573e39b": [["linked", "plural", { "one": [0, " máquina vinculada."], "other": [0, " máquinas vinculadas."] }]],
   "63f700e941af192e": [["linked"], " de ", ["total"], " vinculadas. As que falharam continuam selecionadas para você tentar de novo."],
   "d0b7b6ce548dcd16": [["count", "plural", { "one": ["Vincular ", 0, " máquina"], "other": ["Vincular ", 0, " máquinas"] }]],

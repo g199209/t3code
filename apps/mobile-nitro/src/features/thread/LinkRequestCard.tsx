@@ -1,3 +1,4 @@
+import * as PairingResult from "effect/Result";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   ANOTHER_ADDRESS,
@@ -30,7 +31,11 @@ import { renderRoot, Text, View, ViewController } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { relayEnvironmentDiscovery } from "../../state/cloud.ts";
-import { peerLinkEnvironment, useLinkableMachines } from "../../state/peerLinks.ts";
+import {
+  mintPairingCodeOn,
+  peerLinkEnvironment,
+  useLinkableMachines,
+} from "../../state/peerLinks.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
@@ -311,7 +316,17 @@ function LinkRequestSheet(props: {
     inFlight.current = true;
     setBusy(true);
     setError(null);
-    const input = prepareAnswer();
+    let input = prepareAnswer();
+    if (input?.answer.type === "link" && input.answer.environmentId) {
+      const code = await mintPairingCodeOn(input.answer.environmentId, access);
+      if (PairingResult.isFailure(code)) {
+        inFlight.current = false;
+        setBusy(false);
+        setError(linkRequestFailureMessage(code.failure, mNow));
+        return;
+      }
+      input = { ...input, answer: { ...input.answer, pairingCode: code.success } };
+    }
     const result =
       input === null
         ? null

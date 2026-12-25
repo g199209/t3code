@@ -237,6 +237,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   peerLinkPairingCodes: Schema.optionalKey(Schema.Boolean),
   /** Peer-link credentials carry a certificate for TLS over an HTTP forward. */
   peerLinkTls: Schema.optionalKey(Schema.Boolean),
+  peerLinkBridge: Schema.optionalKey(Schema.Boolean),
   /** Agent sign-ins on its T3 Connect address are approved on the hosted app, without a code. */
   mcpHostedApproval: Schema.optionalKey(Schema.Boolean),
   /** Server answers server.prepareTriage. */
