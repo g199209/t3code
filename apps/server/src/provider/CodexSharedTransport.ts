@@ -326,6 +326,7 @@ export const listSessions = Effect.fn("CodexSharedTransport.listSessions")(funct
     yield* client.notify("initialized", undefined);
     return yield* client.request("thread/list", {
       cwd: input.cwd,
+      archived: false,
       limit: 100,
       sortKey: "updated_at",
       ...(input.cursor === undefined ? {} : { cursor: input.cursor }),

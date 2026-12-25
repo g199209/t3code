@@ -197,14 +197,19 @@ it.effect(
             sessions:
               cwd === "/workspace/acp"
                 ? [
-                    "new",
-                    "pending",
-                    "complete",
-                    "ran",
-                    "archived",
-                    "owned-session",
-                    "cross-project",
-                  ].map(session)
+                    session("new"),
+                    {
+                      ...session("new"),
+                      title: "newer title",
+                      updatedAt: "2026-10-24T00:00:00.000Z",
+                    },
+                    session("pending"),
+                    session("complete"),
+                    session("ran"),
+                    session("archived"),
+                    session("owned-session"),
+                    session("cross-project"),
+                  ]
                 : [],
             nextCursor: null,
             canLoad: true,
@@ -320,6 +325,10 @@ it.effect(
             ["owned-session", owned, undefined],
             ["cross-project", crossProject, true],
           ],
+        );
+        assert.strictEqual(
+          listed.sessions.find(({ sessionId }) => sessionId === "new")?.title,
+          "newer title",
         );
 
         const imported = yield* acpSessions.importSession({
@@ -499,6 +508,137 @@ it.effect("reconnects an existing native session whose binding predates shared s
       const after = yield* projections.getThreadRecords(threadId, ["providerThreads"]);
       assert.isTrue(after.providerThreads[0]?.nativeMetadata?.sharedRuntime);
       assert.strictEqual(after.providerThreads[0]?.nativeThreadRef?.nativeId, nativeId);
+    }).pipe(Effect.provide(testLayer));
+  }).pipe(Effect.scoped),
+);
+
+it.effect("archives a shared binding when the native session is archived", () =>
+  Effect.gen(function* () {
+    const nativeId = "live-native-session";
+    const archivedNativeId = "archived-native-session";
+    const observedBoth = yield* Deferred.make<void>();
+    let observedLive = false;
+    let observedArchived = false;
+    const instance: ProviderInstance = {
+      ...makeAcpInstance({
+        listSessions: () => Effect.die("Already bound"),
+        deleteSession: () => Effect.die("unused"),
+        logout: () => Effect.die("unused"),
+        listProviders: () => Effect.die("unused"),
+        setProvider: () => Effect.die("unused"),
+        disableProvider: () => Effect.die("unused"),
+      }),
+      sharedNativeSessions: { listSessions: () => Effect.die("Already bound") },
+    };
+    type Runtime = Effect.Success<
+      ReturnType<ProviderSessionManager.ProviderSessionManagerV2["Service"]["open"]>
+    >;
+    const runtime = {
+      resumeThread: ({ providerThread }: Parameters<Runtime["resumeThread"]>[0]) =>
+        providerThread.nativeThreadRef?.nativeId === archivedNativeId
+          ? Effect.fail({ message: `session ${archivedNativeId} is archived` } as never)
+          : Effect.succeed(providerThread),
+      readThreadSnapshot: ({ providerThread }: Parameters<Runtime["readThreadSnapshot"]>[0]) =>
+        Effect.succeed({ providerThread, messages: [], runtimeRequests: [] }),
+    } as unknown as Pick<Runtime, "resumeThread" | "readThreadSnapshot">;
+
+    const baseLayer = makeMcpTestBaseLayer({ prefix: "t3-acp-shared-archived-" });
+    const depsLayer = Layer.mergeAll(
+      AcpRegistryRuntimeCoordinator.layer,
+      Layer.succeed(
+        ServerRuntimeStartup.ServerRuntimeStartup,
+        ServerRuntimeStartup.ServerRuntimeStartup.of({
+          awaitCommandReady: Effect.void,
+          markHttpListening: Effect.void,
+          enqueueCommand: (effect) => effect,
+        }),
+      ),
+      Layer.effect(
+        EventSink.EventSinkV2,
+        Effect.map(EventSink.EventSinkV2, (sink) =>
+          EventSink.EventSinkV2.of({
+            ...sink,
+            writeIfProviderThreadUnchanged: (input) =>
+              sink.writeIfProviderThreadUnchanged(input).pipe(
+                Effect.tap(
+                  Effect.gen(function* () {
+                    for (const event of input.events) {
+                      if (event.type !== "provider-thread.updated") continue;
+                      if (event.payload.status === "archived") observedArchived = true;
+                      else if (event.payload.status === "idle") observedLive = true;
+                    }
+                    if (observedLive && observedArchived) {
+                      yield* Deferred.succeed(observedBoth, undefined);
+                    }
+                  }),
+                ),
+              ),
+          }),
+        ),
+      ),
+      Layer.effect(
+        ProjectService.ProjectService,
+        Effect.map(ProjectService.ProjectService, (base) =>
+          ProjectService.ProjectService.of({
+            ...base,
+            getById: (id) =>
+              Effect.succeedSome({
+                id,
+                title: "ACP",
+                workspaceRoot: "/workspace/acp",
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt: "2026-10-23T00:00:00.000Z",
+                updatedAt: "2026-10-23T00:00:00.000Z",
+                deletedAt: null,
+              }),
+          }),
+        ),
+      ),
+      Layer.effect(
+        ProviderInstanceRegistry.ProviderInstanceRegistry,
+        Effect.map(ProviderInstanceRegistry.ProviderInstanceRegistry, (base) =>
+          ProviderInstanceRegistry.ProviderInstanceRegistry.of({
+            ...base,
+            getInstance: () => Effect.succeed(instance),
+            listInstances: Effect.succeed([instance]),
+          }),
+        ),
+      ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+      Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+        get: () => Effect.succeedNone,
+        open: () => Effect.succeed(runtime as unknown as Runtime),
+      }),
+      Layer.succeed(
+        AgentSessionImporter.AgentSessionImporter,
+        AgentSessionImporter.AgentSessionImporter.of({
+          importRecentAgentThreads: () => Effect.die("unused"),
+          importNativeHistory: () => Effect.die("unused"),
+          syncSharedHistory: () => Effect.void,
+        }),
+      ),
+    ).pipe(Layer.provideMerge(baseLayer));
+
+    const testLayer = AcpRegistrySessions.layer.pipe(Layer.provideMerge(depsLayer));
+    yield* Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const liveThreadId = yield* seedAcpThread("live-binding", {
+        imported: false,
+        ran: true,
+        nativeId,
+      });
+      const archivedThreadId = yield* seedAcpThread("archived-binding", {
+        imported: false,
+        ran: true,
+        nativeId: archivedNativeId,
+      });
+      const service = yield* AcpRegistrySessions.AcpRegistrySessions;
+      yield* Effect.raceFirst(service.watchSharedSessions, Deferred.await(observedBoth));
+
+      const live = yield* projections.getThreadRecords(liveThreadId, ["providerThreads"]);
+      assert.strictEqual(live.providerThreads[0]?.status, "idle");
+      const archived = yield* projections.getThreadRecords(archivedThreadId, ["providerThreads"]);
+      assert.strictEqual(archived.providerThreads[0]?.status, "archived");
     }).pipe(Effect.provide(testLayer));
   }).pipe(Effect.scoped),
 );
