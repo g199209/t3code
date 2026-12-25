@@ -24,6 +24,7 @@ import { resolveServerInstallation } from "../cli/invocation.ts";
 import { readAlwaysOn } from "../cloud/alwaysOn.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
+import * as PeerTls from "../peer/PeerTls.ts";
 import * as ServerConfig from "../config.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -187,6 +188,7 @@ const makeIdentity = Effect.gen(function* () {
 
 /** @public */
 export const make = Effect.gen(function* () {
+  const peerCertificate = yield* PeerTls.Certificate;
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig.ServerConfig;
   const identity = yield* ServerEnvironmentIdentity;
@@ -334,6 +336,7 @@ export const make = Effect.gen(function* () {
       runScopedThreadWait: true,
       mcpApprovalCodes: true,
       peerLinkPairingCodes: true,
+      peerLinkTls: peerCertificate !== undefined,
       mcpHostedApproval: true,
       shellThreadFamilies: true,
       shellOlderSettled: true,

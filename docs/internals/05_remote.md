@@ -25,6 +25,12 @@ A [peer link](../../apps/server/src/peer/PeerLinks.ts) lets one environment's ag
 by signing in to the target's `/mcp` as an ordinary OAuth client (`t3code-peer-link`). The receiving
 side lists and revokes it in Sharing & access like any other session, and owns its expiry/renewal.
 
+- **HomeLab HTTP forwards use TLS for known peers.** The authenticated pairing response carries
+  the target certificate with the one-use code. Both servers advertise `peerLinkTls`. The source
+  opens a fixed HTTP CONNECT tunnel to the target listener and verifies that certificate before
+  sending credentials. The listener terminates TLS locally and never forwards CONNECT elsewhere.
+  Store the certificate with the link token so calls and revocation use the same trust anchor.
+  An address or a public descriptor alone cannot establish that trust.
 - **Mode ceilings always narrow.** Forwarded calls carry the calling agent's modes in
   `T3-Mode-Limit`, which the receiving `/mcp` can only intersect downward with the link's approved
   access.

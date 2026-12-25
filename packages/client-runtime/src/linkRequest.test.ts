@@ -62,6 +62,7 @@ const presentation = (
   options: {
     readonly saved?: ReadonlyArray<string>;
     readonly reported?: ReadonlyArray<string>;
+    readonly peerTls?: boolean;
     readonly connected?: boolean;
   } = {},
 ): EnvironmentPresentation & { readonly environmentId: EnvironmentId } => {
@@ -100,7 +101,10 @@ const presentation = (
       options.reported === undefined
         ? null
         : ({
-            environment: { platform: { machine: "laptop" } },
+            environment: {
+              platform: { machine: "laptop" },
+              capabilities: { peerLinkTls: options.peerTls },
+            },
             directEndpoints: options.reported.map((httpBaseUrl) => ({
               kind: "tailnet",
               httpBaseUrl,
@@ -175,6 +179,54 @@ describe("linkedEnvironmentName", () => {
 });
 
 describe("linkableMachines", () => {
+  it("automatically mints for known LAN, SSH and WSL peers when both servers support TLS", () => {
+    const here = presentation("environment-here", "Here", { reported: [], peerTls: true });
+    const ssh = presentation("environment-ssh", "SSH", {
+      reported: ["http://127.0.0.1:3773"],
+      peerTls: true,
+    });
+    const wsl = presentation("environment-wsl", "WSL", {
+      reported: ["http://172.26.56.18:3774"],
+      peerTls: true,
+    });
+    const lan = presentation("environment-lan", "LAN", {
+      reported: [],
+      saved: ["http://192.168.1.23:3773", "http://localhost:3773"],
+      peerTls: true,
+    });
+    const input = {
+      environments: [here, ssh, wsl, lan],
+      threadEnvironmentId: here.environmentId,
+      links: [],
+      connect: new Map(),
+      desktopLanForwards: [
+        { environmentId: ssh.environmentId, url: "http://10.42.10.1:3774" },
+        { environmentId: wsl.environmentId, url: "http://10.42.10.1:3775" },
+      ],
+    };
+    const machines = linkableMachines(input);
+    expect(machines.map((machine) => machine.urls)).toEqual([
+      ["http://10.42.10.1:3774"],
+      ["http://10.42.10.1:3775"],
+      ["http://192.168.1.23:3773"],
+    ]);
+    for (const machine of machines) {
+      expect(
+        linkPairing({
+          machine,
+          needsAddress: machine.urls.length === 0,
+          prepared: true,
+          access: "granted",
+          mintFailed: false,
+          pasted: false,
+          pasteChosen: false,
+        }),
+      ).toEqual({ kind: "mint" });
+    }
+    const old = presentation("environment-here", "Here", { reported: [] });
+    expect(linkableMachines({ ...input, environments: [old, ssh] })[0]?.urls).toEqual([]);
+  });
+
   it("selects only encrypted routes for WSL and SSH peer credentials", () => {
     const wsl = presentation("environment-wsl", "WSL", {
       reported: ["http://172.26.56.18:3774", "https://wsl.example.com"],

@@ -199,6 +199,7 @@ import * as PrivateNetworkListener from "./environment/PrivateNetworkListener.ts
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
+import * as PeerTls from "./peer/PeerTls.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts";
 import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
@@ -419,6 +420,13 @@ const layerHttpServer = Layer.unwrap(
       privateNetworkOnly: config.privateNetworkOnly,
     });
     yield* ManagedLimits.closeTailscaleServeTo(policy, { host: bindHost, port: config.port });
+    const peerIdentity = yield* PeerTls.identity.pipe(
+      Effect.catch(() =>
+        Effect.logWarning("Peer TLS unavailable. LAN links are disabled.").pipe(
+          Effect.as(undefined),
+        ),
+      ),
+    );
     let httpServer: NodeHttp.Server | undefined;
     const layerListen = NodeHttpServer.layer(
       () => {
@@ -428,6 +436,7 @@ const layerHttpServer = Layer.unwrap(
           ),
           () => Ref.getUnsafe(migrationProgress.current),
         );
+        if (peerIdentity) PeerTls.attach(server, peerIdentity);
         httpServer = server;
         return server;
       },
@@ -449,12 +458,14 @@ const layerHttpServer = Layer.unwrap(
       : layerListen;
     return PrivateNetworkListener.layer(() => httpServer!).pipe(
       Layer.provideMerge(layerServe),
+      Layer.merge(Layer.succeed(PeerTls.Certificate, peerIdentity?.cert)),
       Layer.merge(SpawnWorker.layerServer),
       Layer.merge(layerFileSystem),
     );
   }),
 ).pipe(
   Layer.provide(ManagedPolicy.layer),
+  Layer.provide(ServerSecretStore.layer),
   // NodeHttpServer.layer also outputs NodeServices, whose spawner would shadow the wrapped one.
   (layer) => ProcessLauncher.layerServer.pipe(Layer.provideMerge(layer)),
 );

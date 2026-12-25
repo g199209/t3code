@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Exercise HTTP CONNECT on the actual listener.
+import * as NodeHttp from "node:http";
+import * as PeerTls from "./PeerTls.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import { type ExecutionEnvironmentDescriptor, OrchestratorMcpFailure } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
@@ -30,6 +33,7 @@ import * as PeerLinks from "./PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   descriptorOf,
+  layerEnvironmentAuth,
   layerLinkingEnvironment,
   servePeer,
   type ServedPeer,
@@ -323,6 +327,64 @@ const LOOPBACK = [{ address: "127.0.0.1", family: 4 }];
 
 /** The served peer's address under another host name, which the test's resolver decides. */
 const underName = (peer: ServedPeer, host: string) => peer.url.replace("127.0.0.1", host);
+
+it.live("authenticates a known HTTP forward over TLS and revokes the same MCP session", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const identity = yield* PeerTls.identity.pipe(
+        Effect.provide(layerEnvironmentAuth("t3-peer-tls-")),
+      );
+      const server = NodeHttp.createServer();
+      PeerTls.attach(server, identity);
+      const http = yield* Layer.build(
+        NodeHttpServer.layer(() => server, { host: "127.0.0.1", port: 0 }),
+      );
+      const b = yield* serveB(box).pipe(
+        Effect.provideContext(http),
+        Effect.provideService(PeerTls.Certificate, identity.cert),
+      );
+      const a = yield* makeA(laptop).pipe(
+        Effect.provideService(PeerNameLookup.Resolver, {
+          concurrent: 3,
+          lookup: () => Promise.resolve(LOOPBACK),
+        }),
+      );
+      const pairing = yield* b.auth.issuePairingCredential({
+        access: "auto",
+        purpose: "peer-link",
+      });
+      const url = underName(b, "desktop.lan");
+      const input = {
+        url,
+        expectedEnvironmentId: box.environmentId,
+        pairingCode: pairing.credential,
+        access: "auto" as const,
+      };
+      const untrusted = yield* a.links
+        .link({ ...input, pairingCode: PeerTls.unpack(pairing.credential).value })
+        .pipe(Effect.flip);
+      expect(untrusted.reason).toBe("unreachable");
+      const other = yield* PeerTls.identity.pipe(
+        Effect.provide(layerEnvironmentAuth("t3-peer-other-")),
+      );
+      const wrongIdentity = yield* a.links
+        .link({
+          ...input,
+          pairingCode: PeerTls.pack(PeerTls.unpack(pairing.credential).value, other.cert),
+        })
+        .pipe(Effect.flip);
+      expect(wrongIdentity.reason).toBe("unreachable");
+      expect(yield* Ref.get(b.probes)).toBe(0);
+      expect((yield* a.links.link(input)).urls).toEqual([url]);
+      expect((yield* a.links.list)[0]?.status).toBe("reachable");
+      expect(yield* probe(a)).toEqual({ caller: "T3 Code · Laptop", modes: "auto/default" });
+      expect((yield* a.links.link(input).pipe(Effect.flip)).reason).toBe("pairing_rejected");
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+      expect(yield* a.links.unlink(box.environmentId)).toEqual({ removed: true, endedThere: true });
+      expect(yield* linkedSessions(b)).toEqual([]);
+    }),
+  ),
+);
 
 /** One more link, listed under `label`, to an environment whose only address is `url`. */
 const linkAlso = (a: Effect.Success<ReturnType<typeof makeA>>, url: string, label: string) => a.sql`

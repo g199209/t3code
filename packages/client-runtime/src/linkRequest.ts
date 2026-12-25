@@ -120,12 +120,13 @@ export interface LinkableMachine {
 
 // Match PeerLinks.peerOrigin before selecting an address for a one-time code.
 // Loopback would identify the linking server itself.
-const canPairPeer = (url: string) => {
+const canPairPeer = (url: string, peerTls: boolean) => {
   const peer = parsedUrl(url);
   return (
     peer !== undefined &&
     !isLocalLoopbackHost(peer.hostname) &&
-    (peer.protocol === "https:" || (peer.protocol === "http:" && isTailnetHost(peer.hostname)))
+    (peer.protocol === "https:" ||
+      (peer.protocol === "http:" && (peerTls || isTailnetHost(peer.hostname))))
   );
 };
 
@@ -151,6 +152,11 @@ export function linkableMachines(input: {
   const forwarded = new Map(
     input.desktopLanForwards?.map(({ environmentId, url }) => [environmentId, url]),
   );
+  const sourceSupportsTls =
+    input.threadEnvironmentId === null ||
+    input.environments.find(
+      (environment) => environment.environmentId === input.threadEnvironmentId,
+    )?.serverConfig?.environment.capabilities?.peerLinkTls === true;
   const saved = input.environments
     .filter((environment) => environment.environmentId !== input.threadEnvironmentId)
     .map((environment) => {
@@ -163,6 +169,10 @@ export function linkableMachines(input: {
       });
       const connect = input.connect.get(environment.environmentId)?.environment.endpoint;
       const hubUrl = forwarded.get(environment.environmentId);
+      const peerTls =
+        sourceSupportsTls &&
+        environment.serverConfig?.environment.capabilities?.peerLinkTls === true;
+      const usable = (url: string) => canPairPeer(url, peerTls);
       return {
         environmentId: environment.environmentId,
         label: environment.entry.target.label,
@@ -172,14 +182,14 @@ export function linkableMachines(input: {
         linked: linkedIds.has(environment.environmentId),
         saved: { enabled: environment.entry.enabled, connection: environment.connection },
         urls:
-          hubUrl === undefined || !canPairPeer(hubUrl)
+          hubUrl === undefined || !usable(hubUrl)
             ? [
                 ...new Set([
                   ...reported,
                   ...routes,
                   ...(connect === undefined ? [] : [connect.httpBaseUrl]),
                 ]),
-              ].filter(canPairPeer)
+              ].filter(usable)
             : [hubUrl],
       };
     });
@@ -202,7 +212,7 @@ export function linkableMachines(input: {
         connectOnly: true,
         linked: linkedIds.has(environment.environmentId),
         saved: null,
-        urls: [environment.endpoint.httpBaseUrl].filter(canPairPeer),
+        urls: [environment.endpoint.httpBaseUrl].filter((url) => canPairPeer(url, false)),
       };
     });
   return [...saved, ...connectOnly];

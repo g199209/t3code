@@ -48,6 +48,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerConfig from "../config.ts";
 import * as EnvironmentAuthPolicy from "./EnvironmentAuthPolicy.ts";
 import * as PairingGrantStore from "./PairingGrantStore.ts";
+import * as PeerTls from "../peer/PeerTls.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { REUSABLE_DEV_SESSION_EXPIRES_AT, resolveReusableDevAuth } from "./ReusableDevAuth.ts";
@@ -884,6 +885,7 @@ export const make = Effect.gen(function* () {
   const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
   const sessions = yield* SessionStore.SessionStore;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
+  const peerCertificate = yield* PeerTls.Certificate;
   const digest = yield* Digest.Digest;
   const descriptor = yield* policy.getDescriptor();
   const config = yield* ServerConfig.ServerConfig;
@@ -1564,7 +1566,9 @@ export const make = Effect.gen(function* () {
     return {
       ...toPairingCredential(issued),
       ...(input?.access ? { access: input.access } : {}),
-      ...(input?.access && input.purpose === "peer-link" ? { purpose: input.purpose } : {}),
+      ...(input?.access && input.purpose === "peer-link"
+        ? { purpose: input.purpose, credential: PeerTls.pack(issued.credential, peerCertificate) }
+        : {}),
     };
   }) as EnvironmentAuth["Service"]["issuePairingCredential"];
 
@@ -1861,7 +1865,7 @@ export const make = Effect.gen(function* () {
     access,
     peerLink = false,
   ) =>
-    resolveBootstrapGrant(code.trim(), {
+    resolveBootstrapGrant(peerLink ? PeerTls.unpack(code.trim()).value : code.trim(), {
       requiredScopes: mcpClientScopes(access),
       allowedSubject: `${peerLink ? PEER_LINK_PAIRING_SUBJECT_PREFIX : MCP_APPROVAL_SUBJECT_PREFIX}${access}`,
     }).pipe(

@@ -47,6 +47,7 @@ const layerHere = Layer.succeed(
 );
 
 const layerFixedPeerLink = (
+  httpClient: HttpClient.HttpClient,
   box: ReturnType<typeof descriptorOf>,
   overrides: Partial<PeerLinks.PeerLinks["Service"]> = {},
 ) =>
@@ -73,6 +74,7 @@ const layerFixedPeerLink = (
           },
           url: "https://peer.example",
           token: "fixture",
+          httpClient,
           capabilities: box.capabilities,
         }),
       recordOutcome: () => Effect.void,
@@ -89,13 +91,7 @@ const probeThrough = Effect.fn(function* (
   const box = descriptorOf("environment-box", "Box");
   const context = yield* Layer.build(
     PeerMcpClient.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.succeed(HttpClient.HttpClient, http),
-          layerHere,
-          layerFixedPeerLink(box, links),
-        ),
-      ),
+      Layer.provide(Layer.mergeAll(layerHere, layerFixedPeerLink(http, box, links))),
     ),
   );
   return Context.get(context, PeerMcpClient.PeerMcpClient).call({
