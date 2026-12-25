@@ -55,6 +55,12 @@ export function isConversationHistoryItem(item: Pick<OrchestrationV2TurnItem, "t
   return !["command_execution", "reasoning", "file_change", "dynamic_tool"].includes(item.type);
 }
 
+export function isConversationMessageTurnItem(
+  item: Pick<OrchestrationV2TurnItem, "type">,
+): boolean {
+  return item.type === "user_message" || item.type === "assistant_message";
+}
+
 /**
  * A jump to an entry far back loads every row on the way, and the client shows none of
  * them until the entry arrives. Its pages are bounded by size alone, since each extra
@@ -181,11 +187,13 @@ export type BoundedProjectionResult = {
   readonly historyGapCursor?: string;
 };
 
-/** The newest user turn's prompt, read apart from a window that starts after it. */
+/** The newest user turn's prompt (or fallback conversation message), read apart from a window that starts after it. */
 export type DetachedPrompt = {
   readonly item: OrchestrationV2TurnItem;
   /** Rows come before the prompt. */
   readonly hasEarlier: boolean;
+  /** Allows attaching the latest earlier conversation message across runs when the opening window has no messages. */
+  readonly crossTurn?: boolean | undefined;
 };
 
 export class InvalidThreadHistoryCursorError extends Schema.TaggedError<InvalidThreadHistoryCursorError>()(
@@ -1420,6 +1428,8 @@ export function buildBoundedThreadProjection(input: {
   readonly pruneOffWindowMessages?: boolean | undefined;
   /** Leads the window when the window has no user turn of its own. */
   readonly detachedPrompt?: DetachedPrompt | undefined;
+  /** Allow attaching the newest earlier local conversation message when byte trimming drops all messages. */
+  readonly detachConversationFallback?: boolean | undefined;
 }): BoundedProjectionResult {
   const policy = input.policy ?? THREAD_HISTORY_PAGE_POLICY;
   const threadId = input.projection.thread.id;
@@ -1491,18 +1501,68 @@ export function buildBoundedThreadProjection(input: {
       policy: { ...windowPolicy, maxEncodedBytes },
       rowEncodedBytes,
     });
-  const withPrompt = selectRecent(windowPolicy.maxEncodedBytes);
+  let effectiveDetachedPrompt = input.detachedPrompt;
+  let effectivePromptRow = promptRow;
+  let effectivePromptBytes = promptBytes;
+  let recent: SelectTimelinePageResult;
+  if (effectiveDetachedPrompt === undefined) {
+    recent = selectRecent(windowBudget);
+    if (
+      input.detachConversationFallback === true &&
+      recent.hasMoreHistory &&
+      !recent.items.some((row) => isConversationMessageTurnItem(row.item))
+    ) {
+      const oldest = recent.items[0];
+      const oldestIndex =
+        oldest === undefined
+          ? -1
+          : controlProjection.visibleTurnItems.findIndex(
+              (row) =>
+                row.sourceThreadId === oldest.sourceThreadId &&
+                row.sourceItemId === oldest.sourceItemId,
+            );
+      for (let index = oldestIndex - 1; index >= 0; index -= 1) {
+        const candidate = controlProjection.visibleTurnItems[index]!;
+        if (
+          candidate.visibility !== "local" ||
+          !isConversationMessageTurnItem(candidate.item) ||
+          (candidate.item.type === "assistant_message" &&
+            candidate.item.text.trim().length === 0 &&
+            (candidate.item.attachments?.length ?? 0) === 0)
+        ) {
+          continue;
+        }
+        const candidateBytes = rowEncodedBytes(candidate);
+        if (candidateBytes <= THREAD_HISTORY_DETACHED_PROMPT_MAX_BYTES) {
+          effectiveDetachedPrompt = {
+            item: candidate.item,
+            hasEarlier: index > 0,
+            crossTurn: true,
+          };
+          effectivePromptRow = detachedPromptRow(effectiveDetachedPrompt, threadId);
+          effectivePromptBytes = candidateBytes;
+        }
+        break;
+      }
+    }
+  } else {
+    recent = selectRecent(windowPolicy.maxEncodedBytes);
+  }
+  if (effectiveDetachedPrompt !== undefined && input.detachedPrompt === undefined) {
+    recent = selectRecent(Math.max(windowBudget - effectivePromptBytes, 0));
+  }
   // The selector always admits the newest row; when that row alone leaves no room, the prompt
   // stays behind the top cursor and the window keeps the whole budget.
   const promptFits =
-    promptRow !== undefined &&
-    withPrompt.items.reduce((total, row) => total + rowEncodedBytes(row), 0) + promptBytes <=
+    effectivePromptRow !== undefined &&
+    recent.items.reduce((total, row) => total + rowEncodedBytes(row), 0) + effectivePromptBytes <=
       windowBudget;
-  const recent = promptFits || promptRow === undefined ? withPrompt : selectRecent(windowBudget);
+  const boundedRecent =
+    promptFits || effectivePromptRow === undefined ? recent : selectRecent(windowBudget);
   const window = withDetachedPrompt(
-    recent,
-    promptFits ? input.detachedPrompt : undefined,
-    promptRow,
+    boundedRecent,
+    promptFits ? effectiveDetachedPrompt : undefined,
+    effectivePromptRow,
     threadId,
     input.snapshotSequence,
   );
@@ -1610,8 +1670,10 @@ function withDetachedPrompt(
     oldest === undefined ||
     oldest.visibility !== "local" ||
     prompt.item.ordinal >= oldest.item.ordinal ||
-    windowRunId !== prompt.item.runId ||
-    window.items.some((row) => isThreadHistoryUserTurn(row.item))
+    (prompt.crossTurn === true
+      ? window.items.some((row) => isConversationMessageTurnItem(row.item))
+      : windowRunId !== prompt.item.runId ||
+        window.items.some((row) => isThreadHistoryUserTurn(row.item)))
   ) {
     return window;
   }

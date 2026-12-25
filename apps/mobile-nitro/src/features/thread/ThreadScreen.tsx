@@ -35,6 +35,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-execution";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
+  THREAD_HISTORY_MAX_UNDERFILL_AUTO_LOADS,
   threadErrorText,
 } from "@t3tools/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
@@ -1570,6 +1571,10 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const { expandedRuns, failedAnchorsByRun } = foldExpansionState;
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set());
   const [expandedRows, setExpandedRows] = useState<ReadonlySet<string>>(new Set());
+  const underfillAutoLoadRef = useRef<{ threadKey: string; attempts: number }>({
+    threadKey: "",
+    attempts: 0,
+  });
   // Latched from the first rows: the user message the thread opens at, or null for its end.
   const [openAnchorKey, setOpenAnchorKey] = useState<string | null | undefined>(() =>
     openAtLastUserMessage ? undefined : null,
@@ -1930,6 +1935,34 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       rows.replaceData(listed);
     }
     schedulePrewarm();
+    const threadKey = scopedThreadKey({ environmentId, threadId });
+    if (underfillAutoLoadRef.current.threadKey !== threadKey) {
+      underfillAutoLoadRef.current = { threadKey, attempts: 0 };
+    }
+    const hasConversationRows = listed.some(
+      (item) =>
+        item.type === "user-message" ||
+        item.type === "assistant-message" ||
+        item.type === "sent-message" ||
+        item.type === "pendingGuest",
+    );
+    if (
+      hasMoreHistory &&
+      !historyLoading &&
+      historyError === null &&
+      !syncingMessages &&
+      !hasConversationRows &&
+      underfillAutoLoadRef.current.attempts < THREAD_HISTORY_MAX_UNDERFILL_AUTO_LOADS
+    ) {
+      underfillAutoLoadRef.current = {
+        threadKey,
+        attempts: underfillAutoLoadRef.current.attempts + 1,
+      };
+      void runAtomCommand(appAtomRegistry, threadEnvironment.loadEarlierHistory, {
+        environmentId,
+        input: { threadId },
+      });
+    }
     return () => {
       cancelled = true;
       if (prewarmTimer !== undefined) clearTimeout(prewarmTimer);

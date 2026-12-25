@@ -1225,12 +1225,17 @@ const ConversationTimeline = memo(function ConversationTimeline({
     const listState = listRef.current?.getState?.();
     const scrollNode = listRef.current?.getScrollableNode();
     if (!listState || !scrollNode || listState.data !== rows) return;
+    const hasConversationRows = rows.some(
+      (row) =>
+        (row.kind === "message" && row.message.role !== "system") || row.kind === "sent-message",
+    );
     const viewport: ThreadHistoryAutoLoadViewport = {
       scrollOffset: scrollNode.scrollTop,
       viewportSize: scrollNode.clientHeight,
       contentSize: scrollNode.scrollHeight,
       timestampMs: performance.now(),
       suppressed: historyAutoLoadSuppressed,
+      hasConversationRows,
     };
     const gaps: ThreadHistoryAutoLoadGap[] = [];
     if (gapSeamsByRow.size > 0 && historyControls?.onLoadGap) {
@@ -1396,6 +1401,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
       if (historyAutoLoadRef.current.phase === "settling") {
         cancelAutoLoadSettleFrame();
         dispatchHistoryAutoLoad("layout-settled");
+      } else if (historyAutoLoadRef.current.phase === "idle" && historyControls?.hasMoreHistory) {
+        dispatchHistoryAutoLoad("sync");
       }
     }
     handleScroll();

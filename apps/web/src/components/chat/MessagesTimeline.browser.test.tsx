@@ -2210,6 +2210,31 @@ describe("MessagesTimeline thread find", () => {
     });
     expect(scroller.scrollTop).toBeGreaterThan(0);
   });
+  it("auto-loads earlier turns on open when the timeline has no conversation rows and cannot scroll", async () => {
+    setup();
+    const onLoadEarlier = vi.fn();
+    await using screen = await renderElement(
+      <div style={{ height: 480, width: 720 }}>
+        <MessagesTimeline
+          {...baseProps()}
+          routeThreadKey="environment-local:thread-underfilled-auto-top"
+          timelineEntries={[]}
+          isWorking
+          activeTurnStartedAt="2026-01-01T00:00:00.000Z"
+          historyControls={{
+            hasMoreHistory: true,
+            loading: false,
+            error: null,
+            onLoadEarlier,
+          }}
+        />
+      </div>,
+    );
+    await vi.waitFor(() => {
+      expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.container.querySelector(".messages-timeline-scroll")).not.toBeNull();
+  });
   it("prefetches a detached history gap when scrolling down toward it", async () => {
     setup();
     const entries = Array.from({ length: 16 }, (_, index) =>

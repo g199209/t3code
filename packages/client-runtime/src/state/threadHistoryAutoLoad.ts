@@ -26,6 +26,8 @@ export interface ThreadHistoryAutoLoadViewport {
   readonly timestampMs: number;
   /** True during initial positioning, thread-switch restore, find navigation, or citation jumps. */
   readonly suppressed: boolean;
+  /** False when the rendered timeline has no visible conversation messages (only folded work/activity). */
+  readonly hasConversationRows?: boolean;
 }
 
 export interface ThreadHistoryScrollSample {
@@ -40,6 +42,7 @@ export type ThreadHistoryAutoLoadState =
   | {
       readonly phase: "idle";
       readonly lastScroll: ThreadHistoryScrollSample | null;
+      readonly underfillLoads?: number;
     }
   | {
       readonly phase: "requesting";
@@ -50,6 +53,7 @@ export type ThreadHistoryAutoLoadState =
       readonly boundarySignature: string;
       readonly startedAtMs: number;
       readonly lastScroll: ThreadHistoryScrollSample | null;
+      readonly underfillLoads?: number;
     }
   | {
       readonly phase: "loading";
@@ -59,6 +63,7 @@ export type ThreadHistoryAutoLoadState =
       readonly consecutiveLoads: number;
       readonly boundarySignature: string;
       readonly lastScroll: ThreadHistoryScrollSample | null;
+      readonly underfillLoads?: number;
     }
   | {
       readonly phase: "settling";
@@ -68,10 +73,12 @@ export type ThreadHistoryAutoLoadState =
       readonly boundarySignature: string;
       readonly startedAtMs: number;
       readonly lastScroll: ThreadHistoryScrollSample | null;
+      readonly underfillLoads?: number;
     }
   | {
       readonly phase: "paused-error";
       readonly lastScroll: ThreadHistoryScrollSample | null;
+      readonly underfillLoads?: number;
     };
 
 export type ThreadHistoryAutoLoadEvent =
@@ -114,6 +121,7 @@ const THREAD_HISTORY_MAX_PREFETCH_DISTANCE_PX = 2_400;
 const THREAD_HISTORY_MAX_SCROLL_PREFETCH_RATIO = 0.65;
 const THREAD_HISTORY_VELOCITY_LOOKAHEAD_SECONDS = 0.6;
 export const THREAD_HISTORY_MAX_CONSECUTIVE_AUTO_LOADS = 4;
+export const THREAD_HISTORY_MAX_UNDERFILL_AUTO_LOADS = 3;
 export const THREAD_HISTORY_LOAD_START_TIMEOUT_MS = 1_500;
 export const THREAD_HISTORY_SETTLE_TIMEOUT_MS = 500;
 
@@ -281,24 +289,54 @@ function pickAutoLoadTarget(input: {
   return bestGap === null ? null : { kind: "gap", seamItemId: bestGap.seamItemId };
 }
 
+function underfillLoadsOf(state: ThreadHistoryAutoLoadState): number {
+  return state.underfillLoads ?? 0;
+}
+
+function withUnderfillLoads(count: number): { readonly underfillLoads?: number } {
+  return count > 0 ? { underfillLoads: count } : {};
+}
+
+function isViewportUnderfilled(viewport: ThreadHistoryAutoLoadViewport): boolean {
+  if (viewport.viewportSize <= 0) return false;
+  if (viewport.hasConversationRows === false) return true;
+  return (
+    viewport.contentSize > 0 &&
+    viewport.contentSize <= viewport.viewportSize + SCROLL_DELTA_EPSILON_PX
+  );
+}
+
+function pickUnderfillTarget(
+  viewport: ThreadHistoryAutoLoadViewport,
+  boundary: ThreadHistoryAutoLoadBoundary,
+): ThreadHistoryAutoLoadTarget | null {
+  if (!boundary.hasMoreHistory || !isViewportUnderfilled(viewport)) return null;
+  return { kind: "top" };
+}
+
 function startRequesting(input: {
   readonly target: ThreadHistoryAutoLoadTarget;
   readonly direction: ThreadHistoryAutoLoadDirection;
+  readonly continueDirection?: ThreadHistoryAutoLoadDirection | null;
   readonly consecutiveLoads: number;
+  readonly underfillLoads?: number;
   readonly boundary: ThreadHistoryAutoLoadBoundary;
   readonly viewport: ThreadHistoryAutoLoadViewport;
   readonly lastScroll: ThreadHistoryScrollSample | null;
 }): ThreadHistoryAutoLoadTransition {
+  const underfillLoads = input.underfillLoads ?? 0;
   return {
     state: {
       phase: "requesting",
       target: input.target,
       direction: input.direction,
-      continueDirection: input.direction,
+      continueDirection:
+        input.continueDirection === undefined ? input.direction : input.continueDirection,
       consecutiveLoads: input.consecutiveLoads,
       boundarySignature: threadHistoryAutoLoadSignature(input.boundary),
       startedAtMs: input.viewport.timestampMs,
       lastScroll: input.lastScroll,
+      ...withUnderfillLoads(underfillLoads),
     },
     effect: { type: "load", target: input.target },
   };
@@ -317,13 +355,18 @@ export function transitionThreadHistoryAutoLoad(
     return { state, effect: null };
   }
 
+  const underfillLoads = underfillLoadsOf(state);
+
   if (boundary.error !== null) {
     const sample = viewport.suppressed
       ? null
       : event.type === "scroll" || event.type === "layout-settled"
         ? makeStillSample(viewport)
         : state.lastScroll;
-    return { state: { phase: "paused-error", lastScroll: sample }, effect: null };
+    return {
+      state: { phase: "paused-error", lastScroll: sample, ...withUnderfillLoads(underfillLoads) },
+      effect: null,
+    };
   }
 
   if (state.phase === "paused-error") {
@@ -332,7 +375,10 @@ export function transitionThreadHistoryAutoLoad(
       : event.type === "scroll" || event.type === "layout-settled"
         ? makeStillSample(viewport)
         : state.lastScroll;
-    return { state: { phase: "idle", lastScroll: sample }, effect: null };
+    return {
+      state: { phase: "idle", lastScroll: sample, ...withUnderfillLoads(underfillLoads) },
+      effect: null,
+    };
   }
 
   if (state.phase === "requesting") {
@@ -363,6 +409,7 @@ export function transitionThreadHistoryAutoLoad(
           consecutiveLoads: state.consecutiveLoads,
           boundarySignature: state.boundarySignature,
           lastScroll: nextScroll,
+          ...withUnderfillLoads(underfillLoads),
         },
         effect: null,
       };
@@ -377,14 +424,20 @@ export function transitionThreadHistoryAutoLoad(
           boundarySignature: state.boundarySignature,
           startedAtMs: viewport.timestampMs,
           lastScroll: nextScroll,
+          ...withUnderfillLoads(underfillLoads),
         },
         effect: null,
       };
     }
     if (viewport.timestampMs - state.startedAtMs >= THREAD_HISTORY_LOAD_START_TIMEOUT_MS) {
+      const recoveredUnderfillLoads =
+        state.continueDirection === null && underfillLoads > 0
+          ? THREAD_HISTORY_MAX_UNDERFILL_AUTO_LOADS
+          : underfillLoads;
       const recovered: ThreadHistoryAutoLoadState = {
         phase: "idle",
         lastScroll: viewport.suppressed ? null : state.lastScroll,
+        ...withUnderfillLoads(recoveredUnderfillLoads),
       };
       return event.type === "scroll" || event.type === "intent-up"
         ? transitionThreadHistoryAutoLoad(recovered, event)
@@ -424,11 +477,15 @@ export function transitionThreadHistoryAutoLoad(
           boundarySignature: state.boundarySignature,
           startedAtMs: viewport.timestampMs,
           lastScroll: nextScroll,
+          ...withUnderfillLoads(underfillLoads),
         },
         effect: null,
       };
     }
-    return { state: { phase: "idle", lastScroll: nextScroll }, effect: null };
+    return {
+      state: { phase: "idle", lastScroll: nextScroll, ...withUnderfillLoads(underfillLoads) },
+      effect: null,
+    };
   }
 
   if (state.phase === "settling") {
@@ -439,6 +496,7 @@ export function transitionThreadHistoryAutoLoad(
       const recovered: ThreadHistoryAutoLoadState = {
         phase: "idle",
         lastScroll: viewport.suppressed ? null : state.lastScroll,
+        ...withUnderfillLoads(underfillLoads),
       };
       return event.type === "scroll" || event.type === "intent-up"
         ? transitionThreadHistoryAutoLoad(recovered, event)
@@ -468,14 +526,41 @@ export function transitionThreadHistoryAutoLoad(
     }
     const settledScroll = viewport.suppressed ? null : makeStillSample(viewport);
     const signature = threadHistoryAutoLoadSignature(boundary);
+    if (viewport.suppressed || boundary.loading) {
+      return {
+        state: { phase: "idle", lastScroll: settledScroll, ...withUnderfillLoads(underfillLoads) },
+        effect: null,
+      };
+    }
+    if (state.continueDirection === null) {
+      if (underfillLoads > 0 && underfillLoads < THREAD_HISTORY_MAX_UNDERFILL_AUTO_LOADS) {
+        const underfillTarget = pickUnderfillTarget(viewport, boundary);
+        if (underfillTarget !== null) {
+          return startRequesting({
+            target: underfillTarget,
+            direction: "up",
+            continueDirection: null,
+            consecutiveLoads: state.consecutiveLoads + 1,
+            underfillLoads: underfillLoads + 1,
+            boundary,
+            viewport,
+            lastScroll: settledScroll,
+          });
+        }
+      }
+      return {
+        state: { phase: "idle", lastScroll: settledScroll, ...withUnderfillLoads(underfillLoads) },
+        effect: null,
+      };
+    }
     if (
-      viewport.suppressed ||
-      boundary.loading ||
-      state.continueDirection === null ||
       signature === state.boundarySignature ||
       state.consecutiveLoads >= THREAD_HISTORY_MAX_CONSECUTIVE_AUTO_LOADS
     ) {
-      return { state: { phase: "idle", lastScroll: settledScroll }, effect: null };
+      return {
+        state: { phase: "idle", lastScroll: settledScroll, ...withUnderfillLoads(underfillLoads) },
+        effect: null,
+      };
     }
     const maxScrollOffset = Math.max(0, viewport.contentSize - viewport.viewportSize);
     const prefetchDistance = resolveThreadHistoryPrefetchDistance(
@@ -495,12 +580,16 @@ export function transitionThreadHistoryAutoLoad(
       topDistanceOverride: continuationTopDistance,
     });
     if (target === null) {
-      return { state: { phase: "idle", lastScroll: settledScroll }, effect: null };
+      return {
+        state: { phase: "idle", lastScroll: settledScroll, ...withUnderfillLoads(underfillLoads) },
+        effect: null,
+      };
     }
     return startRequesting({
       target,
       direction: state.continueDirection,
       consecutiveLoads: state.consecutiveLoads + 1,
+      underfillLoads,
       boundary,
       viewport,
       lastScroll: settledScroll,
@@ -509,24 +598,43 @@ export function transitionThreadHistoryAutoLoad(
 
   // phase === "idle"
   if (viewport.suppressed) {
-    return { state: { phase: "idle", lastScroll: null }, effect: null };
-  }
-
-  if (event.type === "layout-settled") {
     return {
-      state: { phase: "idle", lastScroll: makeStillSample(viewport) },
+      state: { phase: "idle", lastScroll: null, ...withUnderfillLoads(underfillLoads) },
       effect: null,
     };
   }
 
-  if (event.type === "sync") {
-    if (state.lastScroll === null) {
-      return { state: { phase: "idle", lastScroll: makeStillSample(viewport) }, effect: null };
+  if (event.type === "layout-settled" || event.type === "sync") {
+    const nextSample =
+      event.type === "layout-settled"
+        ? makeStillSample(viewport)
+        : state.lastScroll === null
+          ? makeStillSample(viewport)
+          : state.lastScroll.contentSize !== viewport.contentSize
+            ? null
+            : state.lastScroll;
+    if (!boundary.loading && underfillLoads < THREAD_HISTORY_MAX_UNDERFILL_AUTO_LOADS) {
+      const underfillTarget = pickUnderfillTarget(viewport, boundary);
+      if (underfillTarget !== null) {
+        return startRequesting({
+          target: underfillTarget,
+          direction: "up",
+          continueDirection: null,
+          consecutiveLoads: 1,
+          underfillLoads: underfillLoads + 1,
+          boundary,
+          viewport,
+          lastScroll: nextSample,
+        });
+      }
     }
-    if (state.lastScroll.contentSize !== viewport.contentSize) {
-      return { state: { phase: "idle", lastScroll: null }, effect: null };
+    if (event.type === "sync" && nextSample === state.lastScroll) {
+      return { state, effect: null };
     }
-    return { state, effect: null };
+    return {
+      state: { phase: "idle", lastScroll: nextSample, ...withUnderfillLoads(underfillLoads) },
+      effect: null,
+    };
   }
 
   if (boundary.loading) {
@@ -534,7 +642,10 @@ export function transitionThreadHistoryAutoLoad(
       event.type === "scroll"
         ? advanceScrollSample(state.lastScroll, viewport).sample
         : makeStillSample(viewport);
-    return { state: { phase: "idle", lastScroll: sample }, effect: null };
+    return {
+      state: { phase: "idle", lastScroll: sample, ...withUnderfillLoads(underfillLoads) },
+      effect: null,
+    };
   }
 
   if (event.type === "intent-up") {
@@ -547,12 +658,16 @@ export function transitionThreadHistoryAutoLoad(
       prefetchDistance,
     });
     if (target === null) {
-      return { state: { phase: "idle", lastScroll: sample }, effect: null };
+      return {
+        state: { phase: "idle", lastScroll: sample, ...withUnderfillLoads(underfillLoads) },
+        effect: null,
+      };
     }
     return startRequesting({
       target,
       direction: "up",
       consecutiveLoads: 1,
+      underfillLoads,
       boundary,
       viewport,
       lastScroll: sample,
@@ -562,7 +677,10 @@ export function transitionThreadHistoryAutoLoad(
   // event.type === "scroll"
   const { sample, direction } = advanceScrollSample(state.lastScroll, viewport);
   if (direction === null) {
-    return { state: { phase: "idle", lastScroll: sample }, effect: null };
+    return {
+      state: { phase: "idle", lastScroll: sample, ...withUnderfillLoads(underfillLoads) },
+      effect: null,
+    };
   }
   const speed =
     direction === "up"
@@ -582,12 +700,16 @@ export function transitionThreadHistoryAutoLoad(
     prefetchDistance,
   });
   if (target === null) {
-    return { state: { phase: "idle", lastScroll: sample }, effect: null };
+    return {
+      state: { phase: "idle", lastScroll: sample, ...withUnderfillLoads(underfillLoads) },
+      effect: null,
+    };
   }
   return startRequesting({
     target,
     direction,
     consecutiveLoads: 1,
+    underfillLoads,
     boundary,
     viewport,
     lastScroll: sample,

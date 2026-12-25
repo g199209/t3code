@@ -178,6 +178,56 @@ describe("threadHistoryPaging", () => {
     expect(crowded.historyGapCursor).toBeUndefined();
   });
 
+  it("attaches a cross-turn fallback conversation message only when the opening window has no messages", () => {
+    const earlierRun = RunId.make("run:earlier");
+    const liveRun = RunId.make("run:live");
+    const earlierReply: OrchestrationV2ProjectedTurnItem = {
+      ...makeRow(2),
+      item: {
+        ...makeRow(2).item,
+        runId: earlierRun,
+        type: "assistant_message",
+        messageId: MessageId.make("reply-2"),
+        text: "Phase 3 passed.",
+        streaming: false,
+      } as OrchestrationV2TurnItem,
+    };
+    const liveWork = [
+      { ...makeRow(10), item: { ...makeRow(10).item, runId: liveRun } },
+      { ...makeRow(11), item: { ...makeRow(11).item, runId: liveRun } },
+    ];
+    const bounded = buildBoundedThreadProjection({
+      projection: makeProjection(liveWork),
+      snapshotSequence: 12,
+      detachedPrompt: { item: earlierReply.item, hasEarlier: true, crossTurn: true },
+    });
+    expect(bounded.projection.visibleTurnItems[0]?.sourceItemId).toBe(earlierReply.sourceItemId);
+    expect(bounded.hasMoreHistory).toBe(true);
+    expect(bounded.historyGapCursor).toBeDefined();
+
+    const liveWithMessage: OrchestrationV2ProjectedTurnItem[] = [
+      ...liveWork,
+      {
+        ...makeRow(12),
+        item: {
+          ...makeRow(12).item,
+          runId: liveRun,
+          type: "assistant_message",
+          messageId: MessageId.make("reply-12"),
+          text: "Live reply",
+          streaming: false,
+        } as OrchestrationV2TurnItem,
+      },
+    ];
+    const skipped = buildBoundedThreadProjection({
+      projection: makeProjection(liveWithMessage),
+      snapshotSequence: 13,
+      detachedPrompt: { item: earlierReply.item, hasEarlier: true, crossTurn: true },
+    });
+    expect(skipped.projection.visibleTurnItems[0]?.sourceItemId).toBe(liveWork[0]!.sourceItemId);
+    expect(skipped.historyGapCursor).toBeUndefined();
+  });
+
   it("defers completed work above 150 items and keeps conversation and persistent rows", () => {
     const work = Array.from({ length: 151 }, (_, index) => {
       const row = makeRow(index);

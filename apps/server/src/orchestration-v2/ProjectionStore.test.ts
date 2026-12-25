@@ -4455,6 +4455,384 @@ it.effect("a long turn a notification started keeps an earlier prompt out of its
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "attaches the latest earlier conversation message when a notification-woken run fills the opening window with work items",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const at = DateTime.makeUnsafe(Date.UTC(2026, 11, 11, 12));
+      const threadId = ThreadId.make("thread:work-only-window");
+      const instanceId = ProviderInstanceId.make("codex");
+      const modelSelection = { instanceId, model: "gpt-5.5" };
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:work-only:created",
+          makeThread(threadId, at, {
+            projectId: ProjectId.make("project:work-only"),
+            title: "Work-only opening window",
+            modelSelection,
+          }),
+        ),
+      );
+      const run1 = RunId.make("run:work-only:1");
+      const node1 = NodeId.make("node:work-only:1");
+      const user1 = MessageId.make("message:work-only:user-1");
+      const assistant1 = MessageId.make("message:work-only:assistant-1");
+      yield* store.apply(
+        runEvent(
+          "event:work-only:run-1",
+          "run.updated",
+          makeRun(threadId, run1, at, {
+            ordinal: 1,
+            status: "completed",
+            modelSelection,
+            userMessageId: user1,
+            rootNodeId: node1,
+          }),
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:work-only:user-1",
+          {
+            id: TurnItemId.make("turn-item:work-only:user-1"),
+            threadId,
+            runId: run1,
+            nodeId: node1,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            status: "completed",
+            title: null,
+            startedAt: at,
+            completedAt: at,
+            updatedAt: at,
+            type: "user_message",
+            createdBy: "user",
+            creationSource: "web",
+            messageId: user1,
+            inputIntent: "turn_start",
+            text: "Start phase 4",
+            attachments: [],
+          },
+          at,
+        ),
+      );
+      yield* store.apply({
+        ...turnItemUpdatedEvent(
+          "event:work-only:assistant-1",
+          {
+            id: TurnItemId.make("turn-item:work-only:assistant-1"),
+            threadId,
+            runId: run1,
+            nodeId: node1,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: null,
+            startedAt: at,
+            completedAt: at,
+            updatedAt: at,
+            type: "assistant_message",
+            messageId: assistant1,
+            text: "Phase 3 passed; launching Phase 4.",
+            streaming: false,
+          },
+          at,
+        ),
+      });
+      yield* store.apply({
+        id: EventId.make("event:work-only:assistant-1:msg"),
+        type: "message.updated",
+        threadId,
+        occurredAt: at,
+        payload: {
+          id: assistant1,
+          threadId,
+          runId: run1,
+          nodeId: node1,
+          createdBy: "agent",
+          creationSource: "provider",
+          role: "assistant",
+          text: "Phase 3 passed; launching Phase 4.",
+          streaming: false,
+          attachments: [],
+          createdAt: at,
+          updatedAt: at,
+        },
+      });
+
+      const run2 = RunId.make("run:work-only:2");
+      const node2 = NodeId.make("node:work-only:2");
+      yield* store.apply(
+        runEvent(
+          "event:work-only:run-2",
+          "run.updated",
+          makeRun(threadId, run2, at, {
+            ordinal: 2,
+            status: "running",
+            modelSelection,
+            userMessageId: MessageId.make("message:work-only:wake-2"),
+            rootNodeId: node2,
+          }),
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:work-only:run-2:notice",
+          {
+            id: TurnItemId.make("turn-item:work-only:run-2:notice"),
+            threadId,
+            runId: run2,
+            nodeId: node2,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "completed",
+            title: null,
+            startedAt: at,
+            completedAt: at,
+            updatedAt: at,
+            type: "notification",
+            source: { kind: "monitor" },
+            outcome: "completed",
+            summary: "Background activity updated",
+          },
+          at,
+        ),
+      );
+      const workCount = THREAD_HISTORY_PAGE_POLICY.maxTurnItems + 40;
+      for (let index = 0; index < workCount; index++) {
+        yield* store.apply(
+          turnItemUpdatedEvent(
+            `event:work-only:run-2:work-${index}`,
+            {
+              id: TurnItemId.make(`turn-item:work-only:run-2:work-${index}`),
+              threadId,
+              runId: run2,
+              nodeId: node2,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 3 + index,
+              status: "completed",
+              title: null,
+              startedAt: at,
+              completedAt: at,
+              updatedAt: at,
+              type: "command_execution",
+              input: `echo step ${index}`,
+              output: `step ${index}`,
+            },
+            at,
+          ),
+        );
+      }
+
+      const options = {
+        rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+        userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+        pruneOffWindowMessages: true,
+      };
+      const plain = buildBoundedThreadProjection({
+        ...(yield* store.getThreadSnapshotWindow(threadId, options)),
+        pruneOffWindowMessages: true,
+      });
+      assert.isUndefined(plain.historyGapCursor);
+      assert.isFalse(
+        plain.projection.visibleTurnItems.some(
+          (row) => row.item.type === "assistant_message" || row.item.type === "user_message",
+        ),
+      );
+
+      const bounded = buildBoundedThreadProjection({
+        ...(yield* store.getThreadSnapshotWindow(threadId, { ...options, detachPrompt: true })),
+        pruneOffWindowMessages: true,
+      });
+      assert.strictEqual(
+        bounded.projection.visibleTurnItems[0]?.sourceItemId,
+        "turn-item:work-only:assistant-1",
+      );
+      assert.isDefined(bounded.historyGapCursor);
+      assert.isTrue(bounded.hasMoreHistory);
+      assert.isTrue(bounded.projection.messages.some((message) => message.id === assistant1));
+
+      // Also verify byte-budget trimming (< maxTurnItems rows, but > maxEncodedBytes of work output).
+      const heavyThreadId = ThreadId.make("thread:work-only-bytes");
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:work-bytes:created",
+          makeThread(heavyThreadId, at, {
+            projectId: ProjectId.make("project:work-only"),
+            title: "Work-only byte cap",
+            modelSelection,
+          }),
+        ),
+      );
+      const heavyRun1 = RunId.make("run:work-bytes:1");
+      const heavyNode1 = NodeId.make("node:work-bytes:1");
+      const heavyUser1 = MessageId.make("message:work-bytes:user-1");
+      const heavyAssistant1 = MessageId.make("message:work-bytes:assistant-1");
+      yield* store.apply(
+        runEvent(
+          "event:work-bytes:run-1",
+          "run.updated",
+          makeRun(heavyThreadId, heavyRun1, at, {
+            ordinal: 1,
+            status: "completed",
+            modelSelection,
+            userMessageId: heavyUser1,
+            rootNodeId: heavyNode1,
+          }),
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:work-bytes:user-1",
+          {
+            id: TurnItemId.make("turn-item:work-bytes:user-1"),
+            threadId: heavyThreadId,
+            runId: heavyRun1,
+            nodeId: heavyNode1,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            status: "completed",
+            title: null,
+            startedAt: at,
+            completedAt: at,
+            updatedAt: at,
+            type: "user_message",
+            createdBy: "user",
+            creationSource: "web",
+            messageId: heavyUser1,
+            inputIntent: "turn_start",
+            text: "Start heavy work",
+            attachments: [],
+          },
+          at,
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:work-bytes:assistant-1",
+          {
+            id: TurnItemId.make("turn-item:work-bytes:assistant-1"),
+            threadId: heavyThreadId,
+            runId: heavyRun1,
+            nodeId: heavyNode1,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: null,
+            startedAt: at,
+            completedAt: at,
+            updatedAt: at,
+            type: "assistant_message",
+            messageId: heavyAssistant1,
+            text: "Starting heavy commands.",
+            streaming: false,
+          },
+          at,
+        ),
+      );
+      const heavyRun2 = RunId.make("run:work-bytes:2");
+      const heavyNode2 = NodeId.make("node:work-bytes:2");
+      yield* store.apply(
+        runEvent(
+          "event:work-bytes:run-2",
+          "run.updated",
+          makeRun(heavyThreadId, heavyRun2, at, {
+            ordinal: 2,
+            status: "running",
+            modelSelection,
+            userMessageId: MessageId.make("message:work-bytes:wake-2"),
+            rootNodeId: heavyNode2,
+          }),
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:work-bytes:run-2:notice",
+          {
+            id: TurnItemId.make("turn-item:work-bytes:run-2:notice"),
+            threadId: heavyThreadId,
+            runId: heavyRun2,
+            nodeId: heavyNode2,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "completed",
+            title: null,
+            startedAt: at,
+            completedAt: at,
+            updatedAt: at,
+            type: "notification",
+            source: { kind: "monitor" },
+            outcome: "completed",
+            summary: "Background activity updated",
+          },
+          at,
+        ),
+      );
+      for (let index = 0; index < 80; index++) {
+        yield* store.apply(
+          turnItemUpdatedEvent(
+            `event:work-bytes:run-2:work-${index}`,
+            {
+              id: TurnItemId.make(`turn-item:work-bytes:run-2:work-${index}`),
+              threadId: heavyThreadId,
+              runId: heavyRun2,
+              nodeId: heavyNode2,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 3 + index,
+              status: "completed",
+              title: null,
+              startedAt: at,
+              completedAt: at,
+              updatedAt: at,
+              type: "command_execution",
+              input: `echo heavy ${index}`,
+              output: "x".repeat(20_000),
+            },
+            at,
+          ),
+        );
+      }
+      const heavyBounded = buildBoundedThreadProjection({
+        ...(yield* store.getThreadSnapshotWindow(heavyThreadId, {
+          ...options,
+          detachPrompt: true,
+        })),
+        pruneOffWindowMessages: true,
+      });
+      assert.strictEqual(
+        heavyBounded.projection.visibleTurnItems[0]?.sourceItemId,
+        "turn-item:work-bytes:assistant-1",
+      );
+      assert.isDefined(heavyBounded.historyGapCursor);
+      assert.isTrue(heavyBounded.hasMoreHistory);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a fork reads older local history without indexing its parent", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;

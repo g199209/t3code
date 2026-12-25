@@ -5009,6 +5009,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       (nativeEvent?.layoutMeasurement.height ?? listState.scrollLength) - contentTopInsetOffset,
     );
     const contentSize = listState.contentLength;
+    const hasConversationRows = presentedFeed.some(
+      (entry) =>
+        entry.type === "message" || entry.type === "sent-message" || entry.type === "guest-pending",
+    );
     const viewport: ThreadHistoryAutoLoadViewport = {
       scrollOffset,
       viewportSize,
@@ -5018,6 +5022,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         historyAutoLoadSuppressed ||
         reflowAnchorRef.current !== null ||
         reflowScrollPendingRef.current,
+      hasConversationRows,
     };
     const gaps: ThreadHistoryAutoLoadGap[] = [];
     if (gapSeamsByRow.size > 0 && props.historyControls?.onLoadGap) {
@@ -5096,7 +5101,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
   const handleTotalSizeChange = () => {
     handleMetricsChange();
-    scheduleHistoryAutoLoadSettle();
+    if (historyAutoLoadRef.current.phase === "settling") {
+      scheduleHistoryAutoLoadSettle();
+    } else if (
+      historyAutoLoadRef.current.phase === "idle" &&
+      props.historyControls?.hasMoreHistory
+    ) {
+      dispatchHistoryAutoLoadEvent("sync");
+    }
   };
   const handleHeaderSizeChange = (size: number) => {
     if (Number.isFinite(size)) {

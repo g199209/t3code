@@ -150,6 +150,7 @@ import {
   isFoldableTurnItemCandidate,
   isFoldableWorkItem,
   isThreadHistoryHumanUserMessage,
+  isConversationMessageTurnItem,
   isThreadHistoryUserTurn,
   isConversationHistoryItem,
   OLDER_THREAD_HISTORY_PAGE_POLICY,
@@ -1433,6 +1434,7 @@ export interface ProjectionStoreV2Shape {
        * with `detachPrompt`, on a thread of its own rows.
        */
       readonly detachedPrompt?: DetachedPrompt | undefined;
+      readonly detachConversationFallback?: boolean | undefined;
     },
     ProjectionStoreV2Error
   >;
@@ -12654,18 +12656,81 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const row = rows[0];
       // A prompt too large to share the window's budget stays behind the top cursor.
       if (
-        row === undefined ||
-        row.crosses_turn === 1 ||
-        row.payload_length > THREAD_HISTORY_DETACHED_PROMPT_MAX_BYTES
+        row !== undefined &&
+        row.crosses_turn === 0 &&
+        row.payload_length <= THREAD_HISTORY_DETACHED_PROMPT_MAX_BYTES &&
+        row.payload_json !== null
+      ) {
+        const [item] = yield* decodeRows(
+          decodeTurnItemPayload,
+          threadId,
+        )([{ payload_json: row.payload_json }]);
+        if (item !== undefined) {
+          return { item, hasEarlier: row.has_earlier === 1 };
+        }
+      }
+      // When the opening window holds only work/activity (e.g. a long notification-woken run),
+      // attach the latest earlier conversation message so opening the thread never lands on a blank feed.
+      const openingTail = visible.slice(-THREAD_HISTORY_PAGE_POLICY.maxItems);
+      if (openingTail.some((entry) => isConversationMessageTurnItem(entry.item))) {
+        return undefined;
+      }
+      const fallbackBeforeOrdinal = openingTail[0]?.item.ordinal ?? first.item.ordinal;
+      const fallbackRows = yield* sql<{
+        readonly payload_json: string | null;
+        readonly has_earlier: number;
+        readonly payload_length: number;
+      }>`
+        SELECT CASE
+            WHEN length(CAST(item.payload_json AS BLOB)) <= ${THREAD_HISTORY_DETACHED_PROMPT_MAX_BYTES}
+            THEN item.payload_json
+          END AS payload_json,
+          length(CAST(item.payload_json AS BLOB)) AS payload_length,
+          EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_turn_items AS earlier
+            LEFT JOIN orchestration_v2_projection_runs AS earlier_run
+              ON earlier_run.run_id = earlier.run_id
+            WHERE earlier.thread_id = ${threadId} AND earlier.ordinal < item.ordinal
+              AND ${visibleRow(sql`earlier`, sql`earlier_run`)}
+          ) AS has_earlier
+        FROM orchestration_v2_projection_turn_items AS item
+          INDEXED BY orchestration_v2_projection_turn_items_conversation_idx
+        LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
+        WHERE item.thread_id = ${threadId}
+          AND item.ordinal < ${fallbackBeforeOrdinal}
+          AND item.type NOT IN (
+            'command_execution', 'reasoning', 'file_change', 'file_search', 'web_search', 'dynamic_tool'
+          )
+          AND item.type IN ('assistant_message', 'user_message')
+          AND ${visibleRow(sql`item`, sql`run`)}
+          AND (
+            item.type = 'user_message'
+            OR (
+              json_valid(item.payload_json)
+              AND (
+                trim(COALESCE(json_extract(item.payload_json, '$.text'), ''), char(9, 10, 13, 32)) <> ''
+                OR json_array_length(COALESCE(json_extract(item.payload_json, '$.attachments'), '[]')) > 0
+              )
+            )
+          )
+        ORDER BY item.ordinal DESC
+        LIMIT 1
+      `;
+      const fallback = fallbackRows[0];
+      if (
+        fallback === undefined ||
+        fallback.payload_length > THREAD_HISTORY_DETACHED_PROMPT_MAX_BYTES ||
+        fallback.payload_json === null
       ) {
         return undefined;
       }
-      if (row.payload_json === null) return undefined;
-      const [item] = yield* decodeRows(
+      const [fallbackItem] = yield* decodeRows(
         decodeTurnItemPayload,
         threadId,
-      )([{ payload_json: row.payload_json }]);
-      return item === undefined ? undefined : { item, hasEarlier: row.has_earlier === 1 };
+      )([{ payload_json: fallback.payload_json }]);
+      return fallbackItem === undefined
+        ? undefined
+        : { item: fallbackItem, hasEarlier: fallback.has_earlier === 1, crossTurn: true };
     });
 
     const getThreadSnapshotWindow: ProjectionStoreV2Shape["getThreadSnapshotWindow"] = (
@@ -12703,6 +12768,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             if (projection.thread.deletedAt !== null)
               return yield* new ProjectionStoreThreadNotFoundError({ threadId });
             const detachedPrompt = yield* readDetachedPrompt(threadId, projection, options);
+            const detachedMessageId =
+              detachedPrompt !== undefined && "messageId" in detachedPrompt.item
+                ? detachedPrompt.item.messageId
+                : undefined;
+            const detachedMessages =
+              detachedMessageId === undefined ||
+              projection.messages.some((message) => message.id === detachedMessageId)
+                ? []
+                : yield* decodeRows(
+                    decodeMessagePayload,
+                    threadId,
+                  )(
+                    yield* sql<PayloadRow>`
+                      SELECT payload_json
+                      FROM orchestration_v2_projection_messages
+                      WHERE thread_id = ${threadId} AND message_id = ${detachedMessageId}
+                      LIMIT 1
+                    `,
+                  );
             // Pending requests outlive their turn's window; clients read their prompt from the card.
             const retainedIds = new Set(projection.turnItems.map((item) => item.id));
             const pendingCards = (yield* decodeRows(
@@ -12721,14 +12805,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               `,
             )).filter((item) => !retainedIds.has(item.id));
             const windowProjection =
-              pendingCards.length === 0
+              pendingCards.length === 0 && detachedMessages.length === 0
                 ? projection
                 : {
                     ...projection,
-                    turnItems: [...projection.turnItems, ...pendingCards].toSorted(
-                      (left, right) =>
-                        left.ordinal - right.ordinal || left.id.localeCompare(right.id),
-                    ),
+                    ...(detachedMessages.length === 0
+                      ? {}
+                      : {
+                          messages: [...detachedMessages, ...projection.messages],
+                        }),
+                    ...(pendingCards.length === 0
+                      ? {}
+                      : {
+                          turnItems: [...projection.turnItems, ...pendingCards].toSorted(
+                            (left, right) =>
+                              left.ordinal - right.ordinal || left.id.localeCompare(right.id),
+                          ),
+                        }),
                   };
             const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
               SELECT MAX(sequence) AS snapshot_sequence
@@ -12742,6 +12835,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               snapshotSequence: rows[0]?.snapshot_sequence ?? 0,
               projection: windowProjection,
               ...(detachedPrompt === undefined ? {} : { detachedPrompt }),
+              ...(options.detachPrompt === true ? { detachConversationFallback: true } : {}),
             };
           }),
         )

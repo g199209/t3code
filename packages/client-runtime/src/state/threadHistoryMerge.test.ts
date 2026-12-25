@@ -13,6 +13,7 @@ import {
   resolveThreadHistoryPrefetchDistance,
   THREAD_HISTORY_LOAD_START_TIMEOUT_MS,
   THREAD_HISTORY_MAX_CONSECUTIVE_AUTO_LOADS,
+  THREAD_HISTORY_MAX_UNDERFILL_AUTO_LOADS,
   THREAD_HISTORY_SETTLE_TIMEOUT_MS,
   transitionThreadHistoryAutoLoad,
   type ThreadHistoryAutoLoadBoundary,
@@ -2252,5 +2253,118 @@ describe("threadHistoryAutoLoad", () => {
     if (topRebound.state.phase === "loading") {
       expect(topRebound.state.continueDirection).toBe("up");
     }
+  });
+
+  it("auto-loads earlier history when an opened thread is underfilled or has no conversation rows, then stops once filled or capped", () => {
+    // Underfilled opening screen (contentSize <= viewportSize) auto-loads top history once unsuppressed.
+    let state: ThreadHistoryAutoLoadState = INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE;
+    const suppressed = transitionThreadHistoryAutoLoad(state, {
+      type: "sync",
+      viewport: viewport({
+        scrollOffset: 0,
+        viewportSize: 800,
+        contentSize: 64,
+        hasConversationRows: false,
+        suppressed: true,
+      }),
+      boundary: boundary({ hasMoreHistory: true, leadingItemId: null }),
+    });
+    expect(suppressed.effect).toBeNull();
+    state = suppressed.state;
+
+    const first = transitionThreadHistoryAutoLoad(state, {
+      type: "sync",
+      viewport: viewport({
+        scrollOffset: 0,
+        viewportSize: 800,
+        contentSize: 64,
+        hasConversationRows: false,
+        timestampMs: 1_050,
+      }),
+      boundary: boundary({ hasMoreHistory: true, leadingItemId: null }),
+    });
+    expect(first.effect).toEqual({ type: "load", target: { kind: "top" } });
+    state = first.state;
+
+    // Load starts, completes, and fills more than a viewport with real conversation rows.
+    state = transitionThreadHistoryAutoLoad(state, {
+      type: "sync",
+      viewport: viewport({
+        scrollOffset: 0,
+        viewportSize: 800,
+        contentSize: 64,
+        timestampMs: 1_100,
+      }),
+      boundary: boundary({ hasMoreHistory: true, loading: true, leadingItemId: null }),
+    }).state;
+    state = transitionThreadHistoryAutoLoad(state, {
+      type: "sync",
+      viewport: viewport({
+        scrollOffset: 0,
+        viewportSize: 800,
+        contentSize: 2_400,
+        hasConversationRows: true,
+        timestampMs: 1_200,
+      }),
+      boundary: boundary({ hasMoreHistory: true, loading: false, leadingItemId: "item-50" }),
+    }).state;
+    const settled = transitionThreadHistoryAutoLoad(state, {
+      type: "layout-settled",
+      viewport: viewport({
+        scrollOffset: 0,
+        viewportSize: 800,
+        contentSize: 2_400,
+        hasConversationRows: true,
+        timestampMs: 1_250,
+      }),
+      boundary: boundary({ hasMoreHistory: true, loading: false, leadingItemId: "item-50" }),
+    });
+    expect(settled.effect).toBeNull();
+    expect(settled.state.phase).toBe("idle");
+
+    // If pages keep returning only folded work (still underfilled), stop after THREAD_HISTORY_MAX_UNDERFILL_AUTO_LOADS.
+    let capped: ThreadHistoryAutoLoadState = INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE;
+    let loads = 0;
+    for (let step = 0; step < THREAD_HISTORY_MAX_UNDERFILL_AUTO_LOADS + 2; step++) {
+      const triggered = transitionThreadHistoryAutoLoad(capped, {
+        type: "sync",
+        viewport: viewport({
+          scrollOffset: 0,
+          viewportSize: 800,
+          contentSize: 64,
+          hasConversationRows: false,
+          timestampMs: 2_000 + step * 200,
+        }),
+        boundary: boundary({ hasMoreHistory: true, loading: false, leadingItemId: null }),
+      });
+      if (triggered.effect !== null) {
+        loads += 1;
+        capped = transitionThreadHistoryAutoLoad(triggered.state, {
+          type: "sync",
+          viewport: viewport({
+            scrollOffset: 0,
+            viewportSize: 800,
+            contentSize: 64,
+            hasConversationRows: false,
+            timestampMs: 2_050 + step * 200,
+          }),
+          boundary: boundary({ hasMoreHistory: true, loading: true, leadingItemId: null }),
+        }).state;
+        capped = transitionThreadHistoryAutoLoad(capped, {
+          type: "sync",
+          viewport: viewport({
+            scrollOffset: 0,
+            viewportSize: 800,
+            contentSize: 64,
+            hasConversationRows: false,
+            timestampMs: 2_100 + step * 200,
+          }),
+          boundary: boundary({ hasMoreHistory: true, loading: false, leadingItemId: null }),
+        }).state;
+      } else {
+        capped = triggered.state;
+      }
+    }
+    expect(loads).toBe(THREAD_HISTORY_MAX_UNDERFILL_AUTO_LOADS);
   });
 });
