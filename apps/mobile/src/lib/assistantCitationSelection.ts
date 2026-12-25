@@ -14,11 +14,11 @@ import {
 } from "./markdownDocument";
 
 function renderedText(node: MarkdownNode, restoreMath: (value: string) => string): string {
+  if (node.type === "html") return /^<\/?br[\s/>]/i.test(node.value) ? "\n" : "";
   if (
     node.type === "definition" ||
     node.type === "image" ||
     node.type === "imageReference" ||
-    node.type === "html" ||
     (node.type === "code" && node.lang === "mermaid")
   )
     return "";

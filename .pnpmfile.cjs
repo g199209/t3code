@@ -5,6 +5,8 @@ const path = require("node:path");
 // second source of truth that the next tarball silently drops, so changes go to the fork (see
 // the README beside each tarball).
 const FORK_APPS = ["apps/mobile", "apps/web"];
+// HomeLab fork patches upstream's vendored tarball with a versionless pnpm patch.
+const ALLOWED_TARBALL_PATCHES = new Set(["react-native-enriched-markdown"]);
 
 function forkTarballPatches(patchedDependencies) {
   if (!patchedDependencies) return [];
@@ -13,8 +15,9 @@ function forkTarballPatches(patchedDependencies) {
     // Release staging installs a partial workspace without every app.
     if (!fs.existsSync(manifestPath)) return [];
     const { dependencies = {} } = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    return Object.keys(dependencies).filter((name) =>
-      String(dependencies[name]).startsWith("file:deps/"),
+    return Object.keys(dependencies).filter(
+      (name) =>
+        String(dependencies[name]).startsWith("file:deps/") && !ALLOWED_TARBALL_PATCHES.has(name),
     );
   });
   return Object.keys(patchedDependencies).filter((key) =>

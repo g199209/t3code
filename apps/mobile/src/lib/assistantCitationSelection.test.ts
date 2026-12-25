@@ -82,3 +82,28 @@ it("offers distinct source choices within a block and maps recursive folds witho
     }
   }
 });
+
+it("locates partial quotes inside GFM table cells including <br> line breaks", () => {
+  const markdown = [
+    "| 项目 | 说明 |",
+    "| --- | --- |",
+    "| 方案 A | 第一行<br>支持 **局部引用** 和 `code` |",
+    "| 方案 B | 第二行 |",
+  ].join("\n");
+
+  const [partial] = collectMobileAssistantTextSelectors(markdown, "0:0", "局部引用");
+  expect(partial?.count).toBe(1);
+  expect(partial?.selector.text).toBe("局部引用");
+  expect(partial?.selector.prefix).toContain("第一行 支持 ");
+  expect(partial?.selector.suffix).toContain(" 和 code");
+
+  const [acrossBr] = collectMobileAssistantTextSelectors(markdown, "0:0", "第一行\n支持 局部引用");
+  expect(acrossBr?.count).toBe(1);
+  expect(acrossBr?.selector.text).toBe("第一行\n支持 局部引用");
+  expect(
+    findAssistantCitationText(
+      "项目\n说明\n方案 A\n第一行\n支持 局部引用 和 code\n方案 B\n第二行",
+      acrossBr!.selector,
+    ),
+  ).not.toBeNull();
+});

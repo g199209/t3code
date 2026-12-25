@@ -1,0 +1,326 @@
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdown.kt b/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdown.kt
+index 0da2477..e75c009 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdown.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdown.kt
+@@ -564,6 +564,9 @@ class EnrichedMarkdown(
+     segmentViews.filterIsInstance<EnrichedMarkdownInternalText>().forEach {
+       it.setIsSelectable(value)
+     }
++    tableViews().forEach {
++      it.setIsSelectable(value)
++    }
+   }
+ 
+   fun setSelectionColor(color: Int?) {
+@@ -596,6 +599,9 @@ class EnrichedMarkdown(
+     segmentViews.filterIsInstance<EnrichedMarkdownInternalText>().forEach {
+       it.applySelectionColors(selectionColor, selectionHandleColor)
+     }
++    tableViews().forEach {
++      it.applySelectionColors(selectionColor, selectionHandleColor)
++    }
+   }
+ 
+   fun setOnLinkPressCallback(callback: (String) -> Unit) {
+@@ -677,6 +683,9 @@ class EnrichedMarkdown(
+     segmentViews.filterIsInstance<EnrichedMarkdownInternalText>().forEach {
+       it.setContextMenuItems(items, ::forwardContextMenuItemPress)
+     }
++    tableViews().forEach {
++      it.setContextMenuItems(items, ::forwardContextMenuItemPress)
++    }
+   }
+ 
+   fun setSelectionMenuConfig(config: SelectionMenuConfig) {
+@@ -687,6 +696,9 @@ class EnrichedMarkdown(
+     segmentViews.filterIsInstance<EnrichedMarkdownInternalText>().forEach {
+       it.selectionMenuConfig = config
+     }
++    tableViews().forEach {
++      it.selectionMenuConfig = config
++    }
+   }
+ 
+   fun setAccessibilityLabels(labels: AccessibilityLabels) {
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/segments/ContainerNodeView.kt b/android/src/main/java/com/swmansion/enriched/markdown/segments/ContainerNodeView.kt
+index 1eada79..300dd6a 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/segments/ContainerNodeView.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/segments/ContainerNodeView.kt
+@@ -50,6 +50,18 @@ open class ContainerNodeView(
+       }
+     }
+ 
++  // Table views in document order, descending into nested blockquotes, so
++  // selection and context-menu updates reach nested tables as well.
++  internal fun tableViews(): Sequence<TableContainerView> =
++    sequence {
++      segmentViews.forEach { view ->
++        when (view) {
++          is TableContainerView -> yield(view)
++          is ContainerNodeView -> yieldAll(view.tableViews())
++        }
++      }
++    }
++
+   // Text views and blocks that draw their own text, in document order,
+   // descending into nested containers: the blocks the `highlights` prop indexes.
+   internal fun highlightBlockViews(): Sequence<View> =
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/segments/SegmentViewCreators.kt b/android/src/main/java/com/swmansion/enriched/markdown/segments/SegmentViewCreators.kt
+index 5bd7eb6..838bfd1 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/segments/SegmentViewCreators.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/segments/SegmentViewCreators.kt
+@@ -174,8 +174,20 @@ object SegmentViewCreators {
+     allowFontScaling = config.allowFontScaling
+     maxFontSizeMultiplier = config.maxFontSizeMultiplier
+     accessibilityLabels = config.accessibilityLabels
++    selectionMenuConfig = config.selectionMenuConfig
+     onLinkPress = config.onLinkPress
+     onLinkLongPress = config.onLinkLongPress
++    onSelectionCopyCallback = config.onSelectionCopy
++    setIsSelectable(config.selectable)
++    applySelectionColors(config.selectionColor, config.selectionHandleColor)
++    if (config.contextMenuItemTexts.isNotEmpty()) {
++      val onPress = config.onContextMenuItemPress
++      if (onPress != null) {
++        setContextMenuItems(config.contextMenuItemTexts) { itemText, selectedText, start, end ->
++          onPress(itemText, selectedText, start, end)
++        }
++      }
++    }
+     applyTableNode(segment.node)
+   }
+ 
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/segments/TableContainerView.kt b/android/src/main/java/com/swmansion/enriched/markdown/segments/TableContainerView.kt
+index 90f02b8..724b125 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/segments/TableContainerView.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/segments/TableContainerView.kt
+@@ -10,6 +10,7 @@ import android.graphics.Paint
+ import android.graphics.Path
+ import android.graphics.RectF
+ import android.graphics.Typeface
++import android.os.Build
+ import android.text.Layout
+ import android.text.Spannable
+ import android.text.Spanned
+@@ -17,11 +18,15 @@ import android.text.StaticLayout
+ import android.text.TextPaint
+ import android.text.style.AlignmentSpan
+ import android.text.style.MetricAffectingSpan
++import android.view.ActionMode
+ import android.view.Gravity
++import android.view.Menu
++import android.view.MenuItem
+ import android.view.MotionEvent
+ import android.view.View
+ import android.view.ViewGroup
+ import android.view.animation.DecelerateInterpolator
++import android.view.textclassifier.TextClassifier
+ import android.widget.FrameLayout
+ import android.widget.TextView
+ import androidx.core.view.ViewCompat
+@@ -49,7 +54,13 @@ import com.swmansion.enriched.markdown.utils.text.conversion.HTMLGenerator
+ import com.swmansion.enriched.markdown.utils.text.extensions.replaceMathSpansWithPlaceholders
+ import com.swmansion.enriched.markdown.utils.text.span.prepareWidthAwareSpans
+ import com.swmansion.enriched.markdown.utils.text.view.LinkLongPressMovementMethod
++import com.swmansion.enriched.markdown.utils.text.view.OnSelectionCopy
++import com.swmansion.enriched.markdown.utils.text.view.SelectionCopyFormat
++import com.swmansion.enriched.markdown.utils.text.view.SelectionMenuConfig
++import com.swmansion.enriched.markdown.utils.text.view.applySelectionColors
+ import com.swmansion.enriched.markdown.utils.text.view.cancelJSTouchForLinkTap
++import com.swmansion.enriched.markdown.utils.text.view.copySelection
++import com.swmansion.enriched.markdown.utils.text.view.createSelectionActionModeCallback
+ import com.swmansion.enriched.markdown.views.ContextMenuPopup
+ import kotlin.math.ceil
+ import kotlin.math.max
+@@ -82,6 +93,41 @@ class TableContainerView(
+   // Runtime-mutable block props read live at menu-open. See DynamicBlockProps.
+   var dynamicProps: DynamicBlockProps = DynamicBlockProps()
+ 
++  private var selectable: Boolean = true
++  private var selectionColor: Int? = null
++  private var selectionHandleColor: Int? = null
++  private var contextMenuItemTexts: List<String> = emptyList()
++  private var onContextMenuItemPress: ((itemText: String, selectedText: String, selectionStart: Int, selectionEnd: Int) -> Unit)? = null
++  var selectionMenuConfig: SelectionMenuConfig = SelectionMenuConfig()
++  var onSelectionCopyCallback: OnSelectionCopy? = null
++
++  fun setIsSelectable(value: Boolean) {
++    if (selectable == value) return
++    selectable = value
++    for (cell in placedCells) {
++      (cell.view.getChildAt(0) as? CellTextView)?.let { configureCellSelection(it) }
++    }
++  }
++
++  fun applySelectionColors(
++    selectionColor: Int?,
++    selectionHandleColor: Int?,
++  ) {
++    this.selectionColor = selectionColor
++    this.selectionHandleColor = selectionHandleColor
++    for (cell in placedCells) {
++      (cell.view.getChildAt(0) as? CellTextView)?.applySelectionColors(selectionColor, selectionHandleColor)
++    }
++  }
++
++  fun setContextMenuItems(
++    items: List<String>,
++    onPress: (itemText: String, selectedText: String, selectionStart: Int, selectionEnd: Int) -> Unit,
++  ) {
++    contextMenuItemTexts = items
++    onContextMenuItemPress = onPress
++  }
++
+   private val scrollView =
+     OverflowScrollView(context, detectsOverflow = false).apply {
+       overScrollMode = View.OVER_SCROLL_NEVER
+@@ -636,7 +682,9 @@ class TableContainerView(
+     width: Float,
+     height: Float,
+   ) {
+-    val cellTextView = CellTextView(context).apply { setOnLongClickListener { view -> showContextMenu(view) } }
++    val cellTextView = CellTextView(context)
++    wireCellSelectionCallbacks(cellTextView)
++    configureCellSelection(cellTextView)
+     val horizontalPadding = tableStyle.cellPaddingHorizontal
+     val verticalPadding = tableStyle.cellPaddingVertical
+     container.addView(
+@@ -652,6 +700,80 @@ class TableContainerView(
+     showCellData(cellTextView, data)
+   }
+ 
++  private fun wireCellSelectionCallbacks(cellTextView: CellTextView) {
++    val handleSelectionCopy: OnSelectionCopy = { text, format, start, end, markdown ->
++      val cellOffset = renderedTextOffsetForCell(cellTextView)
++      onSelectionCopyCallback?.invoke(text, format, cellOffset + start, cellOffset + end, markdown)
++    }
++    cellTextView.onSelectionCopyCallback = handleSelectionCopy
++    val baseCallback =
++      createSelectionActionModeCallback(
++        cellTextView,
++        getCustomItemTexts = { contextMenuItemTexts },
++        getSelectionMenuConfig = { selectionMenuConfig },
++        onCustomItemPress = { itemText, selectedText, start, end ->
++          val cellOffset = renderedTextOffsetForCell(cellTextView)
++          onContextMenuItemPress?.invoke(itemText, selectedText, cellOffset + start, cellOffset + end)
++        },
++        onSelectionCopy = handleSelectionCopy,
++      )
++    cellTextView.customSelectionActionModeCallback =
++      object : ActionMode.Callback {
++        override fun onCreateActionMode(
++          mode: ActionMode?,
++          menu: Menu?,
++        ): Boolean {
++          cellTextView.selectionActionMode = mode
++          return baseCallback.onCreateActionMode(mode, menu)
++        }
++
++        override fun onPrepareActionMode(
++          mode: ActionMode?,
++          menu: Menu?,
++        ): Boolean = baseCallback.onPrepareActionMode(mode, menu)
++
++        override fun onActionItemClicked(
++          mode: ActionMode?,
++          item: MenuItem?,
++        ): Boolean = baseCallback.onActionItemClicked(mode, item)
++
++        override fun onDestroyActionMode(mode: ActionMode?) {
++          cellTextView.selectionActionMode = null
++          baseCallback.onDestroyActionMode(mode)
++        }
++      }
++  }
++
++  private fun configureCellSelection(cellTextView: CellTextView) {
++    cellTextView.applySelectable(selectable)
++    cellTextView.applySelectionColors(selectionColor, selectionHandleColor)
++    if (selectable) {
++      cellTextView.setOnLongClickListener(null)
++      cellTextView.isLongClickable = true
++    } else {
++      cellTextView.setOnLongClickListener { view -> showContextMenu(view) }
++    }
++  }
++
++  // Offset of [cellTextView]'s plain text inside [renderedText] (`\t`-joined cells, `\n`-joined rows).
++  private fun renderedTextOffsetForCell(cellTextView: CellTextView): Int {
++    val placed = placedCells.firstOrNull { it.view.getChildAt(0) === cellTextView } ?: return 0
++    var offset = 0
++    for (r in 0 until placed.row.coerceAtMost(rows.size)) {
++      val row = rows[r]
++      for (c in row.indices) {
++        offset += row[c].plainText.length
++        if (c < row.lastIndex) offset += 1
++      }
++      offset += 1
++    }
++    val row = rows.getOrNull(placed.row) ?: return offset
++    for (c in 0 until placed.column.coerceAtMost(row.size)) {
++      offset += row[c].plainText.length + 1
++    }
++    return offset
++  }
++
+   private fun showCellData(
+     cellTextView: CellTextView,
+     data: TableCellData,
+@@ -1092,6 +1214,16 @@ class TableContainerView(
+         spoilerOverlayDrawer?.overlayMode = value
+       }
+ 
++    var onSelectionCopyCallback: OnSelectionCopy? = null
++    internal var selectionActionMode: ActionMode? = null
++
++    fun applySelectable(selectable: Boolean) {
++      if (isTextSelectable == selectable) return
++      setTextIsSelectable(selectable)
++      movementMethod = LinkLongPressMovementMethod.createInstance()
++      if (!selectable && !isClickable) isClickable = true
++    }
++
+     fun applyCellText(
+       styledText: CharSequence,
+       overlay: SpoilerOverlayMode,
+@@ -1101,17 +1233,40 @@ class TableContainerView(
+       spoilerOverlayDrawer = SpoilerOverlayDrawer.setupIfNeeded(this, styledText, spoilerOverlayDrawer, spoilerOverlay)
+     }
+ 
++    override fun onAttachedToWindow() {
++      super.onAttachedToWindow()
++      if (isTextSelectable && layout != null) {
++        movementMethod = LinkLongPressMovementMethod.createInstance()
++      }
++    }
++
+     override fun onDetachedFromWindow() {
+       // Kept, not cleared: the next draw after reattaching picks the animation back up.
+       spoilerOverlayDrawer?.stop()
+       super.onDetachedFromWindow()
+     }
+ 
++    override fun onTextContextMenuItem(id: Int): Boolean {
++      if (id == android.R.id.copy) {
++        if (!copySelection(SelectionCopyFormat.PLAIN, onSelectionCopyCallback)) {
++          return super.onTextContextMenuItem(id)
++        }
++        selectionActionMode?.finish()
++        return true
++      }
++      return super.onTextContextMenuItem(id)
++    }
++
+     init {
+       setPadding(0, 0, 0, 0)
+       includeFontPadding = false
+       BoundsForWidthUtils.applyTo(this)
+       movementMethod = LinkLongPressMovementMethod.createInstance()
++      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++        setTextClassifier(TextClassifier.NO_OP)
++      }
++      isVerticalScrollBarEnabled = false
++      isHorizontalScrollBarEnabled = false
+       layoutDirection = View.LAYOUT_DIRECTION_LOCALE
+       textDirection = View.TEXT_DIRECTION_LOCALE
+       importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
