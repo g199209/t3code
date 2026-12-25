@@ -240,9 +240,14 @@ const detail: PullRequestDetailView = {
   },
 };
 
+const STACKED_CLIENT_SETTINGS = {
+  ...DEFAULT_CLIENT_SETTINGS,
+  diffLayout: "stacked" as const,
+};
+
 function setup({ paged }: { paged: boolean }) {
   window.localStorage.removeItem("t3code.diffHideTestFiles");
-  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+  __setClientSettingsForTests(STACKED_CLIENT_SETTINGS);
   mocks.paged = paged;
   mocks.shortPages = false;
   mocks.holdNextPage = false;
@@ -312,7 +317,7 @@ it("keeps the diff after a refresh that brings back the same page", async () => 
 
 it("restores saved Viewed folds, follows cleared marks, and allows explicit expansion", async () => {
   const { tab } = setup({ paged: false });
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
+  __setClientSettingsForTests({ ...STACKED_CLIENT_SETTINGS, diffFilesCollapsed: false });
   using _preferences = {
     [Symbol.dispose]() {
       __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -446,7 +451,7 @@ it("scrolls to a file asked for as the tab opens", async () => {
 it("keeps an unfinished inline comment when a background refresh changes another file", async () => {
   const { environmentId } = setup({ paged: false });
   mocks.withTestFile = true;
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
+  __setClientSettingsForTests({ ...STACKED_CLIENT_SETTINGS, diffFilesCollapsed: false });
   using _preferences = {
     [Symbol.dispose]() {
       __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -493,7 +498,7 @@ it("keeps an unfinished inline comment when a background refresh changes another
 it("keeps an unsent reply to a review conversation when a background refresh changes the diff", async () => {
   const { environmentId } = setup({ paged: false });
   mocks.withTestFile = true;
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
+  __setClientSettingsForTests({ ...STACKED_CLIENT_SETTINGS, diffFilesCollapsed: false });
   using _preferences = {
     [Symbol.dispose]() {
       __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -563,7 +568,7 @@ it("keeps an unsent reply to a review conversation when a background refresh cha
 it("keeps an unsaved edit to a review comment when a background refresh changes the diff", async () => {
   const { environmentId } = setup({ paged: false });
   mocks.withTestFile = true;
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
+  __setClientSettingsForTests({ ...STACKED_CLIENT_SETTINGS, diffFilesCollapsed: false });
   using _preferences = {
     [Symbol.dispose]() {
       __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -662,7 +667,7 @@ it("comes back at the diff scroll position it left when remounted", async () => 
 
 it("refreshes inline review pagination when comment count or cursor changes", async () => {
   const { tab } = setup({ paged: false });
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
+  __setClientSettingsForTests({ ...STACKED_CLIENT_SETTINGS, diffFilesCollapsed: false });
   using _prefs = { [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS) };
   const container = document.createElement("div");
   container.className = "flex h-[700px] w-[900px]";

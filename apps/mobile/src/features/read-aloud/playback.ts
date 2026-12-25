@@ -17,6 +17,7 @@ import * as Option from "effect/Option";
 import { AppState, Platform } from "react-native";
 import type { EnvironmentId, ReadAloudSettings } from "@t3tools/contracts";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { DEFAULT_MATH_RENDERING_ENABLED } from "../../persistence/mobile-preferences";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentSession } from "../../state/session";
 import { createAudioPlaybackSession, disposeAudioPlayer } from "../../lib/audioSession";
@@ -148,7 +149,10 @@ export const warmReadAloud = environmentReadAloud.warm;
  */
 function prepareReadAloudMath(markdown: string): Promise<SpeakMath> | undefined {
   const preferences = appAtomRegistry.get(mobilePreferencesAtom);
-  if (!AsyncResult.isSuccess(preferences) || !preferences.value.mathRenderingEnabled)
+  if (
+    !AsyncResult.isSuccess(preferences) ||
+    !(preferences.value.mathRenderingEnabled ?? DEFAULT_MATH_RENDERING_ENABLED)
+  )
     return undefined;
   const environmentId = preferences.value.readAloud?.environmentId;
   const prepared = environmentId ? connection(environmentId) : null;

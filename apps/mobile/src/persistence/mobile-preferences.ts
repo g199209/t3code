@@ -133,6 +133,8 @@ const ThreadProject = Schema.Struct({
 });
 const isThreadProject = Schema.is(ThreadProject);
 
+export const DEFAULT_MATH_RENDERING_ENABLED = true;
+
 export interface Preferences {
   readonly androidUpdateOrigin?: string;
   readonly androidChatGroups?: Readonly<Record<string, boolean>>;
@@ -181,7 +183,7 @@ export interface Preferences {
   readonly streamingHapticsEnabled?: boolean;
   /** Unset means on: attached images scale down to 2000px on the longest edge unless turned off. */
   readonly resizeImageAttachments?: boolean;
-  /** The client `language` setting: a locale code or "system". Unset means English. */
+  /** The client `language` setting: a locale code or "system". Unset defaults to Chinese. */
   readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
   readonly dictationEnabled?: boolean;

@@ -15,16 +15,26 @@ describe("thread details items", () => {
       items: { usage: false },
       usage: false,
       context: true,
+      gitActions: true,
       repositories: true,
     },
     {
       legacy: false,
-      items: { usage: true, retired: false, gitActions: false },
+      items: { usage: true, context: false, retired: false, gitActions: false },
       usage: true,
       context: false,
+      gitActions: false,
       repositories: false,
     },
-  ])("resolves Usage and Context from overrides and the retired Labs flag: %o", (row) => {
+    {
+      legacy: false,
+      items: {},
+      usage: true,
+      context: true,
+      gitActions: true,
+      repositories: true,
+    },
+  ])("resolves Usage, Context, and Git actions from defaults and overrides: %o", (row) => {
     const visibility = resolveThreadDetailsVisibility({
       threadDetailsItems: row.items,
       threadDetailsUsageEnabled: row.legacy,
@@ -32,7 +42,7 @@ describe("thread details items", () => {
     expect(visibility.usage).toBe(row.usage);
     expect(visibility.context).toBe(row.context);
     expect(visibility.servers).toBe(true);
-    expect(visibility.gitActions).toBe(false);
+    expect(visibility.gitActions).toBe(row.gitActions);
     expect(visibility.branch).toBe(true);
     expect(visibility.changes).toBe(true);
     expect(visibility.repositories).toBe(row.repositories);

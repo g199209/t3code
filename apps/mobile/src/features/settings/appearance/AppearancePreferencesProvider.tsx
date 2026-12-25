@@ -29,7 +29,10 @@ import {
 import { appAtomRegistry } from "../../../state/atom-registry";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
-import type { Preferences } from "../../../persistence/mobile-preferences";
+import {
+  DEFAULT_MATH_RENDERING_ENABLED,
+  type Preferences,
+} from "../../../persistence/mobile-preferences";
 import {
   isSystemColorsAvailable,
   readSystemColorPalettes,
@@ -323,7 +326,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     updatePreferences({ codeWordBreak: value });
   };
 
-  const mathRenderingEnabled = storedPreferences?.mathRenderingEnabled === true;
+  const mathRenderingEnabled =
+    storedPreferences?.mathRenderingEnabled ?? DEFAULT_MATH_RENDERING_ENABLED;
   const setMathRenderingEnabled = (value: boolean) =>
     updatePreferences({ mathRenderingEnabled: value });
 

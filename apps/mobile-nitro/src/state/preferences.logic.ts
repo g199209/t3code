@@ -316,7 +316,7 @@ export type Preferences = typeof Preferences.Type;
 
 /** The RN app's defaults, so both clients start out alike. */
 export const DEFAULT_PREFERENCES: Preferences = {
-  language: "en",
+  language: "zh",
   theme: "auto",
   lightThemeId: "t3-code",
   darkThemeId: "t3-code",
@@ -327,7 +327,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   codeFontSize: null,
   codeWordBreak: false,
   terminalFontSize: null,
-  followUpBehavior: "steer",
+  followUpBehavior: "queue",
   reviewDefaultSection: "branch-range",
   composerEnterBehavior: "send",
   projectGroupingMode: "repository",

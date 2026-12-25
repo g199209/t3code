@@ -34,7 +34,7 @@ describe("decodePreferences", () => {
     ).toEqual({
       ...DEFAULT_PREFERENCES,
       theme: "dark",
-      followUpBehavior: "steer",
+      followUpBehavior: "queue",
       projectGroupingMode: "separate",
       toolCallVisibility: "zen",
       baseFontSize: 22,

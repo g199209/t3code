@@ -3281,6 +3281,7 @@ describe("storage cleanup reports and local file policies", () => {
         const fixture = yield* cleanupFixture({
           ...DEFAULT_SERVER_SETTINGS.storageCleanup,
           worktreeAfterDays: days,
+          worktreeSettledAfterDays: null,
           worktreeOnDelete: true,
         });
         fixture.setThreads([
