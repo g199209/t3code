@@ -41,6 +41,39 @@ import * as ProviderRegistry from "./ProviderRegistry.ts";
 
 const encodeSessionIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
+const dedupeSessions = <
+  T extends { readonly sessionId: string; readonly updatedAt: string | null },
+>(
+  sessions: ReadonlyArray<T>,
+) => {
+  const byId = new Map<string, T>();
+  for (const session of sessions) {
+    const previous = byId.get(session.sessionId);
+    if (
+      previous === undefined ||
+      (session.updatedAt !== null &&
+        (previous.updatedAt === null || session.updatedAt > previous.updatedAt))
+    ) {
+      byId.set(session.sessionId, session);
+    }
+  }
+  return [...byId.values()];
+};
+
+const nativeErrorText = (value: unknown, seen = new Set<object>()): string => {
+  if (typeof value === "string") return value;
+  if (typeof value !== "object" || value === null || seen.has(value)) return "";
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  return [record.message, record.errorMessage, record.cause, record.error]
+    .map((nested) => nativeErrorText(nested, seen))
+    .filter((text) => text.length > 0)
+    .join("\n");
+};
+
+const isArchivedNativeSessionError = (cause: unknown) =>
+  /\b(?:session|thread)\s+\S+\s+is archived\b|\bcodex unarchive\b/i.test(nativeErrorText(cause));
+
 export const importedThreadId = (input: {
   readonly driver: ProviderDriverKind;
   readonly instanceId: ProviderInstanceId;
@@ -173,7 +206,39 @@ const make = Effect.gen(function* () {
         runtimePolicy,
         initialNativeThreadId: nativeId,
       });
-      const loaded = yield* runtime.resumeThread({ threadId, providerThread, runtimePolicy });
+      const loaded = yield* runtime.resumeThread({ threadId, providerThread, runtimePolicy }).pipe(
+        Effect.tapError((cause) => {
+          if (!isArchivedNativeSessionError(cause)) return Effect.void;
+          const archivedAt = DateTime.now;
+          return Effect.gen(function* () {
+            const occurredAt = yield* archivedAt;
+            yield* events
+              .writeIfProviderThreadUnchanged({
+                expected: providerThread,
+                events: [
+                  {
+                    id: yield* ids.allocate.event({ threadId }),
+                    type: "provider-thread.updated",
+                    threadId,
+                    driver: instance.driverKind,
+                    providerInstanceId: instanceId,
+                    occurredAt,
+                    payload: {
+                      ...providerThread,
+                      status: "archived",
+                      updatedAt: occurredAt,
+                      nativeMetadata: {
+                        ...providerThread.nativeMetadata,
+                        sharedRuntime: true as const,
+                      },
+                    },
+                  },
+                ],
+              })
+              .pipe(Effect.ignore);
+          });
+        }),
+      );
       // Older T3 versions could mark a Stop as complete while its input was still in Codex.
       if (runtime.reconcileStoppedQueue !== undefined) {
         const history = yield* threadManagement.getThreadRecords(threadId, ["runs", "turnItems"], {
@@ -265,7 +330,7 @@ const make = Effect.gen(function* () {
               ThreadId.make(row.thread_id),
               row.provider_instance_id,
               row.native_id,
-            ).pipe(Effect.timeout("10 seconds"), Effect.ignoreCause),
+            ).pipe(Effect.ignoreCause),
           { concurrency: 4, discard: true },
         );
       }).pipe(Effect.ignoreCause, Effect.repeat(Schedule.spaced("5 seconds"))),
@@ -384,13 +449,14 @@ const make = Effect.gen(function* () {
       cwd: workspace.workspaceRoot,
       ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
     });
-    if (listed.sessions.length === 0) return listed;
+    const uniqueSessions = dedupeSessions(listed.sessions);
+    if (uniqueSessions.length === 0) return { ...listed, sessions: uniqueSessions };
     const owners = yield* findOwners({
       driver: instance.driverKind,
       instanceId: input.instanceId,
-      sessionIds: listed.sessions.map((session) => session.sessionId),
+      sessionIds: uniqueSessions.map((session) => session.sessionId),
     });
-    const candidates = listed.sessions.map((session) => ({
+    const candidates = uniqueSessions.map((session) => ({
       session,
       threadId:
         owners.get(session.sessionId) ??
@@ -463,7 +529,6 @@ const make = Effect.gen(function* () {
     const observe = (threadId: ThreadId) =>
       shared
         ? observeShared(threadId, input.instanceId, input.sessionId).pipe(
-            Effect.timeout("10 seconds"),
             Effect.mapError(
               (cause) =>
                 new AcpRegistryOperationError({
