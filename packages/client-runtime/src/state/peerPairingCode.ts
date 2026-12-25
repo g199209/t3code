@@ -104,7 +104,7 @@ const mintOnEnvironment = Effect.fnUntraced(function* (payload: AuthCreatePairin
  * Mints a code on the environment it runs in. Each run mints its own: a code
  * is one-use, so two overlapping answers must never share one.
  */
-export function createPeerPairingCodeCommand<R, E>(
+function createPeerPairingCodeCommand<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
 ) {
   return createEnvironmentCommand(runtime, {

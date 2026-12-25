@@ -137,30 +137,31 @@ function LinkSeveralSheet(props: {
     inFlight.current = true;
     setLinking(new Set(chosen.map((machine) => machine.environmentId)));
     if (allPairs && primary) {
-      try {
-        const results = await linkEveryPair({
-          source: primary,
-          machines: chosen,
-          access,
-          mint: mintPairingCodeOn,
-          ...peerLinkEnvironment.batchLinks(appAtomRegistry),
-          link: async (environmentId, input) => {
-            const result = await link({ environmentId, input });
-            return result._tag === "Success"
-              ? Result.succeed(result.value)
-              : Result.fail(squashAtomCommandFailure(result));
-          },
+      await linkEveryPair({
+        source: primary,
+        machines: chosen,
+        access,
+        mint: mintPairingCodeOn,
+        ...peerLinkEnvironment.batchLinks(appAtomRegistry),
+        link: async (environmentId, input) => {
+          const result = await link({ environmentId, input });
+          return result._tag === "Success"
+            ? Result.succeed(result.value)
+            : Result.fail(squashAtomCommandFailure(result));
+        },
+      })
+        .then((results) => {
+          setOutcomes(results);
+          setSelected(
+            linkBatchSummary(results).failed.length > 0
+              ? new Set(chosen.map((machine) => machine.environmentId))
+              : NO_MACHINES,
+          );
+        })
+        .finally(() => {
+          inFlight.current = false;
+          setLinking(NO_MACHINES);
         });
-        setOutcomes(results);
-        setSelected(
-          linkBatchSummary(results).failed.length > 0
-            ? new Set(chosen.map((machine) => machine.environmentId))
-            : NO_MACHINES,
-        );
-      } finally {
-        inFlight.current = false;
-        setLinking(NO_MACHINES);
-      }
       return;
     }
     const results = await runLinkBatch({
