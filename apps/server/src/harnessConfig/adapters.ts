@@ -3,27 +3,18 @@ import * as NodeFSP from "node:fs/promises";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 import {
-  HarnessConfigError,
   type HarnessKind,
-  type HarnessMcpServerSpec,
   type HarnessSkillLinkKind,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
 } from "@t3tools/contracts";
-
-const encodePrettyJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown, { space: 2 }));
-
-import { deleteCodexMcpServer, parseCodexMcpServers, upsertCodexMcpServer } from "./codexToml.ts";
-import { parseJsoncObject } from "./jsonc.ts";
 
 export interface ResolvedHarnessTarget {
   readonly targetId: string;
   readonly harnessKind: HarnessKind;
   readonly label: string;
   readonly homeDir: string;
-  readonly mcpConfigPath: string;
   readonly skillsDir: string;
   readonly instanceIds: ReadonlyArray<string>;
   readonly instanceLabels: ReadonlyArray<string>;
@@ -138,51 +129,15 @@ function defaultHomeForHarness(
   }
 }
 
-const resolvePathsForHarness = Effect.fnUntraced(function* (input: {
-  readonly harnessKind: HarnessKind;
-  readonly homeDir: string;
-  readonly userHome: string;
-  readonly fileSystem: FileSystem.FileSystem;
-  readonly path: Path.Path;
-}) {
-  const { harnessKind, homeDir, userHome, fileSystem, path } = input;
-  switch (harnessKind) {
-    case "codex":
-      return {
-        mcpConfigPath: path.join(homeDir, "config.toml"),
-        skillsDir: path.join(homeDir, "skills"),
-      };
-    case "claude": {
-      const defaultClaudeDir = path.resolve(path.join(userHome, ".claude"));
-      const isDefault = path.resolve(homeDir) === defaultClaudeDir;
-      return {
-        mcpConfigPath: isDefault
-          ? path.join(userHome, ".claude.json")
-          : path.join(homeDir, ".claude.json"),
-        skillsDir: path.join(homeDir, "skills"),
-      };
-    }
-    case "opencode": {
-      const jsoncPath = path.join(homeDir, "opencode.jsonc");
-      const jsonPath = path.join(homeDir, "opencode.json");
-      const hasJsonc = yield* fileSystem.exists(jsoncPath).pipe(Effect.orElseSucceed(() => false));
-      return {
-        mcpConfigPath: hasJsonc ? jsoncPath : jsonPath,
-        skillsDir: path.join(homeDir, "skills"),
-      };
-    }
-    case "cursor":
-      return {
-        mcpConfigPath: path.join(homeDir, "mcp.json"),
-        skillsDir: path.join(homeDir, "skills"),
-      };
-    case "antigravity":
-      return {
-        mcpConfigPath: path.join(homeDir, "config", "mcp_config.json"),
-        skillsDir: path.join(homeDir, "config", "skills"),
-      };
-  }
-});
+function resolveSkillsDirForHarness(
+  harnessKind: HarnessKind,
+  homeDir: string,
+  path: Path.Path,
+): string {
+  return harnessKind === "antigravity"
+    ? path.join(homeDir, "config", "skills")
+    : path.join(homeDir, "skills");
+}
 
 export const resolveHarnessTargets = Effect.fn("HarnessConfig.resolveTargets")(function* (input: {
   readonly userHome: string;
@@ -245,20 +200,13 @@ export const resolveHarnessTargets = Effect.fn("HarnessConfig.resolveTargets")(f
 
   const targets: ResolvedHarnessTarget[] = [];
   for (const [targetId, entry] of grouped.entries()) {
-    const { mcpConfigPath, skillsDir } = yield* resolvePathsForHarness({
-      harnessKind: entry.harnessKind,
-      homeDir: entry.homeDir,
-      userHome: input.userHome,
-      fileSystem,
-      path,
-    });
+    const skillsDir = resolveSkillsDirForHarness(entry.harnessKind, entry.homeDir, path);
 
-    const [homeExists, mcpExists, skillsExists] = yield* Effect.all([
+    const [homeExists, skillsExists] = yield* Effect.all([
       fileSystem.exists(entry.homeDir).pipe(Effect.orElseSucceed(() => false)),
-      fileSystem.exists(mcpConfigPath).pipe(Effect.orElseSucceed(() => false)),
       fileSystem.exists(skillsDir).pipe(Effect.orElseSucceed(() => false)),
     ]);
-    const detected = homeExists || mcpExists || skillsExists;
+    const detected = homeExists || skillsExists;
 
     const baseLabel = HARNESS_LABELS[entry.harnessKind];
     const label = entry.isDefaultHome
@@ -270,7 +218,6 @@ export const resolveHarnessTargets = Effect.fn("HarnessConfig.resolveTargets")(f
       harnessKind: entry.harnessKind,
       label,
       homeDir: entry.homeDir,
-      mcpConfigPath,
       skillsDir,
       instanceIds: entry.instanceIds,
       instanceLabels: entry.instanceLabels,
@@ -279,309 +226,6 @@ export const resolveHarnessTargets = Effect.fn("HarnessConfig.resolveTargets")(f
   }
 
   return targets;
-});
-
-function asStringRecord(value: unknown): Record<string, string> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof v === "string") out[k] = v;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function asStringArray(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const items = value.filter((item): item is string => typeof item === "string");
-  return items.length > 0 ? items : undefined;
-}
-
-function parseJsonMcpServers(
-  harnessKind: Exclude<HarnessKind, "codex">,
-  root: Record<string, unknown>,
-): Record<string, HarnessMcpServerSpec> {
-  const result: Record<string, HarnessMcpServerSpec> = {};
-
-  if (harnessKind === "opencode") {
-    const mcp = root.mcp;
-    if (!mcp || typeof mcp !== "object" || Array.isArray(mcp)) return result;
-    for (const [name, raw] of Object.entries(mcp as Record<string, unknown>)) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-      const obj = raw as Record<string, unknown>;
-      const enabled = typeof obj.enabled === "boolean" ? obj.enabled : true;
-      if (obj.type === "remote" || typeof obj.url === "string") {
-        if (typeof obj.url !== "string" || obj.url.trim().length === 0) continue;
-        const headers = asStringRecord(obj.headers);
-        result[name] = {
-          enabled,
-          type: "http",
-          url: obj.url,
-          ...(headers ? { headers } : {}),
-        };
-      } else {
-        const commandArr = asStringArray(obj.command);
-        if (!commandArr || commandArr.length === 0) continue;
-        const [command, ...args] = commandArr;
-        const env = asStringRecord(obj.environment ?? obj.env);
-        result[name] = {
-          enabled,
-          type: "stdio",
-          command: command!,
-          ...(args.length > 0 ? { args } : {}),
-          ...(env ? { env } : {}),
-        };
-      }
-    }
-    return result;
-  }
-
-  const servers = root.mcpServers;
-  if (!servers || typeof servers !== "object" || Array.isArray(servers)) return result;
-
-  for (const [name, raw] of Object.entries(servers as Record<string, unknown>)) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const obj = raw as Record<string, unknown>;
-    const enabled =
-      typeof obj.disabled === "boolean"
-        ? !obj.disabled
-        : typeof obj.enabled === "boolean"
-          ? obj.enabled
-          : true;
-
-    const url =
-      typeof obj.url === "string"
-        ? obj.url
-        : typeof obj.serverUrl === "string"
-          ? obj.serverUrl
-          : undefined;
-
-    if (url && !obj.command) {
-      const type = obj.type === "sse" ? "sse" : "http";
-      const headers = asStringRecord(obj.headers);
-      result[name] = {
-        enabled,
-        type,
-        url,
-        ...(headers ? { headers } : {}),
-      };
-      continue;
-    }
-
-    if (typeof obj.command === "string" && obj.command.trim().length > 0) {
-      const args = asStringArray(obj.args);
-      const env = asStringRecord(obj.env);
-      result[name] = {
-        enabled,
-        type: "stdio",
-        command: obj.command,
-        ...(args ? { args } : {}),
-        ...(env ? { env } : {}),
-      };
-    }
-  }
-
-  return result;
-}
-
-function serializeJsonMcpEntry(
-  harnessKind: Exclude<HarnessKind, "codex">,
-  spec: HarnessMcpServerSpec,
-  existing?: Record<string, unknown>,
-): Record<string, unknown> {
-  if (harnessKind === "opencode") {
-    if (spec.type === "stdio") {
-      return {
-        type: "local",
-        command: [spec.command ?? "", ...(spec.args ?? [])].filter((s) => s.length > 0),
-        ...(spec.env && Object.keys(spec.env).length > 0 ? { environment: spec.env } : {}),
-        enabled: spec.enabled,
-      };
-    }
-    return {
-      type: "remote",
-      url: spec.url ?? "",
-      ...(spec.headers && Object.keys(spec.headers).length > 0 ? { headers: spec.headers } : {}),
-      enabled: spec.enabled,
-    };
-  }
-
-  if (harnessKind === "claude") {
-    if (spec.type === "stdio") {
-      return {
-        type: "stdio",
-        command: spec.command ?? "",
-        ...(spec.args && spec.args.length > 0 ? { args: spec.args } : {}),
-        ...(spec.env && Object.keys(spec.env).length > 0 ? { env: spec.env } : {}),
-      };
-    }
-    return {
-      type: spec.type,
-      url: spec.url ?? "",
-      ...(spec.headers && Object.keys(spec.headers).length > 0 ? { headers: spec.headers } : {}),
-    };
-  }
-
-  if (harnessKind === "antigravity") {
-    const urlKey =
-      existing && typeof existing.serverUrl === "string" && existing.url === undefined
-        ? "serverUrl"
-        : "url";
-    if (spec.type === "stdio") {
-      return {
-        command: spec.command ?? "",
-        ...(spec.args && spec.args.length > 0 ? { args: spec.args } : {}),
-        ...(spec.env && Object.keys(spec.env).length > 0 ? { env: spec.env } : {}),
-        ...(!spec.enabled ? { disabled: true } : {}),
-      };
-    }
-    return {
-      [urlKey]: spec.url ?? "",
-      ...(spec.headers && Object.keys(spec.headers).length > 0 ? { headers: spec.headers } : {}),
-      ...(!spec.enabled ? { disabled: true } : {}),
-    };
-  }
-
-  // cursor
-  if (spec.type === "stdio") {
-    return {
-      command: spec.command ?? "",
-      ...(spec.args && spec.args.length > 0 ? { args: spec.args } : {}),
-      ...(spec.env && Object.keys(spec.env).length > 0 ? { env: spec.env } : {}),
-      ...(!spec.enabled ? { disabled: true } : {}),
-    };
-  }
-  return {
-    url: spec.url ?? "",
-    ...(spec.headers && Object.keys(spec.headers).length > 0 ? { headers: spec.headers } : {}),
-    ...(!spec.enabled ? { disabled: true } : {}),
-  };
-}
-
-export const readTargetMcpServers = Effect.fn("HarnessConfig.readTargetMcpServers")(function* (
-  target: ResolvedHarnessTarget,
-  stashedDisabledClaude?: Readonly<Record<string, HarnessMcpServerSpec>>,
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const exists = yield* fileSystem
-    .exists(target.mcpConfigPath)
-    .pipe(Effect.orElseSucceed(() => false));
-  const servers: Record<string, HarnessMcpServerSpec> = {};
-
-  if (exists) {
-    const text = yield* fileSystem.readFileString(target.mcpConfigPath);
-    if (target.harnessKind === "codex") {
-      Object.assign(servers, parseCodexMcpServers(text));
-    } else {
-      const parsed = yield* Effect.try({
-        try: () => parseJsoncObject(text),
-        catch: (cause) =>
-          new HarnessConfigError({
-            message: `Invalid JSON in ${target.mcpConfigPath}: ${cause instanceof Error ? cause.message : String(cause)}`,
-          }),
-      });
-      Object.assign(servers, parseJsonMcpServers(target.harnessKind, parsed));
-    }
-  }
-
-  if (target.harnessKind === "claude" && stashedDisabledClaude) {
-    for (const [name, spec] of Object.entries(stashedDisabledClaude)) {
-      if (!(name in servers)) {
-        servers[name] = { ...spec, enabled: false };
-      }
-    }
-  }
-
-  return servers;
-});
-
-export const writeTargetMcpServer = Effect.fn("HarnessConfig.writeTargetMcpServer")(function* (
-  target: ResolvedHarnessTarget,
-  name: string,
-  spec: HarnessMcpServerSpec,
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  yield* fileSystem.makeDirectory(path.dirname(target.mcpConfigPath), { recursive: true });
-
-  const exists = yield* fileSystem
-    .exists(target.mcpConfigPath)
-    .pipe(Effect.orElseSucceed(() => false));
-  const currentText = exists ? yield* fileSystem.readFileString(target.mcpConfigPath) : "";
-
-  if (target.harnessKind === "codex") {
-    const nextText = upsertCodexMcpServer(currentText, name, spec);
-    yield* fileSystem.writeFileString(target.mcpConfigPath, nextText);
-    return;
-  }
-
-  const root = yield* Effect.try({
-    try: () => parseJsoncObject(currentText),
-    catch: (cause) =>
-      new HarnessConfigError({
-        message: `Invalid JSON in ${target.mcpConfigPath}: ${cause instanceof Error ? cause.message : String(cause)}`,
-      }),
-  });
-
-  const containerKey = target.harnessKind === "opencode" ? "mcp" : "mcpServers";
-  const existingContainer =
-    root[containerKey] &&
-    typeof root[containerKey] === "object" &&
-    !Array.isArray(root[containerKey])
-      ? ({ ...(root[containerKey] as Record<string, unknown>) } as Record<string, unknown>)
-      : {};
-
-  // Claude Code does not honor `disabled: true` inside ~/.claude.json, so disabled servers are removed from it and stashed in state.
-  if (target.harnessKind === "claude" && !spec.enabled) {
-    delete existingContainer[name];
-  } else {
-    const existingEntry =
-      existingContainer[name] &&
-      typeof existingContainer[name] === "object" &&
-      !Array.isArray(existingContainer[name])
-        ? (existingContainer[name] as Record<string, unknown>)
-        : undefined;
-    existingContainer[name] = serializeJsonMcpEntry(target.harnessKind, spec, existingEntry);
-  }
-
-  root[containerKey] = existingContainer;
-  yield* fileSystem.writeFileString(target.mcpConfigPath, `${encodePrettyJson(root)}\n`);
-});
-
-export const removeTargetMcpServer = Effect.fn("HarnessConfig.removeTargetMcpServer")(function* (
-  target: ResolvedHarnessTarget,
-  name: string,
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const exists = yield* fileSystem
-    .exists(target.mcpConfigPath)
-    .pipe(Effect.orElseSucceed(() => false));
-  if (!exists) return;
-
-  const currentText = yield* fileSystem.readFileString(target.mcpConfigPath);
-  if (target.harnessKind === "codex") {
-    const nextText = deleteCodexMcpServer(currentText, name);
-    yield* fileSystem.writeFileString(target.mcpConfigPath, nextText);
-    return;
-  }
-
-  const root = yield* Effect.try({
-    try: () => parseJsoncObject(currentText),
-    catch: (cause) =>
-      new HarnessConfigError({
-        message: `Invalid JSON in ${target.mcpConfigPath}: ${cause instanceof Error ? cause.message : String(cause)}`,
-      }),
-  });
-  const containerKey = target.harnessKind === "opencode" ? "mcp" : "mcpServers";
-  if (
-    root[containerKey] &&
-    typeof root[containerKey] === "object" &&
-    !Array.isArray(root[containerKey])
-  ) {
-    const nextContainer = { ...(root[containerKey] as Record<string, unknown>) };
-    delete nextContainer[name];
-    root[containerKey] = nextContainer;
-    yield* fileSystem.writeFileString(target.mcpConfigPath, `${encodePrettyJson(root)}\n`);
-  }
 });
 
 export function parseSkillFrontmatter(content: string): {
@@ -678,29 +322,3 @@ export const scanSkillsDirectory = Effect.fn("HarnessConfig.scanSkillsDirectory"
 
   return skills.toSorted((a, b) => a.name.localeCompare(b.name));
 });
-
-function recordsEqual(
-  left: Readonly<Record<string, string>> | undefined,
-  right: Readonly<Record<string, string>> | undefined,
-): boolean {
-  const leftKeys = Object.keys(left ?? {});
-  const rightKeys = Object.keys(right ?? {});
-  if (leftKeys.length !== rightKeys.length) return false;
-  for (const key of leftKeys) {
-    if ((left ?? {})[key] !== (right ?? {})[key]) return false;
-  }
-  return true;
-}
-
-export function mcpSpecsEqual(a: HarnessMcpServerSpec, b: HarnessMcpServerSpec): boolean {
-  if (a.enabled !== b.enabled) return false;
-  if (a.type !== b.type) return false;
-  if ((a.command ?? "") !== (b.command ?? "")) return false;
-  const aArgs = a.args ?? [];
-  const bArgs = b.args ?? [];
-  if (aArgs.length !== bArgs.length || aArgs.some((arg, i) => arg !== bArgs[i])) return false;
-  if ((a.url ?? "") !== (b.url ?? "")) return false;
-  if (!recordsEqual(a.env, b.env)) return false;
-  if (!recordsEqual(a.headers, b.headers)) return false;
-  return true;
-}

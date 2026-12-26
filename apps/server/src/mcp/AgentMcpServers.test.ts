@@ -9,7 +9,7 @@ import * as Path from "effect/Path";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentMcpServers from "./AgentMcpServers.ts";
-import { parseClaudeJson, parseCodexToml } from "./AgentMcpServers.ts";
+import { parseClaudeJson, parseCodexToml, parseOpenCodeJson } from "./AgentMcpServers.ts";
 
 it("brings references along and leaves written secrets for the user", () => {
   const [server] = parseClaudeJson(
@@ -419,5 +419,96 @@ it.effect("expands ~/ in an instance CLAUDE_CONFIG_DIR as Claude's launch does",
       },
     );
     assert.deepStrictEqual(names, ["custom-home"]);
+  }),
+);
+
+it("parses OpenCode local and remote MCP entries including disabled state and secrets", () => {
+  const servers = parseOpenCodeJson(`{
+    // comment
+    "mcp": {
+      "blender": {
+        "type": "local",
+        "command": ["mcp-for-blender", "--port", "9876"],
+        "environment": { "BLENDER_TOKEN": "sk-secret", "PUBLIC_VAR": "\${PUBLIC_VAR}" },
+        "enabled": true
+      },
+      "ureal": {
+        "type": "remote",
+        "url": "http://127.0.0.1:8000/mcp",
+        "headers": { "Authorization": "Bearer secret-val" },
+        "enabled": false
+      }
+    }
+  }`);
+  assert.deepStrictEqual(
+    servers.map(({ name, transport, disabled, valuesToEnter }) => ({
+      name,
+      transport,
+      disabled,
+      valuesToEnter,
+    })),
+    [
+      {
+        name: "blender",
+        transport: {
+          type: "stdio",
+          command: "mcp-for-blender",
+          args: ["--port", "9876"],
+          env: [
+            { name: "BLENDER_TOKEN", value: "", sensitive: true },
+            { name: "PUBLIC_VAR", value: "${PUBLIC_VAR}", sensitive: false },
+          ],
+        },
+        disabled: false,
+        valuesToEnter: ["BLENDER_TOKEN"],
+      },
+      {
+        name: "ureal",
+        transport: {
+          type: "http",
+          url: "http://127.0.0.1:8000/mcp",
+          headers: [{ name: "Authorization", value: "", sensitive: true }],
+        },
+        disabled: true,
+        valuesToEnter: ["Authorization header"],
+      },
+    ],
+  );
+});
+
+it.effect("discovers Antigravity CLI (~/.gemini/config/mcp_config.json) and OpenCode configs", () =>
+  Effect.gen(function* () {
+    const names = yield* serverNamesWith(
+      () => ({
+        providerInstances: {
+          [ProviderInstanceId.make("claudeAgent")]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: false,
+          },
+          [ProviderInstanceId.make("codex")]: {
+            driver: ProviderDriverKind.make("codex"),
+            enabled: false,
+          },
+        },
+      }),
+      {
+        ".gemini/config/mcp_config.json": JSON.stringify({
+          mcpServers: { agyCli: { command: "mcp-agy" } },
+        }),
+        ".gemini/antigravity/mcp_config.json": JSON.stringify({
+          mcpServers: {
+            agyCli: { command: "mcp-agy" },
+            agyLegacy: { url: "http://127.0.0.1:8001/mcp" },
+          },
+        }),
+        ".config/opencode/opencode.jsonc": `{
+          // OpenCode MCP
+          "mcp": {
+            "ocLocal": { "type": "local", "command": ["oc-mcp"], "enabled": true }
+          }
+        }`,
+      },
+    );
+    assert.deepStrictEqual(names.toSorted(), ["agyCli", "agyLegacy", "ocLocal"]);
   }),
 );

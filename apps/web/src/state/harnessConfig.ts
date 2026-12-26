@@ -18,31 +18,6 @@ export const harnessConfigReadSkill = createEnvironmentRpcCommand(connectionAtom
   tag: WS_METHODS.harnessConfigReadSkill,
 });
 
-export const harnessConfigUpsertMcp = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:harness-config:upsert-mcp",
-  tag: WS_METHODS.harnessConfigUpsertMcp,
-});
-
-export const harnessConfigDeleteMcp = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:harness-config:delete-mcp",
-  tag: WS_METHODS.harnessConfigDeleteMcp,
-});
-
-export const harnessConfigToggleMcp = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:harness-config:toggle-mcp",
-  tag: WS_METHODS.harnessConfigToggleMcp,
-});
-
-export const harnessConfigPromoteMcp = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:harness-config:promote-mcp",
-  tag: WS_METHODS.harnessConfigPromoteMcp,
-});
-
-export const harnessConfigResolveMcpConflict = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:harness-config:resolve-mcp-conflict",
-  tag: WS_METHODS.harnessConfigResolveMcpConflict,
-});
-
 export const harnessConfigPromoteSkill = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "environment-data:harness-config:promote-skill",
   tag: WS_METHODS.harnessConfigPromoteSkill,

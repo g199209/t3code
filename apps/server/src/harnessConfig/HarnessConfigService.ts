@@ -10,24 +10,17 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import {
   HarnessConfigError,
-  HarnessMcpServerSpec,
-  type GlobalMcpServerEntry,
   type GlobalSkillEntry,
-  type HarnessConfigDeleteMcpInput,
   type HarnessConfigDeleteSkillInput,
   type HarnessConfigDemoteSkillInput,
   type HarnessConfigImportSkillInput,
-  type HarnessConfigPromoteMcpInput,
   type HarnessConfigPromoteSkillInput,
   type HarnessConfigReadSkillInput,
   type HarnessConfigReadSkillResult,
   type HarnessConfigResolveConflictInput,
   type HarnessConfigSnapshot,
-  type HarnessConfigToggleMcpInput,
-  type HarnessConfigUpsertMcpInput,
   type HarnessItemOrigin,
   type HarnessSyncStatus,
-  type HarnessTargetMcpEntry,
   type HarnessTargetSkillEntry,
   type HarnessTargetSnapshot,
   type HarnessTargetSyncSummary,
@@ -36,26 +29,16 @@ import {
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import {
-  mcpSpecsEqual,
   parseSkillFrontmatter,
-  readTargetMcpServers,
-  removeTargetMcpServer,
   resolveHarnessTargets,
   scanSkillsDirectory,
-  writeTargetMcpServer,
   type RawSkillEntry,
   type ResolvedHarnessTarget,
 } from "./adapters.ts";
 
+// Legacy harness-config.json files may still hold MCP keys; Schema.Struct ignores extra keys on decode.
 const PersistedHarnessConfigState = Schema.Struct({
   version: Schema.Literal(1),
-  globalMcpServers: Schema.Record(Schema.String, HarnessMcpServerSpec),
-  managedMcpTargets: Schema.Record(Schema.String, Schema.Array(Schema.String)),
-  keptLocalMcpTargets: Schema.Record(Schema.String, Schema.Array(Schema.String)),
-  disabledClaudeMcp: Schema.Record(
-    Schema.String,
-    Schema.Record(Schema.String, HarnessMcpServerSpec),
-  ),
   globalSkillNames: Schema.Array(Schema.String),
   copiedSkillTargets: Schema.Record(Schema.String, Schema.Array(Schema.String)),
   keptLocalSkillTargets: Schema.Record(Schema.String, Schema.Array(Schema.String)),
@@ -63,10 +46,6 @@ const PersistedHarnessConfigState = Schema.Struct({
 
 interface MutableHarnessConfigState {
   version: 1;
-  globalMcpServers: Record<string, HarnessMcpServerSpec>;
-  managedMcpTargets: Record<string, string[]>;
-  keptLocalMcpTargets: Record<string, string[]>;
-  disabledClaudeMcp: Record<string, Record<string, HarnessMcpServerSpec>>;
   globalSkillNames: string[];
   copiedSkillTargets: Record<string, string[]>;
   keptLocalSkillTargets: Record<string, string[]>;
@@ -82,10 +61,6 @@ const encodePersistedState = Schema.encodeSync(
 function emptyState(): MutableHarnessConfigState {
   return {
     version: 1,
-    globalMcpServers: {},
-    managedMcpTargets: {},
-    keptLocalMcpTargets: {},
-    disabledClaudeMcp: {},
     globalSkillNames: [],
     copiedSkillTargets: {},
     keptLocalSkillTargets: {},
@@ -102,16 +77,8 @@ function toMutableState(
     }
     return out;
   };
-  const disabledClaudeMcp: Record<string, Record<string, HarnessMcpServerSpec>> = {};
-  for (const [targetId, servers] of Object.entries(decoded.disabledClaudeMcp)) {
-    disabledClaudeMcp[targetId] = { ...servers };
-  }
   return {
     version: 1,
-    globalMcpServers: { ...decoded.globalMcpServers },
-    managedMcpTargets: copyStringLists(decoded.managedMcpTargets),
-    keptLocalMcpTargets: copyStringLists(decoded.keptLocalMcpTargets),
-    disabledClaudeMcp,
     globalSkillNames: [...decoded.globalSkillNames],
     copiedSkillTargets: copyStringLists(decoded.copiedSkillTargets),
     keptLocalSkillTargets: copyStringLists(decoded.keptLocalSkillTargets),
@@ -148,19 +115,6 @@ function validateSkillName(name: string): string | null {
     return null;
   }
   return trimmed;
-}
-
-function validateMcpSpec(spec: HarnessMcpServerSpec): string | null {
-  if (spec.type === "stdio") {
-    if (!spec.command || spec.command.trim().length === 0) {
-      return "Command is required for stdio MCP servers.";
-    }
-  } else {
-    if (!spec.url || spec.url.trim().length === 0) {
-      return "URL is required for HTTP/SSE MCP servers.";
-    }
-  }
-  return null;
 }
 
 function isTargetActiveForSync(target: ResolvedHarnessTarget): boolean {
@@ -233,21 +187,6 @@ export class HarnessConfigService extends Context.Service<
     readonly readSkill: (
       input: HarnessConfigReadSkillInput,
     ) => Effect.Effect<HarnessConfigReadSkillResult, HarnessConfigError>;
-    readonly upsertMcp: (
-      input: HarnessConfigUpsertMcpInput,
-    ) => Effect.Effect<HarnessConfigSnapshot, HarnessConfigError>;
-    readonly deleteMcp: (
-      input: HarnessConfigDeleteMcpInput,
-    ) => Effect.Effect<HarnessConfigSnapshot, HarnessConfigError>;
-    readonly toggleMcp: (
-      input: HarnessConfigToggleMcpInput,
-    ) => Effect.Effect<HarnessConfigSnapshot, HarnessConfigError>;
-    readonly promoteMcp: (
-      input: HarnessConfigPromoteMcpInput,
-    ) => Effect.Effect<HarnessConfigSnapshot, HarnessConfigError>;
-    readonly resolveMcpConflict: (
-      input: HarnessConfigResolveConflictInput,
-    ) => Effect.Effect<HarnessConfigSnapshot, HarnessConfigError>;
     readonly promoteSkill: (
       input: HarnessConfigPromoteSkillInput,
     ) => Effect.Effect<HarnessConfigSnapshot, HarnessConfigError>;
@@ -336,49 +275,6 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
       providerInstances: settings.providerInstances,
     });
   });
-
-  const writeMcpWithClaudeStash = Effect.fn("HarnessConfigService.writeMcpWithClaudeStash")(
-    function* (
-      target: ResolvedHarnessTarget,
-      name: string,
-      spec: HarnessMcpServerSpec,
-      state: MutableHarnessConfigState,
-    ) {
-      yield* writeTargetMcpServer(target, name, spec).pipe(
-        Effect.mapError(
-          (cause) =>
-            new HarnessConfigError({
-              message: `Failed to update ${target.label} MCP config: ${cause instanceof Error ? cause.message : String(cause)}`,
-            }),
-        ),
-      );
-      if (target.harnessKind === "claude") {
-        const stash = state.disabledClaudeMcp[target.targetId] ?? {};
-        if (!spec.enabled) {
-          stash[name] = { ...spec, enabled: false };
-          state.disabledClaudeMcp[target.targetId] = stash;
-        } else if (name in stash) {
-          delete stash[name];
-        }
-      }
-    },
-  );
-
-  const removeMcpWithClaudeStash = Effect.fn("HarnessConfigService.removeMcpWithClaudeStash")(
-    function* (target: ResolvedHarnessTarget, name: string, state: MutableHarnessConfigState) {
-      yield* removeTargetMcpServer(target, name).pipe(
-        Effect.mapError(
-          (cause) =>
-            new HarnessConfigError({
-              message: `Failed to remove ${name} from ${target.label}: ${cause instanceof Error ? cause.message : String(cause)}`,
-            }),
-        ),
-      );
-      if (target.harnessKind === "claude" && state.disabledClaudeMcp[target.targetId]) {
-        delete state.disabledClaudeMcp[target.targetId]![name];
-      }
-    },
-  );
 
   // Sync global skills as self-contained real directory copies inside each harness's skillsDir.
   // Cross-directory symlinks pointing into ~/.t3/userdata/global-skills trip harness realpath
@@ -478,41 +374,6 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
   ) {
     const activeTargets = targets.filter(isTargetActiveForSync);
 
-    // 1. Sync Global MCP Servers
-    for (const [name, globalSpec] of Object.entries(state.globalMcpServers)) {
-      for (const target of activeTargets) {
-        const keptList = ensureList(state.keptLocalMcpTargets, target.targetId);
-        if (keptList.includes(name)) continue;
-
-        const existingMap = yield* readTargetMcpServers(
-          target,
-          state.disabledClaudeMcp[target.targetId],
-        ).pipe(Effect.orElseSucceed(() => null));
-        if (existingMap === null) continue;
-
-        const managedList = ensureList(state.managedMcpTargets, target.targetId);
-        const existingSpec = existingMap[name];
-
-        if (!existingSpec) {
-          yield* writeMcpWithClaudeStash(target, name, globalSpec, state).pipe(
-            Effect.orElseSucceed(() => undefined),
-          );
-          addUnique(managedList, name);
-        } else if (managedList.includes(name)) {
-          if (!mcpSpecsEqual(existingSpec, globalSpec)) {
-            yield* writeMcpWithClaudeStash(target, name, globalSpec, state).pipe(
-              Effect.orElseSucceed(() => undefined),
-            );
-          }
-        } else if (mcpSpecsEqual(existingSpec, globalSpec)) {
-          // Identical config already exists; adopt it as managed without rewriting.
-          addUnique(managedList, name);
-        }
-        // Otherwise leave unmanaged differing local entry untouched so it surfaces as a conflict.
-      }
-    }
-
-    // 2. Sync Global Skills
     for (const skillName of state.globalSkillNames) {
       const globalSkillPath = path.join(globalSkillsDir, skillName);
       const exists = yield* fileSystem
@@ -544,68 +405,24 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
 
     const targetDataList: Array<{
       readonly target: ResolvedHarnessTarget;
-      readonly mcpMap: Record<string, HarnessMcpServerSpec> | null;
-      readonly mcpError?: string;
       readonly skills: ReadonlyArray<RawSkillEntry>;
       readonly skillsError?: string;
     }> = [];
 
     for (const target of targets) {
-      const mcpResult = yield* readTargetMcpServers(
-        target,
-        state.disabledClaudeMcp[target.targetId],
-      ).pipe(
-        Effect.map((mcpMap) => ({ mcpMap, mcpError: undefined as string | undefined })),
-        Effect.catch((cause) =>
-          Effect.succeed({
-            mcpMap: null as Record<string, HarnessMcpServerSpec> | null,
-            mcpError: cause instanceof Error ? cause.message : String(cause),
-          }),
-        ),
-      );
       const copiedSet = new Set(state.copiedSkillTargets[target.targetId] ?? []);
       const skills = yield* scanSkillsDirectory(target.skillsDir, copiedSet);
 
       targetDataList.push({
         target,
-        mcpMap: mcpResult.mcpMap,
-        ...(mcpResult.mcpError ? { mcpError: mcpResult.mcpError } : {}),
         skills,
       });
     }
 
     const targetSnapshots: HarnessTargetSnapshot[] = targetDataList.map((data) => {
-      const { target, mcpMap, mcpError, skills, skillsError } = data;
-      const managedMcpSet = new Set(state.managedMcpTargets[target.targetId] ?? []);
-      const keptMcpSet = new Set(state.keptLocalMcpTargets[target.targetId] ?? []);
+      const { target, skills, skillsError } = data;
       const keptSkillSet = new Set(state.keptLocalSkillTargets[target.targetId] ?? []);
       const copiedSkillSet = new Set(state.copiedSkillTargets[target.targetId] ?? []);
-
-      const mcpEntries: HarnessTargetMcpEntry[] = Object.entries(mcpMap ?? {})
-        .toSorted(([a], [b]) => a.localeCompare(b))
-        .map(([name, spec]) => {
-          const globalSpec = state.globalMcpServers[name];
-          let origin: HarnessItemOrigin = "local";
-          let conflictMessage: string | undefined;
-
-          if (globalSpec) {
-            if (keptMcpSet.has(name)) {
-              origin = "kept_local";
-            } else if (managedMcpSet.has(name) || mcpSpecsEqual(spec, globalSpec)) {
-              origin = "global";
-            } else {
-              origin = "conflict";
-              conflictMessage = "Local MCP configuration differs from the global definition.";
-            }
-          }
-
-          return {
-            name,
-            origin,
-            spec,
-            ...(conflictMessage ? { conflictMessage } : {}),
-          };
-        });
 
       const skillEntries: HarnessTargetSkillEntry[] = skills.map((entry) => {
         const isManagedGlobal = managedGlobalSkillSet.has(entry.name);
@@ -643,52 +460,16 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
         harnessKind: target.harnessKind,
         label: target.label,
         homeDir: target.homeDir,
-        mcpConfigPath: target.mcpConfigPath,
         skillsDir: target.skillsDir,
         instanceIds: [...target.instanceIds],
         instanceLabels: [...target.instanceLabels],
         detected: target.detected,
-        ...(mcpError ? { mcpError } : {}),
         ...(skillsError ? { skillsError } : {}),
-        mcpServers: mcpEntries,
         skills: skillEntries,
       };
     });
 
     const activeDataList = targetDataList.filter((d) => isTargetActiveForSync(d.target));
-
-    const globalMcpServers: GlobalMcpServerEntry[] = Object.entries(state.globalMcpServers)
-      .toSorted(([a], [b]) => a.localeCompare(b))
-      .map(([name, spec]) => {
-        const summaries: HarnessTargetSyncSummary[] = activeDataList.map((data) => {
-          const { target, mcpMap, mcpError } = data;
-          if (mcpError || mcpMap === null) {
-            return {
-              targetId: target.targetId,
-              harnessKind: target.harnessKind,
-              label: target.label,
-              status: "error",
-              ...(mcpError ? { error: mcpError } : {}),
-            };
-          }
-          const keptSet = new Set(state.keptLocalMcpTargets[target.targetId] ?? []);
-          const managedSet = new Set(state.managedMcpTargets[target.targetId] ?? []);
-          const localSpec = mcpMap[name];
-          let status: HarnessSyncStatus = "missing";
-          if (keptSet.has(name)) {
-            status = "kept_local";
-          } else if (localSpec) {
-            status = managedSet.has(name) || mcpSpecsEqual(localSpec, spec) ? "synced" : "conflict";
-          }
-          return {
-            targetId: target.targetId,
-            harnessKind: target.harnessKind,
-            label: target.label,
-            status,
-          };
-        });
-        return { name, spec, targets: summaries };
-      });
 
     const allGlobalSkillNames = new Set<string>([
       ...state.globalSkillNames,
@@ -736,7 +517,6 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
     return {
       globalSkillsDir,
       targets: targetSnapshots,
-      globalMcpServers,
       globalSkills,
     };
   });
@@ -787,243 +567,6 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
-    );
-  });
-
-  const upsertMcp = Effect.fn("HarnessConfigService.upsertMcp")(function* (
-    input: HarnessConfigUpsertMcpInput,
-  ) {
-    return yield* withLock(
-      Effect.gen(function* () {
-        const validationError = validateMcpSpec(input.server);
-        if (validationError) {
-          return yield* new HarnessConfigError({ message: validationError });
-        }
-        const state = yield* loadState();
-        const targets = yield* resolveTargets();
-
-        if (input.scope === "global") {
-          if (input.previousName && input.previousName !== input.name) {
-            delete state.globalMcpServers[input.previousName];
-            for (const target of targets) {
-              const managedList = ensureList(state.managedMcpTargets, target.targetId);
-              if (managedList.includes(input.previousName)) {
-                yield* removeMcpWithClaudeStash(target, input.previousName, state);
-                removeItem(managedList, input.previousName);
-              }
-              removeItem(
-                ensureList(state.keptLocalMcpTargets, target.targetId),
-                input.previousName,
-              );
-            }
-          }
-          state.globalMcpServers[input.name] = input.server;
-          yield* syncAllInternal(targets, state);
-        } else {
-          const target = targets.find((t) => t.targetId === input.targetId);
-          if (!target) {
-            return yield* new HarnessConfigError({
-              message: `Unknown harness target: ${input.targetId ?? "(none)"}`,
-            });
-          }
-          if (input.previousName && input.previousName !== input.name) {
-            yield* removeMcpWithClaudeStash(target, input.previousName, state);
-            removeItem(ensureList(state.managedMcpTargets, target.targetId), input.previousName);
-            removeItem(ensureList(state.keptLocalMcpTargets, target.targetId), input.previousName);
-          }
-          yield* writeMcpWithClaudeStash(target, input.name, input.server, state);
-          if (input.name in state.globalMcpServers) {
-            if (mcpSpecsEqual(input.server, state.globalMcpServers[input.name]!)) {
-              addUnique(ensureList(state.managedMcpTargets, target.targetId), input.name);
-              removeItem(ensureList(state.keptLocalMcpTargets, target.targetId), input.name);
-            } else {
-              removeItem(ensureList(state.managedMcpTargets, target.targetId), input.name);
-              addUnique(ensureList(state.keptLocalMcpTargets, target.targetId), input.name);
-            }
-          }
-        }
-
-        yield* saveState(state);
-        return yield* buildSnapshot(targets, state);
-      }),
-    );
-  });
-
-  const deleteMcp = Effect.fn("HarnessConfigService.deleteMcp")(function* (
-    input: HarnessConfigDeleteMcpInput,
-  ) {
-    return yield* withLock(
-      Effect.gen(function* () {
-        const state = yield* loadState();
-        const targets = yield* resolveTargets();
-
-        if (input.scope === "global") {
-          delete state.globalMcpServers[input.name];
-          for (const target of targets) {
-            const managedList = ensureList(state.managedMcpTargets, target.targetId);
-            if (managedList.includes(input.name)) {
-              yield* removeMcpWithClaudeStash(target, input.name, state);
-              removeItem(managedList, input.name);
-            }
-            removeItem(ensureList(state.keptLocalMcpTargets, target.targetId), input.name);
-          }
-        } else {
-          const target = targets.find((t) => t.targetId === input.targetId);
-          if (!target) {
-            return yield* new HarnessConfigError({
-              message: `Unknown harness target: ${input.targetId ?? "(none)"}`,
-            });
-          }
-          yield* removeMcpWithClaudeStash(target, input.name, state);
-          removeItem(ensureList(state.managedMcpTargets, target.targetId), input.name);
-          if (input.name in state.globalMcpServers) {
-            // Keep it from immediately re-syncing if user intentionally deleted it on this target.
-            addUnique(ensureList(state.keptLocalMcpTargets, target.targetId), input.name);
-          }
-        }
-
-        yield* saveState(state);
-        return yield* buildSnapshot(targets, state);
-      }),
-    );
-  });
-
-  const toggleMcp = Effect.fn("HarnessConfigService.toggleMcp")(function* (
-    input: HarnessConfigToggleMcpInput,
-  ) {
-    return yield* withLock(
-      Effect.gen(function* () {
-        const state = yield* loadState();
-        const targets = yield* resolveTargets();
-
-        if (input.scope === "global") {
-          const existing = state.globalMcpServers[input.name];
-          if (!existing) {
-            return yield* new HarnessConfigError({
-              message: `Global MCP server "${input.name}" not found.`,
-            });
-          }
-          state.globalMcpServers[input.name] = { ...existing, enabled: input.enabled };
-          yield* syncAllInternal(targets, state);
-        } else {
-          const target = targets.find((t) => t.targetId === input.targetId);
-          if (!target) {
-            return yield* new HarnessConfigError({
-              message: `Unknown harness target: ${input.targetId ?? "(none)"}`,
-            });
-          }
-          const currentMap = yield* readTargetMcpServers(
-            target,
-            state.disabledClaudeMcp[target.targetId],
-          ).pipe(
-            Effect.mapError(
-              (cause) =>
-                new HarnessConfigError({
-                  message: cause instanceof Error ? cause.message : String(cause),
-                }),
-            ),
-          );
-          const existing = currentMap[input.name];
-          if (!existing) {
-            return yield* new HarnessConfigError({
-              message: `MCP server "${input.name}" not found in ${target.label}.`,
-            });
-          }
-          const updated: HarnessMcpServerSpec = { ...existing, enabled: input.enabled };
-          yield* writeMcpWithClaudeStash(target, input.name, updated, state);
-          if (input.name in state.globalMcpServers) {
-            if (mcpSpecsEqual(updated, state.globalMcpServers[input.name]!)) {
-              addUnique(ensureList(state.managedMcpTargets, target.targetId), input.name);
-              removeItem(ensureList(state.keptLocalMcpTargets, target.targetId), input.name);
-            } else {
-              removeItem(ensureList(state.managedMcpTargets, target.targetId), input.name);
-              addUnique(ensureList(state.keptLocalMcpTargets, target.targetId), input.name);
-            }
-          }
-        }
-
-        yield* saveState(state);
-        return yield* buildSnapshot(targets, state);
-      }),
-    );
-  });
-
-  const promoteMcp = Effect.fn("HarnessConfigService.promoteMcp")(function* (
-    input: HarnessConfigPromoteMcpInput,
-  ) {
-    return yield* withLock(
-      Effect.gen(function* () {
-        const state = yield* loadState();
-        const targets = yield* resolveTargets();
-        const target = targets.find((t) => t.targetId === input.targetId);
-        if (!target) {
-          return yield* new HarnessConfigError({
-            message: `Unknown harness target: ${input.targetId}`,
-          });
-        }
-        const currentMap = yield* readTargetMcpServers(
-          target,
-          state.disabledClaudeMcp[target.targetId],
-        ).pipe(
-          Effect.mapError(
-            (cause) =>
-              new HarnessConfigError({
-                message: cause instanceof Error ? cause.message : String(cause),
-              }),
-          ),
-        );
-        const existing = currentMap[input.name];
-        if (!existing) {
-          return yield* new HarnessConfigError({
-            message: `MCP server "${input.name}" not found in ${target.label}.`,
-          });
-        }
-
-        state.globalMcpServers[input.name] = existing;
-        addUnique(ensureList(state.managedMcpTargets, target.targetId), input.name);
-        removeItem(ensureList(state.keptLocalMcpTargets, target.targetId), input.name);
-        yield* syncAllInternal(targets, state);
-        yield* saveState(state);
-        return yield* buildSnapshot(targets, state);
-      }),
-    );
-  });
-
-  const resolveMcpConflict = Effect.fn("HarnessConfigService.resolveMcpConflict")(function* (
-    input: HarnessConfigResolveConflictInput,
-  ) {
-    return yield* withLock(
-      Effect.gen(function* () {
-        const state = yield* loadState();
-        const targets = yield* resolveTargets();
-        const target = targets.find((t) => t.targetId === input.targetId);
-        if (!target) {
-          return yield* new HarnessConfigError({
-            message: `Unknown harness target: ${input.targetId}`,
-          });
-        }
-        const globalSpec = state.globalMcpServers[input.name];
-        if (!globalSpec) {
-          return yield* new HarnessConfigError({
-            message: `Global MCP server "${input.name}" not found.`,
-          });
-        }
-
-        const managedList = ensureList(state.managedMcpTargets, target.targetId);
-        const keptList = ensureList(state.keptLocalMcpTargets, target.targetId);
-
-        if (input.resolution === "overwrite_with_global") {
-          yield* writeMcpWithClaudeStash(target, input.name, globalSpec, state);
-          addUnique(managedList, input.name);
-          removeItem(keptList, input.name);
-        } else {
-          removeItem(managedList, input.name);
-          addUnique(keptList, input.name);
-        }
-
-        yield* saveState(state);
-        return yield* buildSnapshot(targets, state);
-      }),
     );
   });
 
@@ -1343,11 +886,6 @@ export const makeHarnessConfigService = Effect.fn("HarnessConfigService.make")(f
   return HarnessConfigService.of({
     getSnapshot,
     readSkill,
-    upsertMcp,
-    deleteMcp,
-    toggleMcp,
-    promoteMcp,
-    resolveMcpConflict,
     promoteSkill,
     demoteSkill,
     deleteSkill,

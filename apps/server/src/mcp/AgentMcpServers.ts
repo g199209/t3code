@@ -238,6 +238,49 @@ export function parseCodexToml(text: string): ReadonlyArray<FoundMcpServer> {
   });
 }
 
+const OPENCODE_ENTRY_KEYS = new Set([
+  "type",
+  "command",
+  "environment",
+  "env",
+  "url",
+  "headers",
+  "enabled",
+]);
+
+/** OpenCode's `opencode.json(c)` top-level `mcp` table (`local` stdio / `remote` http). */
+export function parseOpenCodeJson(text: string): ReadonlyArray<FoundMcpServer> {
+  const file: unknown = parseJsonc(text);
+  if (!isRecord(file) || !isRecord(file.mcp)) return [];
+  return Object.entries(file.mcp).flatMap(([name, entry]) => {
+    if (!isRecord(entry)) return [];
+    const valuesToEnter: Array<string> = [];
+    const common = {
+      valuesToEnter,
+      dropped: Object.keys(entry).filter((key) => !OPENCODE_ENTRY_KEYS.has(key)),
+      disabled: entry.enabled === false,
+    };
+    const url = stringOf(entry.url);
+    if (entry.type === "remote" || url !== undefined) {
+      if (url === undefined) return [];
+      const headers = variables(
+        entry.headers,
+        valuesToEnter,
+        (header) => `${header} header`,
+        headerKey,
+      );
+      return found(name, { type: "http", url, headers }, common) ?? [];
+    }
+    const commandParts = Array.isArray(entry.command)
+      ? entry.command.filter((part): part is string => typeof part === "string" && part.length > 0)
+      : [];
+    const [command, ...args] = commandParts;
+    if (command === undefined) return [];
+    const env = variables(entry.environment ?? entry.env, valuesToEnter);
+    return found(name, { type: "stdio", command, args, env }, common) ?? [];
+  });
+}
+
 interface ConfigFile {
   readonly agent: string;
   readonly driver: ProviderDriverKind;
@@ -316,6 +359,18 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
       parse: parseCodexToml,
     })),
     {
+      agent: "OpenCode",
+      driver: ProviderDriverKind.make("opencode"),
+      path: path.join(dir("XDG_CONFIG_HOME", path.join(".config")), "opencode", "opencode.jsonc"),
+      parse: parseOpenCodeJson,
+    },
+    {
+      agent: "OpenCode",
+      driver: ProviderDriverKind.make("opencode"),
+      path: path.join(dir("XDG_CONFIG_HOME", path.join(".config")), "opencode", "opencode.json"),
+      parse: parseOpenCodeJson,
+    },
+    {
       agent: "Grok Build",
       driver: ProviderDriverKind.make("cursor"),
       // CURSOR_CONFIG_DIR moves only Cursor's cli-config.json; it loads MCP servers from here.
@@ -326,6 +381,12 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
       agent: "Kiro",
       driver: ProviderDriverKind.make("kiro"),
       path: path.join(home, ".kiro", "settings", "mcp.json"),
+      parse: parseMcpServersJson,
+    },
+    {
+      agent: "Antigravity",
+      driver: ProviderDriverKind.make("antigravity"),
+      path: path.join(home, ".gemini", "config", "mcp_config.json"),
       parse: parseMcpServersJson,
     },
     {

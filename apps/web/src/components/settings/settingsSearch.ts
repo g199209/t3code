@@ -114,7 +114,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/keybindings": msg("Keybindings"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
-  "/settings/harness-config": msg("MCP & Skills"),
+  "/settings/harness-config": msg("Skills"),
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
@@ -1318,12 +1318,10 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "harness-config",
-    title: msg("MCP & Skills"),
+    title: msg("Skills"),
     to: "/settings/harness-config",
     searchTerms: [
-      msg(
-        "mcp servers skills global sync codex claude opencode cursor antigravity harness symlink user config",
-      ),
+      msg("skills global sync codex claude opencode cursor antigravity harness user config"),
     ],
   },
   {

@@ -13,21 +13,17 @@ import {
   AgentToolsListInput,
 } from "./agentTools.ts";
 import {
-  HarnessConfigDeleteMcpInput,
   HarnessConfigDeleteSkillInput,
   HarnessConfigDemoteSkillInput,
   HarnessConfigError,
   HarnessConfigGetSnapshotInput,
   HarnessConfigImportSkillInput,
-  HarnessConfigPromoteMcpInput,
   HarnessConfigPromoteSkillInput,
   HarnessConfigReadSkillInput,
   HarnessConfigReadSkillResult,
   HarnessConfigResolveConflictInput,
   HarnessConfigSnapshot,
   HarnessConfigSyncInput,
-  HarnessConfigToggleMcpInput,
-  HarnessConfigUpsertMcpInput,
 } from "./harnessConfig.ts";
 import {
   McpAppCallToolInput,
@@ -763,11 +759,6 @@ export const WS_METHODS = {
 
   harnessConfigGetSnapshot: "harnessConfig.getSnapshot",
   harnessConfigReadSkill: "harnessConfig.readSkill",
-  harnessConfigUpsertMcp: "harnessConfig.upsertMcp",
-  harnessConfigDeleteMcp: "harnessConfig.deleteMcp",
-  harnessConfigToggleMcp: "harnessConfig.toggleMcp",
-  harnessConfigPromoteMcp: "harnessConfig.promoteMcp",
-  harnessConfigResolveMcpConflict: "harnessConfig.resolveMcpConflict",
   harnessConfigPromoteSkill: "harnessConfig.promoteSkill",
   harnessConfigDemoteSkill: "harnessConfig.demoteSkill",
   harnessConfigDeleteSkill: "harnessConfig.deleteSkill",
@@ -2872,36 +2863,6 @@ const WsHarnessConfigReadSkillRpc = Rpc.make(WS_METHODS.harnessConfigReadSkill, 
   error: Schema.Union([HarnessConfigError, EnvironmentAuthorizationError]),
 });
 
-const WsHarnessConfigUpsertMcpRpc = Rpc.make(WS_METHODS.harnessConfigUpsertMcp, {
-  payload: HarnessConfigUpsertMcpInput,
-  success: HarnessConfigSnapshot,
-  error: Schema.Union([HarnessConfigError, EnvironmentAuthorizationError]),
-});
-
-const WsHarnessConfigDeleteMcpRpc = Rpc.make(WS_METHODS.harnessConfigDeleteMcp, {
-  payload: HarnessConfigDeleteMcpInput,
-  success: HarnessConfigSnapshot,
-  error: Schema.Union([HarnessConfigError, EnvironmentAuthorizationError]),
-});
-
-const WsHarnessConfigToggleMcpRpc = Rpc.make(WS_METHODS.harnessConfigToggleMcp, {
-  payload: HarnessConfigToggleMcpInput,
-  success: HarnessConfigSnapshot,
-  error: Schema.Union([HarnessConfigError, EnvironmentAuthorizationError]),
-});
-
-const WsHarnessConfigPromoteMcpRpc = Rpc.make(WS_METHODS.harnessConfigPromoteMcp, {
-  payload: HarnessConfigPromoteMcpInput,
-  success: HarnessConfigSnapshot,
-  error: Schema.Union([HarnessConfigError, EnvironmentAuthorizationError]),
-});
-
-const WsHarnessConfigResolveMcpConflictRpc = Rpc.make(WS_METHODS.harnessConfigResolveMcpConflict, {
-  payload: HarnessConfigResolveConflictInput,
-  success: HarnessConfigSnapshot,
-  error: Schema.Union([HarnessConfigError, EnvironmentAuthorizationError]),
-});
-
 const WsHarnessConfigPromoteSkillRpc = Rpc.make(WS_METHODS.harnessConfigPromoteSkill, {
   payload: HarnessConfigPromoteSkillInput,
   success: HarnessConfigSnapshot,
@@ -2970,11 +2931,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsToolsListRpc,
   WsHarnessConfigGetSnapshotRpc,
   WsHarnessConfigReadSkillRpc,
-  WsHarnessConfigUpsertMcpRpc,
-  WsHarnessConfigDeleteMcpRpc,
-  WsHarnessConfigToggleMcpRpc,
-  WsHarnessConfigPromoteMcpRpc,
-  WsHarnessConfigResolveMcpConflictRpc,
   WsHarnessConfigPromoteSkillRpc,
   WsHarnessConfigDemoteSkillRpc,
   WsHarnessConfigDeleteSkillRpc,

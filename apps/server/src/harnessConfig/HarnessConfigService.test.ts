@@ -5,7 +5,6 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { describe, expect, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId, type ServerSettings } from "@t3tools/contracts";
@@ -35,100 +34,71 @@ function makeTestLayer(input: {
       platform: "linux",
     }),
   ).pipe(Layer.provide(Layer.mergeAll(configLayer, settingsLayer, NodeServices.layer)));
-  return Layer.mergeAll(serviceLayer, NodeServices.layer);
+  return Layer.mergeAll(serviceLayer, configLayer, NodeServices.layer);
 }
 
 describe("HarnessConfigService", () => {
   it.effect(
-    "syncs global MCP servers across all 5 harnesses and handles Claude disable stash",
+    "loads legacy harness-config.json containing MCP fields without touching native MCP files",
     () =>
       Effect.gen(function* () {
         const tempRoot = yield* Effect.promise(() =>
-          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-harness-cfg-")),
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-harness-legacy-")),
         );
         const userHome = NodePath.join(tempRoot, "home");
+        const nativeMcpPath = NodePath.join(userHome, ".gemini", "config", "mcp_config.json");
+        const originalNativeMcp = '{"mcpServers":{"blender":{"command":"mcp-for-blender"}}}\n';
 
-        // Prepare all 5 harness home directories + OpenCode JSONC with comments.
         yield* Effect.promise(async () => {
-          await NodeFSP.mkdir(NodePath.join(userHome, ".codex"), { recursive: true });
-          await NodeFSP.mkdir(NodePath.join(userHome, ".claude"), { recursive: true });
-          await NodeFSP.mkdir(NodePath.join(userHome, ".config", "opencode"), { recursive: true });
-          await NodeFSP.mkdir(NodePath.join(userHome, ".cursor"), { recursive: true });
           await NodeFSP.mkdir(NodePath.join(userHome, ".gemini", "config"), { recursive: true });
-          await NodeFSP.writeFile(
-            NodePath.join(userHome, ".config", "opencode", "opencode.jsonc"),
-            `{\n  // user comment\n  "theme": "dark",\n}\n`,
-          );
+          await NodeFSP.writeFile(nativeMcpPath, originalNativeMcp);
         });
 
         const layer = makeTestLayer({ userHome });
         yield* Effect.gen(function* () {
+          const config = yield* ServerConfig;
           const service = yield* HarnessConfigService;
-          const fs = yield* FileSystem.FileSystem;
-
-          const snap1 = yield* service.upsertMcp({
-            scope: "global",
-            name: "context7",
-            server: {
-              enabled: true,
-              type: "stdio",
-              command: "npx",
-              args: ["-y", "@upstash/context7-mcp"],
-            },
+          yield* Effect.promise(async () => {
+            await NodeFSP.mkdir(NodePath.join(config.stateDir, "global-skills", "align"), {
+              recursive: true,
+            });
+            await NodeFSP.writeFile(
+              NodePath.join(config.stateDir, "global-skills", "align", "SKILL.md"),
+              `---\nname: align\ndescription: Alignment skill\n---\n# Align\n`,
+            );
+            await NodeFSP.writeFile(
+              NodePath.join(config.stateDir, "harness-config.json"),
+              JSON.stringify({
+                version: 1,
+                globalMcpServers: {
+                  blender: { enabled: true, type: "stdio", command: "mcp-for-blender" },
+                },
+                managedMcpTargets: {},
+                keptLocalMcpTargets: {},
+                disabledClaudeMcp: {},
+                globalSkillNames: ["align"],
+                copiedSkillTargets: {},
+                keptLocalSkillTargets: {},
+              }),
+            );
           });
+          const snap = yield* service.syncAll;
 
-          expect(snap1.globalMcpServers).toHaveLength(1);
-          expect(snap1.globalMcpServers[0]!.targets.every((t) => t.status === "synced")).toBe(true);
-
-          // Verify native config formats on disk
-          const codexToml = yield* fs.readFileString(
-            NodePath.join(userHome, ".codex", "config.toml"),
+          const alignSkill = snap.globalSkills.find((s) => s.name === "align");
+          expect(alignSkill?.managed).toBe(true);
+          const agySynced = yield* Effect.promise(() =>
+            NodeFSP.readFile(
+              NodePath.join(userHome, ".gemini", "config", "skills", "align", "SKILL.md"),
+              "utf8",
+            ),
           );
-          expect(codexToml).toContain("[mcp_servers.context7]");
-          expect(codexToml).toContain('command = "npx"');
+          expect(agySynced).toContain("# Align");
 
-          const claudeJson = yield* fs.readFileString(NodePath.join(userHome, ".claude.json"));
-          expect(JSON.parse(claudeJson).mcpServers.context7.command).toBe("npx");
-
-          const opencodeJsonc = yield* fs.readFileString(
-            NodePath.join(userHome, ".config", "opencode", "opencode.jsonc"),
+          // Native MCP config remains untouched on disk.
+          const afterNativeMcp = yield* Effect.promise(() =>
+            NodeFSP.readFile(nativeMcpPath, "utf8"),
           );
-          expect(JSON.parse(opencodeJsonc).mcp.context7).toEqual({
-            type: "local",
-            command: ["npx", "-y", "@upstash/context7-mcp"],
-            enabled: true,
-          });
-
-          const cursorJson = yield* fs.readFileString(
-            NodePath.join(userHome, ".cursor", "mcp.json"),
-          );
-          expect(JSON.parse(cursorJson).mcpServers.context7.command).toBe("npx");
-
-          const agyJson = yield* fs.readFileString(
-            NodePath.join(userHome, ".gemini", "config", "mcp_config.json"),
-          );
-          expect(JSON.parse(agyJson).mcpServers.context7.command).toBe("npx");
-
-          // Disabling globally removes from ~/.claude.json (stashed) and re-enabling restores it.
-          const snapDisabled = yield* service.toggleMcp({
-            scope: "global",
-            name: "context7",
-            enabled: false,
-          });
-          const claudeAfterDisable = JSON.parse(
-            yield* fs.readFileString(NodePath.join(userHome, ".claude.json")),
-          );
-          expect(claudeAfterDisable.mcpServers.context7).toBeUndefined();
-          const claudeTarget = snapDisabled.targets.find((t) => t.harnessKind === "claude")!;
-          expect(claudeTarget.mcpServers.find((m) => m.name === "context7")?.spec.enabled).toBe(
-            false,
-          );
-
-          yield* service.toggleMcp({ scope: "global", name: "context7", enabled: true });
-          const claudeAfterEnable = JSON.parse(
-            yield* fs.readFileString(NodePath.join(userHome, ".claude.json")),
-          );
-          expect(claudeAfterEnable.mcpServers.context7.command).toBe("npx");
+          expect(afterNativeMcp).toBe(originalNativeMcp);
         }).pipe(Effect.provide(layer));
 
         yield* Effect.promise(() => NodeFSP.rm(tempRoot, { recursive: true, force: true }));
@@ -309,16 +279,22 @@ describe("HarnessConfigService", () => {
       }),
   );
 
-  it.effect("resolves custom provider instance homePath and syncs global config into it", () =>
+  it.effect("resolves custom provider instance homePath and syncs global skills into it", () =>
     Effect.gen(function* () {
       const tempRoot = yield* Effect.promise(() =>
         NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-harness-custom-")),
       );
       const userHome = NodePath.join(tempRoot, "home");
       const customCodexHome = NodePath.join(tempRoot, "codex-work");
+      const sourceSkillDir = NodePath.join(tempRoot, "source-skill");
 
       yield* Effect.promise(async () => {
         await NodeFSP.mkdir(customCodexHome, { recursive: true });
+        await NodeFSP.mkdir(sourceSkillDir, { recursive: true });
+        await NodeFSP.writeFile(
+          NodePath.join(sourceSkillDir, "SKILL.md"),
+          `---\nname: custom-skill\ndescription: Custom home skill\n---\n# Custom\n`,
+        );
       });
 
       const layer = makeTestLayer({
@@ -334,19 +310,15 @@ describe("HarnessConfigService", () => {
 
       yield* Effect.gen(function* () {
         const service = yield* HarnessConfigService;
-        const snap = yield* service.upsertMcp({
+        const snap = yield* service.importSkill({
+          sourceDir: sourceSkillDir,
+          name: "custom-skill",
           scope: "global",
-          name: "linear",
-          server: {
-            enabled: true,
-            type: "http",
-            url: "https://mcp.linear.app/mcp",
-          },
         });
         const customTarget = snap.targets.find((t) => t.homeDir === customCodexHome);
         expect(customTarget).toBeDefined();
         expect(customTarget!.label).toBe("Codex (Codex Work)");
-        expect(customTarget!.mcpServers.some((m) => m.name === "linear")).toBe(true);
+        expect(customTarget!.skills.some((s) => s.name === "custom-skill")).toBe(true);
       }).pipe(Effect.provide(layer));
 
       yield* Effect.promise(() => NodeFSP.rm(tempRoot, { recursive: true, force: true }));

@@ -11,8 +11,8 @@ function SettingsHarnessConfigRoute() {
     return (
       <p className="p-8 text-sm text-muted-foreground">
         {scope.kind === "environment"
-          ? gt`Reconnect ${{ label: scope.label }} to manage MCP servers and skills.`
-          : gt`Connect an environment to manage MCP servers and skills.`}
+          ? gt`Reconnect ${{ label: scope.label }} to manage skills.`
+          : gt`Connect an environment to manage skills.`}
       </p>
     );
   }

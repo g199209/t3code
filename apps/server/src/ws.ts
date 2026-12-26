@@ -4112,12 +4112,6 @@ const layerWsRpc = (
           [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
           [WS_METHODS.harnessConfigGetSnapshot]: () => harnessConfig.getSnapshot,
           [WS_METHODS.harnessConfigReadSkill]: (input) => harnessConfig.readSkill(input),
-          [WS_METHODS.harnessConfigUpsertMcp]: (input) => harnessConfig.upsertMcp(input),
-          [WS_METHODS.harnessConfigDeleteMcp]: (input) => harnessConfig.deleteMcp(input),
-          [WS_METHODS.harnessConfigToggleMcp]: (input) => harnessConfig.toggleMcp(input),
-          [WS_METHODS.harnessConfigPromoteMcp]: (input) => harnessConfig.promoteMcp(input),
-          [WS_METHODS.harnessConfigResolveMcpConflict]: (input) =>
-            harnessConfig.resolveMcpConflict(input),
           [WS_METHODS.harnessConfigPromoteSkill]: (input) => harnessConfig.promoteSkill(input),
           [WS_METHODS.harnessConfigDemoteSkill]: (input) => harnessConfig.demoteSkill(input),
           [WS_METHODS.harnessConfigDeleteSkill]: (input) => harnessConfig.deleteSkill(input),
