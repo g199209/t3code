@@ -398,6 +398,29 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
+  it.effect("allows overriding HomeLab Windows installer compression via env", () =>
+    Effect.gen(function* () {
+      const config = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.1.17-homelab.12",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+
+      assert.equal(config.compression, "normal");
+      assert.nestedPropertyVal(config, "nsis.differentialPackage", false);
+    }).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({ env: { T3CODE_DESKTOP_COMPRESSION: "normal" } }),
+        ),
+      ),
+    ),
+  );
+
   it.effect("unpacks web fonts and device models for macOS differential updates", () =>
     Effect.gen(function* () {
       for (const [platform, target] of [

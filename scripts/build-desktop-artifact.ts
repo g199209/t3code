@@ -3214,7 +3214,18 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
 
   if (platform === "win") {
     const isHomeLabRelease = /-homelab\.\d+$/u.test(version);
-    if (isHomeLabRelease) buildConfig.compression = "store";
+    const compressionOverride = Option.getOrUndefined(
+      yield* Config.String("T3CODE_DESKTOP_COMPRESSION").pipe(Config.option),
+    )?.trim();
+    const compression =
+      compressionOverride === "store" ||
+      compressionOverride === "normal" ||
+      compressionOverride === "maximum"
+        ? compressionOverride
+        : isHomeLabRelease
+          ? "store"
+          : undefined;
+    if (compression !== undefined) buildConfig.compression = compression;
     buildConfig.npmRebuild = false;
     buildConfig.nsis = {
       // Differential packages force 7-Zip compression even in store mode.
