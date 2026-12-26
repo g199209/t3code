@@ -430,7 +430,7 @@ overrides:
 
 packageExtensionsChecksum: sha256-/aTpW48kFr3+BpwP90JCGT6W9cSLEJW36slUpshdY/Y=
 
-pnpmfileChecksum: sha256-6ITarOXZZ3ySCPFH99TEAPQ8Ts8fMcBU8AQOA/kzvJI=
+pnpmfileChecksum: sha256-tkEJupYsWbkmkVzMFwStWD/qrSWjFFDNE58ZiIUoOfc=
 
 patchedDependencies:
   '@alchemy.run/test@2.0.0-beta.88': 29c0539ea71d9cc372f0b16558640599beb9bc609605feb2a493da268d72713e
