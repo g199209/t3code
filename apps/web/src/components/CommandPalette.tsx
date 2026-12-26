@@ -75,6 +75,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  GitGraphIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -1863,6 +1864,16 @@ function OpenCommandPaletteDialog(props: {
       activeThread.pendingBackgroundTasks.some((task) => task.kind === "subagent") ||
       (activeThread.runningSubagentCount ?? 0) > 0 ||
       activeThreadHasSubagents;
+    actionItems.push({
+      kind: "action",
+      value: "action:open-thread-git-graph",
+      searchTerms: ["git", "graph", "commits", "history", "log", "branches", "panel"],
+      title: gt`Show Git Graph`,
+      icon: <GitGraphIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        useRightPanelStore.getState().open(threadRef, "git-graph");
+      },
+    });
     actionItems.push({
       kind: "action",
       value: "action:open-thread-subagents",

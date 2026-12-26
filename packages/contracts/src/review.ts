@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
-import { GitRefName, NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  GitRefName,
+  NonBlankString,
+  NonNegativeInt,
+  PositiveInt,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { GitCommandError } from "./git.ts";
 import { VcsError } from "./vcs.ts";
 
@@ -76,6 +82,50 @@ export const ReviewBranchCommitsResult = Schema.Struct({
   truncated: Schema.Boolean,
 });
 export type ReviewBranchCommitsResult = typeof ReviewBranchCommitsResult.Type;
+
+export const REVIEW_COMMIT_LOG_MAX_LIMIT = 200;
+
+export const ReviewCommitLogScope = Schema.Literals(["all", "head"]);
+export type ReviewCommitLogScope = typeof ReviewCommitLogScope.Type;
+
+export const ReviewCommitLogRefKind = Schema.Literals(["head", "local", "remote", "tag"]);
+export type ReviewCommitLogRefKind = typeof ReviewCommitLogRefKind.Type;
+
+export const ReviewCommitLogRef = Schema.Struct({
+  name: Schema.String,
+  kind: ReviewCommitLogRefKind,
+});
+export type ReviewCommitLogRef = typeof ReviewCommitLogRef.Type;
+
+export const ReviewCommitLogEntry = Schema.Struct({
+  sha: Schema.String,
+  parents: Schema.Array(Schema.String),
+  subject: Schema.String,
+  authorName: Schema.String,
+  authoredAt: Schema.String,
+  committedAt: Schema.String,
+  refs: Schema.Array(ReviewCommitLogRef),
+});
+export type ReviewCommitLogEntry = typeof ReviewCommitLogEntry.Type;
+
+export const ReviewCommitLogInput = Schema.Struct({
+  cwd: NonBlankString,
+  scope: Schema.optional(ReviewCommitLogScope),
+  limit: Schema.optional(
+    PositiveInt.check(Schema.isLessThanOrEqualTo(REVIEW_COMMIT_LOG_MAX_LIMIT)),
+  ),
+  skip: Schema.optional(NonNegativeInt),
+  search: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
+});
+export type ReviewCommitLogInput = typeof ReviewCommitLogInput.Type;
+
+export const ReviewCommitLogResult = Schema.Struct({
+  commits: Schema.Array(ReviewCommitLogEntry),
+  headSha: Schema.NullOr(Schema.String),
+  hasMore: Schema.Boolean,
+  nextSkip: Schema.NullOr(NonNegativeInt),
+});
+export type ReviewCommitLogResult = typeof ReviewCommitLogResult.Type;
 
 export const ReviewDiffPreviewSourceKind = Schema.Literals([
   "working-tree",

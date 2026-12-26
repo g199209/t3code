@@ -22,6 +22,7 @@ import {
   Columns2Icon,
   FlaskConicalOffIcon,
   FolderTreeIcon,
+  GitGraphIcon,
   PilcrowIcon,
   Rows3Icon,
   TextWrapIcon,
@@ -60,6 +61,7 @@ import {
   useDiffPanelSessionStore,
   useDiffPanelStore,
 } from "../diffPanelStore";
+import { useRightPanelStore } from "../rightPanelStore";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import { workspaceRelativeFilePath } from "@t3tools/shared/path";
@@ -121,6 +123,7 @@ import {
   DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -1546,6 +1549,19 @@ export default function DiffPanel({
                         },
                       )}`}
                     </DropdownMenuItem>
+                  ) : null}
+                  {mode === "embedded" && panelThreadRef ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onClick={() => {
+                          useRightPanelStore.getState().open(panelThreadRef, "git-graph");
+                        }}
+                      >
+                        <GitGraphIcon className="size-3.5" />
+                        <T>Open Git Graph</T>
+                      </DropdownMenuItem>
+                    </>
                   ) : null}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>

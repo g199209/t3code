@@ -37,6 +37,10 @@ import {
   type GitCommandFailureReason,
   T3_PROJECT_FILE_NAME,
   type ReviewBranchCommitsInput,
+  type ReviewCommitLogEntry,
+  type ReviewCommitLogInput,
+  type ReviewCommitLogRef,
+  type ReviewCommitLogResult,
   type ReviewDiffChangeType,
   type ReviewDiffFileContentsInput,
   type ReviewDiffFileInput,
@@ -8081,6 +8085,204 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
+  const parseCommitLogDecorations = (raw: string): Array<ReviewCommitLogRef> => {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    const refs: Array<ReviewCommitLogRef> = [];
+    for (const part of trimmed.split(", ")) {
+      const token = part.trim();
+      if (!token) continue;
+      if (token.startsWith("HEAD -> ")) {
+        const target = token.slice("HEAD -> ".length).trim();
+        if (target.startsWith("refs/t3/") || target === "refs/stash") continue;
+        refs.push({
+          name: target.replace(/^refs\/heads\//, ""),
+          kind: "head",
+        });
+      } else if (token === "HEAD") {
+        refs.push({ name: "HEAD", kind: "head" });
+      } else if (token.startsWith("tag: ")) {
+        const target = token.slice("tag: ".length).trim();
+        if (target.startsWith("refs/t3/")) continue;
+        refs.push({
+          name: target.replace(/^refs\/tags\//, ""),
+          kind: "tag",
+        });
+      } else if (token.startsWith("refs/heads/")) {
+        refs.push({ name: token.slice("refs/heads/".length), kind: "local" });
+      } else if (token.startsWith("refs/remotes/")) {
+        const name = token.slice("refs/remotes/".length);
+        if (!name.endsWith("/HEAD") && !name.includes(" -> ")) {
+          refs.push({ name, kind: "remote" });
+        }
+      }
+    }
+    return refs;
+  };
+
+  const parseCommitLogRecords = Effect.fn("GitVcsDriver.parseCommitLogRecords")(function* (
+    cwd: string,
+    stdout: string,
+    stdoutTruncated: boolean,
+    maxRecords: number,
+  ) {
+    if (!stdoutTruncated && stdout.length > 0 && !stdout.endsWith("\0")) {
+      return yield* reviewCommitError(cwd, "Could not read commit log metadata.");
+    }
+    const fields = stdout.split("\0");
+    const completeFieldCount = fields.length - 1;
+    const commits: Array<ReviewCommitLogEntry> = [];
+    for (let index = 0; index + 6 < completeFieldCount && commits.length < maxRecords; index += 7) {
+      const sha = fields[index];
+      const parentsRaw = fields[index + 1];
+      const refsRaw = fields[index + 2];
+      const subject = fields[index + 3];
+      const authorName = fields[index + 4];
+      const authoredAt = fields[index + 5];
+      const committedAt = fields[index + 6];
+      if (
+        !sha ||
+        parentsRaw === undefined ||
+        refsRaw === undefined ||
+        subject === undefined ||
+        authorName === undefined ||
+        !authoredAt ||
+        !committedAt ||
+        !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha)
+      ) {
+        return yield* reviewCommitError(cwd, "Could not read commit log metadata.");
+      }
+      const parents = parentsRaw
+        .trim()
+        .split(/\s+/)
+        .filter((parent) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(parent));
+      commits.push({
+        sha,
+        parents,
+        subject: truncateReviewSubject(subject),
+        authorName: authorName.trim(),
+        authoredAt,
+        committedAt,
+        refs: parseCommitLogDecorations(refsRaw),
+      });
+    }
+    if (stdoutTruncated && commits.length === 0) {
+      return yield* reviewCommitError(cwd, "Commit log metadata exceeds the response limit.");
+    }
+    return commits;
+  });
+
+  const getReviewCommitLog = Effect.fn("getReviewCommitLog")(function* (
+    input: ReviewCommitLogInput,
+  ): Effect.fn.Return<ReviewCommitLogResult, GitCommandError> {
+    const repository = yield* resolveReviewRepository(input.cwd, true);
+    if (!repository?.worktreeRoot) {
+      return { commits: [], headSha: null, hasMore: false, nextSkip: null };
+    }
+    const cwd = repository.worktreeRoot;
+    const head = yield* executeGit(
+      "GitVcsDriver.getReviewCommitLog.head",
+      cwd,
+      ["rev-parse", "--verify", "--quiet", "HEAD"],
+      { allowNonZeroExit: true },
+    );
+    let headSha: string | null = null;
+    if (head.exitCode === 0) {
+      headSha = head.stdout.trim() || null;
+    } else if (!(head.exitCode === 1 && head.stderr.trim() === "")) {
+      return yield* reviewCommitError(cwd, "Could not resolve the current branch commit.");
+    }
+
+    const scope = input.scope ?? "all";
+    const limit = input.limit ?? 100;
+    const skip = input.skip ?? 0;
+    const search = input.search?.trim() ?? "";
+
+    if (scope === "head" && headSha === null) {
+      return { commits: [], headSha: null, hasMore: false, nextSkip: null };
+    }
+
+    const formatArg = "--format=%H%x00%P%x00%D%x00%s%x00%an%x00%aI%x00%cI";
+    const baseLogArgs = [
+      "log",
+      "-z",
+      "--topo-order",
+      "--no-notes",
+      "--no-show-signature",
+      "--encoding=UTF-8",
+      "--decorate=full",
+      formatArg,
+    ];
+    // Exclude T3's internal checkpoint refs so `--all` never plots synthetic checkpoint snapshots.
+    const revisionArgs =
+      scope === "head"
+        ? ["HEAD"]
+        : ["--exclude=refs/t3/*", "--exclude=refs/stash", "--all", ...(headSha ? ["HEAD"] : [])];
+
+    const exactCommitMatches: Array<ReviewCommitLogEntry> = [];
+    if (skip === 0 && search.length >= 4 && /^[0-9a-f]+$/i.test(search)) {
+      const resolved = yield* executeGit(
+        "GitVcsDriver.getReviewCommitLog.resolveSearchSha",
+        cwd,
+        ["rev-parse", "--verify", "--quiet", "--end-of-options", `${search}^{commit}`],
+        { allowNonZeroExit: true },
+      );
+      const exactSha = resolved.exitCode === 0 ? resolved.stdout.trim() : "";
+      if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(exactSha)) {
+        const single = yield* executeGit(
+          "GitVcsDriver.getReviewCommitLog.single",
+          cwd,
+          [...baseLogArgs, "--max-count=1", exactSha],
+          { allowNonZeroExit: true, maxOutputBytes: 64 * 1024, appendTruncationMarker: true },
+        );
+        if (single.exitCode === 0 && single.stdout.length > 0) {
+          exactCommitMatches.push(
+            ...(yield* parseCommitLogRecords(cwd, single.stdout, single.stdoutTruncated, 1)),
+          );
+        }
+      }
+    }
+
+    const searchArgs =
+      search.length > 0 ? ["--regexp-ignore-case", "--fixed-strings", `--grep=${search}`] : [];
+    const result = yield* executeGit(
+      "GitVcsDriver.getReviewCommitLog",
+      cwd,
+      [
+        ...baseLogArgs,
+        ...searchArgs,
+        `--skip=${skip}`,
+        `--max-count=${limit + 1}`,
+        ...revisionArgs,
+      ],
+      {
+        maxOutputBytes: 1_048_576,
+        appendTruncationMarker: true,
+      },
+    );
+    const parsed = yield* parseCommitLogRecords(
+      cwd,
+      result.stdout,
+      result.stdoutTruncated,
+      limit + 1,
+    );
+    const hasMore = result.stdoutTruncated || parsed.length > limit;
+    const pageCommits = parsed.slice(0, limit);
+    const merged: Array<ReviewCommitLogEntry> = [];
+    const seen = new Set<string>();
+    for (const entry of [...exactCommitMatches, ...pageCommits]) {
+      if (seen.has(entry.sha)) continue;
+      seen.add(entry.sha);
+      merged.push(entry);
+    }
+    return {
+      commits: merged,
+      headSha,
+      hasMore,
+      nextSkip: hasMore ? skip + pageCommits.length : null,
+    };
+  });
+
   type ReviewTrackedDiff = {
     readonly stdout: string;
     readonly stdoutTruncated: boolean;
@@ -12151,6 +12353,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     readRangeContext,
     getReviewBranchCommits,
+    getReviewCommitLog,
     getReviewDiffPreview: Effect.fnUntraced(function* (input) {
       return yield* getReviewDiffPreview(input).pipe(
         Effect.provideService(ReviewDiffGitWork, true),

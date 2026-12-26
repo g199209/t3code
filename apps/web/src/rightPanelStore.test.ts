@@ -1093,4 +1093,28 @@ describe("rightPanelStore", () => {
         .entries.map((entry) => (entry.kind === "panel-tab" ? entry.surface.id : null)),
     ).toEqual(["swarm-board"]);
   });
+
+  it("opens git-graph as a singleton surface and persists it across reload", async () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "git-graph");
+    store.open(refA, "git-graph");
+    expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe(
+      "git-graph",
+    );
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces,
+    ).toEqual([{ id: "git-graph", kind: "git-graph" }]);
+
+    await reloadRightPanelStore();
+    expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe(
+      "git-graph",
+    );
+
+    useRightPanelStore.getState().closeSurface(refA, "git-graph");
+    expect(
+      useClosedViewStore
+        .getState()
+        .entries.map((entry) => (entry.kind === "panel-tab" ? entry.surface.id : null)),
+    ).toEqual(["git-graph"]);
+  });
 });

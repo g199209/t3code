@@ -352,4 +352,136 @@ describe("ReviewService", () => {
       }
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "returns topo-ordered commit graph logs with refs, pagination, search, and t3 ref exclusion",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-commitlog-ws-" });
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-commitlog-base-" });
+        const repo = yield* fs.makeTempDirectoryScoped({ prefix: "t3-commitlog-repo-" });
+        const emptyRepo = yield* fs.makeTempDirectoryScoped({ prefix: "t3-commitlog-empty-" });
+
+        const gitLayer = GitVcsDriver.layer.pipe(
+          Layer.provide(ServerConfig.layerTest(workspaceRoot, baseDir)),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        const shas = yield* Effect.gen(function* () {
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const runIn = (cwd: string, ...args: ReadonlyArray<string>) =>
+            git.execute({ operation: "ReviewService.test.git", cwd, args });
+          const commitIn = (message: string) =>
+            runIn(
+              repo,
+              "-c",
+              "user.name=Alice",
+              "-c",
+              "user.email=alice@example.test",
+              "commit",
+              "--allow-empty",
+              "-m",
+              message,
+            ).pipe(
+              Effect.andThen(runIn(repo, "rev-parse", "HEAD")),
+              Effect.map((out) => out.stdout.trim()),
+            );
+
+          yield* runIn(emptyRepo, "init", "-b", "main");
+          yield* runIn(repo, "init", "-b", "main");
+          const c1 = yield* commitIn("initial root");
+          yield* runIn(repo, "tag", "v0.1.0");
+          yield* runIn(repo, "checkout", "-b", "feature/side");
+          const side = yield* commitIn("side feature work");
+          yield* runIn(repo, "checkout", "main");
+          const main2 = yield* commitIn("main line advance");
+          yield* runIn(
+            repo,
+            "-c",
+            "user.name=Alice",
+            "-c",
+            "user.email=alice@example.test",
+            "merge",
+            "--no-ff",
+            "feature/side",
+            "-m",
+            "merge side feature",
+          );
+          const mergeSha = (yield* runIn(repo, "rev-parse", "HEAD")).stdout.trim();
+          // Add an unmerged side branch and an internal t3 checkpoint ref that must be excluded.
+          yield* runIn(repo, "checkout", "-b", "topic/unmerged", main2);
+          const topicSha = yield* commitIn("unmerged topic commit");
+          yield* runIn(repo, "checkout", "main");
+          yield* runIn(repo, "update-ref", "refs/t3/orchestration-v2/checkpoints/test/1", topicSha);
+          return { c1, side, main2, mergeSha, topicSha };
+        }).pipe(Effect.provide(gitLayer));
+
+        const serviceLayer = layer({
+          workspaceRoot,
+          baseDir,
+          projectRoots: [repo, emptyRepo],
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ReviewService.ReviewService;
+
+          // Unborn repository returns empty commit list cleanly.
+          const emptyResult = yield* service.getCommitLog({ cwd: emptyRepo });
+          assert.deepStrictEqual(emptyResult.commits, []);
+          assert.strictEqual(emptyResult.headSha, null);
+          assert.strictEqual(emptyResult.hasMore, false);
+
+          // Scope "all" includes unmerged topic branch + merge parents + refs, excluding refs/t3/*.
+          const allResult = yield* service.getCommitLog({ cwd: repo, scope: "all", limit: 20 });
+          assert.strictEqual(allResult.headSha, shas.mergeSha);
+          assert.strictEqual(allResult.hasMore, false);
+          assert.strictEqual(allResult.commits.length, 5);
+          assert.isTrue(allResult.commits.some((entry) => entry.sha === shas.topicSha));
+          const mergeEntry = allResult.commits.find((entry) => entry.sha === shas.mergeSha);
+          assert.isDefined(mergeEntry);
+          assert.deepStrictEqual(mergeEntry.parents, [shas.main2, shas.side]);
+          assert.isTrue(mergeEntry.refs.some((ref) => ref.kind === "head" && ref.name === "main"));
+          const rootEntry = allResult.commits.find((entry) => entry.sha === shas.c1);
+          assert.isDefined(rootEntry);
+          assert.deepStrictEqual(rootEntry.parents, []);
+          assert.isTrue(rootEntry.refs.some((ref) => ref.kind === "tag" && ref.name === "v0.1.0"));
+          for (const entry of allResult.commits) {
+            assert.isFalse(entry.refs.some((ref) => ref.name.includes("orchestration-v2")));
+          }
+
+          // Scope "head" excludes the unmerged topic branch.
+          const headResult = yield* service.getCommitLog({ cwd: repo, scope: "head", limit: 20 });
+          assert.strictEqual(headResult.commits.length, 4);
+          assert.isFalse(headResult.commits.some((entry) => entry.sha === shas.topicSha));
+
+          // Pagination via limit + skip.
+          const page1 = yield* service.getCommitLog({ cwd: repo, scope: "all", limit: 2, skip: 0 });
+          assert.strictEqual(page1.commits.length, 2);
+          assert.strictEqual(page1.hasMore, true);
+          assert.strictEqual(page1.nextSkip, 2);
+          const page2 = yield* service.getCommitLog({ cwd: repo, scope: "all", limit: 2, skip: 2 });
+          assert.strictEqual(page2.commits.length, 2);
+          assert.strictEqual(page2.hasMore, true);
+          assert.strictEqual(page2.nextSkip, 4);
+
+          // Search by message and by short SHA prefix.
+          const byMessage = yield* service.getCommitLog({
+            cwd: repo,
+            scope: "all",
+            search: "side feature work",
+          });
+          assert.deepStrictEqual(
+            byMessage.commits.map((entry) => entry.sha),
+            [shas.side],
+          );
+          const bySha = yield* service.getCommitLog({
+            cwd: repo,
+            scope: "all",
+            search: shas.main2.slice(0, 7),
+          });
+          assert.isTrue(bySha.commits.some((entry) => entry.sha === shas.main2));
+        }).pipe(Effect.provide(serviceLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

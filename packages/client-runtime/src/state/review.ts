@@ -407,6 +407,15 @@ export function createReviewEnvironmentAtoms<R, E>(
       tag: WS_METHODS.reviewGetBranchCommits,
       staleTimeMs: 5_000,
     }),
+    commitLog: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:review:commit-log",
+      tag: WS_METHODS.reviewGetCommitLog,
+      staleTimeMs: 5_000,
+    }),
+    loadCommitLogPage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:review:commit-log-page",
+      tag: WS_METHODS.reviewGetCommitLog,
+    }),
     diffPreview,
     /**
      * Call before refreshing a preview for a user Refresh: once it settles, its loaded patches

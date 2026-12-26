@@ -47,6 +47,7 @@ const PreviewPanel = lazyPanel(async () => ({
   default: (await import("../preview/PreviewPanel")).PreviewPanel,
 }));
 const DiffPanel = lazyPanel(() => import("../DiffPanel"));
+const GitGraphPanel = lazyPanel(() => import("../GitGraphPanel"));
 const DevicePanel = lazyPanel(async () => ({
   default: (await import("../device/DevicePanel")).DevicePanel,
 }));
@@ -283,6 +284,18 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           <DiffPanel
             key={scopedThreadKey(threadRef)}
             mode="embedded"
+            threadRef={props.serverThreadRef}
+            composerDraftTarget={props.composerDraftTarget}
+            workspaceMutationId={props.workspaceRevision}
+            visible={visible}
+          />
+        </Suspense>
+      );
+    case "git-graph":
+      return (
+        <Suspense fallback={null}>
+          <GitGraphPanel
+            key={scopedThreadKey(threadRef)}
             threadRef={props.serverThreadRef}
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceRevision}

@@ -314,6 +314,7 @@ export function resolveActiveReferenceCopyTarget(
           resolve,
         );
       }
+      case "git-graph":
       case "pull-requests":
       case "subagents":
       case "swarm-board":
