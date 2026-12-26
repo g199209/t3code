@@ -435,7 +435,7 @@ jobs:
   build_mac_arm64:
     name: Build macOS arm64 Desktop
     needs: [resolve, build_bundle, build_linux_cli]
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 35
     steps:
       - name: Checkout
