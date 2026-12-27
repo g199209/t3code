@@ -505,18 +505,30 @@ jobs:
           T3CODE_DESKTOP_MOCK_UPDATES: "false"
         run: |
           set -euo pipefail
+          # Spotlight indexing can hold mounted temporary DMG volumes busy during hdiutil detach.
+          sudo mdutil -a -i off >/dev/null 2>&1 || true
           export SDKROOT="$(xcrun --show-sdk-path)"
           export CPLUS_INCLUDE_PATH="$SDKROOT/usr/include/c++/v1${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}"
-          mkdir -p release-mac
-          node scripts/build-desktop-artifact.ts \
-            --platform mac \
-            --target dmg \
-            --arch arm64 \
-            --build-version "$VERSION" \
-            --skip-build \
-            --linux-runtime "linux-runtime/t3-${VERSION}-linux-x64.tar.gz" \
-            --output-dir release-mac \
-            --verbose
+          for attempt in 1 2 3; do
+            rm -rf release-mac
+            mkdir -p release-mac
+            if node scripts/build-desktop-artifact.ts \
+              --platform mac \
+              --target dmg \
+              --arch arm64 \
+              --build-version "$VERSION" \
+              --skip-build \
+              --linux-runtime "linux-runtime/t3-${VERSION}-linux-x64.tar.gz" \
+              --output-dir release-mac \
+              --verbose; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              exit 1
+            fi
+            echo "macOS DMG packaging failed (attempt $attempt/3); retrying after cleanup..." >&2
+            sleep 5
+          done
           ls -lh release-mac
 
       - name: Verify bundled Linux SSH runtime inside macOS archive
