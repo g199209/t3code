@@ -1966,12 +1966,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             },
           ]
         : []),
-      {
-        id: "rename",
-        title: gt({ context: "verb, thread action" })`Rename`,
-        image: "square.and.pencil",
-      },
+      { id: "copy-thread", title: gt`Copy thread`, image: "text.bubble" },
     ];
+    const renameAction: MenuAction = {
+      id: "rename",
+      title: gt({ context: "verb, thread action" })`Rename`,
+      image: "square.and.pencil",
+    };
     // iOS MenuView encodes only three menu levels, so More > Organize > group
     // submenu would lose its children there.
     const groupsUnderMore = Platform.OS === "ios";
@@ -2024,12 +2025,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         : []),
     ];
     const copyActions: MenuAction[] = [
-      { id: "copy-thread", title: gt`Copy thread`, image: "text.bubble" },
       { id: "copy-thread-id", title: gt`Copy thread ID`, image: "doc.on.doc" },
     ];
     const archiveAction = localized(LEGACY_MENU_ACTIONS[0]!);
+    const secondaryWithRename = [renameAction, ...secondaryMetaItems];
     const shared = {
-      secondary: groupsUnderMore ? [...secondaryMetaItems, ...groupMenuItems] : secondaryMetaItems,
+      secondary: groupsUnderMore
+        ? [...secondaryWithRename, ...groupMenuItems]
+        : secondaryWithRename,
       handOff: handOffActions,
     };
     const trailingWithArchive = [...copyActions, ...autoSettleMenuItems, archiveAction];

@@ -2017,12 +2017,13 @@ function threadRowMenu(input: {
       title: m(msg({ context: "verb, enters multi-select mode for threads" })`Select`),
       image: "checkmark.circle",
     },
-    {
-      id: "rename",
-      title: m(msg({ context: "verb, thread action" })`Rename`),
-      image: "square.and.pencil",
-    },
+    { id: "copy-thread", title: m(msg("Copy thread")), image: "text.bubble" },
   ];
+  const renameAction: RowMenuAction = {
+    id: "rename",
+    title: m(msg({ context: "verb, thread action" })`Rename`),
+    image: "square.and.pencil",
+  };
   const arrangeAction: RowMenuAction = {
     id: "arrange",
     title: m(msg("Arrange threads")),
@@ -2176,11 +2177,11 @@ function threadRowMenu(input: {
       : []),
   ];
   const copy: RowMenuAction[] = [
-    { id: "copy-thread", title: m(msg("Copy thread")), image: "text.bubble" },
     { id: "copy-thread-id", title: m(msg("Copy thread ID")), image: "doc.on.doc" },
   ];
+  const secondaryWithRename = [renameAction, ...secondaryMeta];
   const shared = {
-    secondary: groupsUnderMore ? [...secondaryMeta, ...groupMenuItems] : secondaryMeta,
+    secondary: groupsUnderMore ? [...secondaryWithRename, ...groupMenuItems] : secondaryWithRename,
     handOff,
     destructive: [DELETE],
   };
