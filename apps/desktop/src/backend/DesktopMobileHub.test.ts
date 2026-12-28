@@ -1,4 +1,5 @@
-import { EnvironmentId, type MobileSessionRequest } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { MobileSessionRequest } from "@t3tools/contracts/environmentHttp";
 import {
   HubEnvelope,
   HubReply,

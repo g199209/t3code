@@ -3,13 +3,8 @@ import {
   buildThreadListItems,
   buildThreadListRowItems,
 } from "@t3tools/client-runtime/state/thread-list";
-import {
-  EnvironmentId,
-  ProjectId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 

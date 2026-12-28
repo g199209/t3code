@@ -1,5 +1,5 @@
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { type ClientErrorSource, sendingTelemetryTier } from "@t3tools/contracts";
+import { type ClientErrorSource, sendingTelemetryTier } from "@t3tools/contracts/server";
 import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
 import { extractAppStackFrames, scrubErrorTag } from "@t3tools/shared/telemetryScrub";
 

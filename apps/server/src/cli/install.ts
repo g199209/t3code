@@ -7,6 +7,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as CliError from "effect/cli/CliError";
+import * as Command from "effect/cli/Command";
 
 import packageJson from "../../package.json" with { type: "json" };
 import {
@@ -273,6 +275,21 @@ const reportInstalled = Effect.fn("cli.install.report")(function* (
   yield* Console.log(`  ${installed.pathCommand}`);
   yield* Console.log("Then open a new terminal and run `t3`.");
 });
+
+export const installCommand = Command.make("install").pipe(
+  Command.withDescription("Install this version as the `t3` command."),
+  Command.withHandler(() =>
+    installCli().pipe(
+      Effect.flatMap(reportInstalled),
+      // Without a cause, the message is the whole story: print it, not a stack.
+      Effect.catchIf(
+        (error) => error.cause === undefined,
+        (error) =>
+          Effect.fail(new CliError.UserError({ cause: error, userMessage: error.message })),
+      ),
+    ),
+  ),
+);
 
 /** Saying no lasts until the next minor release: `0.2` covers `0.2.5` and `0.2.6-nightly.…`. */
 const minorRelease = (version: string) => version.split(".").slice(0, 2).join(".");

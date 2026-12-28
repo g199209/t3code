@@ -1,12 +1,12 @@
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
-import {
-  AuthAccessWriteScope,
-  managedCapabilityDenial,
-  PEER_BRIDGE_PATH,
-} from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
+import { PEER_BRIDGE_PATH } from "@t3tools/contracts/peerLink";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";

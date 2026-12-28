@@ -12,6 +12,8 @@ Pairing authorizes the phone for all current and future shared environments on t
 
 For an Android upgrade, install the new APK over the old one using the same application ID and signing key. Keep the app data and saved environments. Scan once through **Add environment**. Existing records match by environment ID. Leave offline hosts in the list so they can be authorized when available.
 
+Closing the desktop app's last window stops its local server unless you turn on **Settings → Labs → Keep running in tray** on Windows or Linux; then T3 Code keeps running in the system tray until you choose **Quit** from the tray icon. On Linux, **Keep running in tray** needs a desktop with a system tray. While hidden in the tray, T3 Code can still notify you when a thread finishes or needs you.
+
 The phone needs a route to the Desktop LAN address on TCP 38658 for enrollment and discovery, plus each shared environment's port for its own session. Use a trusted LAN or VPN. Hub messages are encrypted, but a forwarded HTTP connection carries thread content without TLS. If the Desktop address changes, scan a fresh code.
 
 ## Connect from Desktop or a browser
@@ -91,6 +93,7 @@ Link two T3 Code machines so agents on one can launch, message, delegate to, and
 
 - **Access boundary**: Agents never get more permissions on the target than the link's access level or their own thread mode. Below Full access, linked agents can only modify threads they started and skip project setup scripts.
 - **Delegation**: Agents can target a linked machine with `delegate_task`, or ask you to link an unlinked machine via an in-thread approval card.
+- **Plain HTTP on a LAN**: A link can use a machine's plain `http://` IP address in a private range (`10.x`, `172.16–31.x`, `192.168.x`) when it is the only kind of address offered. If you also offer an HTTPS, Tailscale, or T3 Connect address, as picking a machine from the list does when it has one, the link uses only that and never falls back to plain HTTP. Forget an existing encrypted link before switching to plain HTTP. Plain HTTP to any other address or hostname is refused, except loopback and Tailscale addresses. If the server sends its requests through a proxy, add the exact LAN address to `NO_PROXY` (ranges like `192.168.0.0/16` don't work). Otherwise the link's credentials pass through the proxy unencrypted.
 
 ### Read a linked machine's threads
 
@@ -123,6 +126,17 @@ If a subagent’s separate checkout has only pushed commits that the thread’s 
 If the other machine has one of these subagent branches checked out at a different commit, the move is refused. Switch that worktree to another branch before you try again.
 
 Over a link with less than full access, the thread arrives limited the way that link's delegated work is: it runs at most in the link's mode, and its agent cannot change your other threads there or use that machine's links. Moving it from an app that is also connected to the other machine lifts this. Otherwise open the thread there and choose **Make it a normal thread**.
+
+## Manage or revoke access
+
+Manage pairing links and active client sessions in **Settings → Sharing & access** or via `t3 auth --help`.
+
+The page covers every environment at once. It lists each client once, with when it last connected to each environment, followed by the pairing links still open. Pick one environment at the top on web and desktop, or in the filter on mobile, to see only that one; on web and desktop this also shows what belongs to that computer, such as network access and its MCP address.
+
+Open a device to revoke it on every environment shown that lists it and that you can manage. **Sign out all other clients** signs out every client except this one, ends unused pairing links, and breaks the links other machines have to these environments.
+
+- **Scoped tokens**: Pass `--scope <scope>` (repeatable) to `t3 pair`, `t3 auth pairing create`, or `t3 auth session issue` to restrict permissions (e.g. `orchestration:read`, `source-control:write`, `filesystem:read`, `filesystem:write`, `terminal:operate`). Re-pair with a fresh link to change an existing client's scopes.
+- Treat pairing URLs and codes as passwords—never paste them into logs or screenshots.
 
 ## Desktop app as a remote only
 

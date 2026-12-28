@@ -1,17 +1,14 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Local LAN endpoint owned by Electron.
 import * as NodeHttp from "node:http";
 import * as NodeCrypto from "node:crypto";
-import type {
-  DesktopMobileHubCommand,
-  DesktopMobileHubStatus,
-  MobileSessionRequest,
-} from "@t3tools/contracts";
+import type { DesktopMobileHubCommand, DesktopMobileHubStatus } from "@t3tools/contracts/ipc";
+import type { MobileSessionRequest } from "@t3tools/contracts/environmentHttp";
 import {
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
-  EnvironmentId,
-  MobileSessionResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environment";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { MobileSessionResult } from "@t3tools/contracts/environmentHttp";
 import {
   HUB_PATH,
   HUB_PREFIX,

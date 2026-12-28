@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -8,6 +8,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as PlatformError from "effect/PlatformError";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as DesktopAlwaysOn from "../backend/DesktopAlwaysOn.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
@@ -44,6 +45,10 @@ export interface UpdatesHarnessOptions {
   readonly env?: Record<string, string | undefined>;
   readonly platform?: NodeJS.Platform;
   readonly packageType?: string | undefined;
+  /** Whether `dpkg --search` finds the running executable. */
+  readonly dpkgSearchFinds?: boolean;
+  /** dpkg's file list for the t3code package. /opt links to /srv/opt, where the app runs. */
+  readonly dpkgFileList?: string;
   readonly extractedAppImage?: boolean;
   readonly installRecord?: string | undefined;
   readonly localRelease?: { readonly version: string; readonly installerPath: string };
@@ -235,6 +240,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     setUpdateChannelError || options.beforeSetUpdateChannel || options.savedChannel
       ? Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
           get: Effect.sync(() => testSettings),
+          getPreferences: Effect.sync(() => testSettings),
           load: Effect.sync(() => testSettings),
           rememberLanForwardPort: () => Effect.die("unexpected LAN forwarding preference update"),
           setMainWindowBounds: () => Effect.die("unexpected main window bounds update"),
@@ -263,6 +269,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
           setWslOnly: () => Effect.die("unexpected WSL-only toggle"),
           applyWslWindowsFallback: Effect.die("unexpected WSL Windows fallback"),
           applyWslWindowsFallbackInMemory: Effect.die("unexpected WSL Windows fallback"),
+          useWindowsForLaunch: Effect.die("unexpected WSL Windows fallback"),
         } satisfies DesktopAppSettings.DesktopAppSettings["Service"])
       : DesktopAppSettings.layer;
 
@@ -270,6 +277,10 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
   const updateMarkerContents = new Map<string, string>();
   const installRecords = new Map<string, string>();
   const deletedFiles = new Set<string>();
+  const packageFiles: Record<string, string | undefined> = {
+    "/missing/resources/package-type": options.packageType,
+    "/var/lib/dpkg/info/t3code.list": options.dpkgFileList,
+  };
   let previousInstallRecord = options.installRecord;
   const localReleaseJson = options.localRelease ? JSON.stringify(options.localRelease) : undefined;
   const isInstallRecord = (path: string) =>
@@ -309,6 +320,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
         }),
       );
     },
+    realPath: (path) => Effect.succeed(path.replace(/^\/opt\//, "/srv/opt/")),
     readFileString: Effect.fn("readFileString")(function* (path) {
       if (path.endsWith("homelab-desktop-update.json") && localReleaseJson !== undefined) {
         return localReleaseJson;
@@ -322,6 +334,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
       if (path === "/missing/resources/package-type" && options.packageType !== undefined) {
         return options.packageType;
       }
+      if (packageFiles[path] !== undefined) return packageFiles[path];
       return yield* PlatformError.systemError({
         module: "FileSystem",
         method: "readFileString",
@@ -355,7 +368,14 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
   });
 
   const layer = DesktopUpdates.layer.pipe(
+    Layer.provide(
+      Layer.mock(ChildProcessSpawner.ChildProcessSpawner, {
+        exitCode: () =>
+          Effect.succeed(ChildProcessSpawner.ExitCode(options.dpkgSearchFinds ? 0 : 1)),
+      }),
+    ),
     Layer.provide(Layer.succeed(HostProcess.UserId, 1000)),
+    Layer.provide(Layer.succeed(HostProcess.ExecutablePath, "/srv/opt/T3 Code/t3code")),
     Layer.provide(layerFileSystem),
     Layer.provide(DesktopUpdatePolicy.layerTest(options.policy)),
     Layer.provideMerge(Layer.mock(ElectronApp.ElectronApp, { quit: Effect.void })),
@@ -401,6 +421,8 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     updateInProgressMarker: () =>
       [...updateMarkerContents].find(([path]) => path.endsWith("/desktop-update-in-progress"))?.[1],
     installRecords,
+    /** Contents of the other files the updater reads and writes. */
+    files: updateMarkerContents,
     /** Paths removed behind the app's back, as by a cache cleaner. */
     deletedFiles,
     previousInstallRecord: () => previousInstallRecord,

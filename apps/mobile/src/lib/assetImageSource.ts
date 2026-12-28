@@ -1,5 +1,6 @@
 import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
-import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ImageSource } from "expo-image";
 
 export const MOBILE_IMAGE_PREVIEW_WIDTH = 1440;

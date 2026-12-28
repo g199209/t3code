@@ -1,7 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch-in-effect -- Uses real sockets for the forwarded endpoints.
 import * as NodeHttp from "node:http";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
-import { EnvironmentId, type DesktopLanForward } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopLanForward } from "@t3tools/contracts/ipc";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

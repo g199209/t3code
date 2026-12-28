@@ -5,7 +5,8 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -534,7 +535,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
     }),
   );
 
-  it.effect("ends idle retention and probes again when auth.json in the Codex home changes", () =>
+  it.effect("probes config edits but only ends idle retention for auth changes", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-auth-watch-" });
@@ -578,6 +579,12 @@ it.layer(layerTest)("CodexDriver", (it) => {
       yield* Queue.take(probes);
       const policy = instance.orchestrationAdapter.viewedIdlePolicy!();
       const invalidated = yield* Effect.forkScoped(policy.invalidated);
+
+      yield* fromTimer(Queue.offer(homeEvents, { _tag: "Update", path: "config.toml" }));
+      yield* TestClock.adjust("251 millis");
+
+      yield* Queue.take(probes);
+      expect(invalidated.pollUnsafe()).toBeUndefined();
 
       yield* fromTimer(Queue.offer(homeEvents, { _tag: "Update", path: "auth.json" }));
       yield* TestClock.adjust("251 millis");

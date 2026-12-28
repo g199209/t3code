@@ -4,8 +4,6 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-
-import type { DesktopUpdateCheckResult } from "@t3tools/contracts";
 import * as Electron from "electron";
 import { vi } from "vite-plus/test";
 
@@ -60,23 +58,23 @@ const layerElectronApp = Layer.succeed(ElectronApp.ElectronApp, {
 } satisfies ElectronApp.ElectronApp["Service"]);
 
 interface MenuServices {
-  readonly checkResult?: DesktopUpdateCheckResult;
-  readonly shownMessageBox?: Deferred.Deferred<Electron.MessageBoxOptions>;
+  readonly updates?: Partial<DesktopUpdates.DesktopUpdates["Service"]>;
+  readonly showMessageBox?: (options: Electron.MessageBoxOptions) => Effect.Effect<number>;
 }
 
-const layerElectronDialog = ({ shownMessageBox }: MenuServices) =>
+const layerElectronDialog = ({ showMessageBox }: MenuServices) =>
   Layer.succeed(ElectronDialog.ElectronDialog, {
     pickFolder: () => Effect.succeedNone,
     pickFiles: () => Effect.succeed([]),
     showMessageBox: (options) =>
-      (shownMessageBox ? Deferred.succeed(shownMessageBox, options) : Effect.void).pipe(
-        Effect.as({ response: options.cancelId ?? 0, checkboxChecked: false }),
+      (showMessageBox?.(options) ?? Effect.succeed(options.cancelId ?? 0)).pipe(
+        Effect.map((response) => ({ response, checkboxChecked: false })),
       ),
     showMessageBoxSync: (options) => Effect.succeed(options.cancelId ?? 0),
     showErrorBox: () => Effect.void,
   } satisfies ElectronDialog.ElectronDialog["Service"]);
 
-const layerDesktopUpdates = ({ checkResult }: MenuServices) =>
+const layerDesktopUpdates = ({ updates }: MenuServices) =>
   Layer.succeed(DesktopUpdates.DesktopUpdates, {
     getState: Effect.die("unexpected getState"),
     isActionActive: Effect.succeed(false),
@@ -86,10 +84,11 @@ const layerDesktopUpdates = ({ checkResult }: MenuServices) =>
     disabledReason: Effect.succeedNone,
     configure: Effect.void,
     setChannel: () => Effect.die("unexpected setChannel"),
-    check: () => (checkResult ? Effect.succeed(checkResult) : Effect.die("unexpected check")),
+    check: () => Effect.die("unexpected check"),
     download: Effect.die("unexpected download"),
     install: Effect.die("unexpected install"),
     installPrepared: () => Effect.die("unexpected installPrepared"),
+    ...updates,
   } satisfies DesktopUpdates.DesktopUpdates["Service"]);
 
 const layerDesktopWindow = (selectedAction: Deferred.Deferred<string>) =>

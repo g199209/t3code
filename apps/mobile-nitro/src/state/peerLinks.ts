@@ -14,8 +14,9 @@ import {
   createThreadHandoffEnvironmentAtoms,
 } from "@t3tools/client-runtime/state/peerLinks";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useState } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime.ts";

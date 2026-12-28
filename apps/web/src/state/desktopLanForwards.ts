@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { DesktopLanForward, EnvironmentId } from "@t3tools/contracts";
+import type { DesktopLanForward } from "@t3tools/contracts/ipc";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 const empty: readonly DesktopLanForward[] = [];
 

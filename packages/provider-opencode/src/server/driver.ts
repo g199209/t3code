@@ -1,9 +1,7 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
-import {
-  AcpRegistryOperationError,
-  ProviderDriverKind,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
+import { AcpRegistryOperationError } from "@t3tools/contracts/acpRegistry";
 import { AbsolutePath } from "@opencode/client/effect";
 import { SessionsCursor } from "@opencode/protocol/groups/session";
 import { OpenCodeSettings } from "../settings.ts";

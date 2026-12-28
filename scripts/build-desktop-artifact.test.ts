@@ -14,7 +14,8 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 
 import {
@@ -99,8 +100,6 @@ const makeLinuxCliArchiveFixture = Effect.fn("test.makeLinuxCliArchiveFixture")(
   return path.join(input.root, archiveName);
 });
 
-const WINDOWS_PAYLOAD_FIXTURE_VERSION = "1.2.3";
-
 const makeWindowsPayloadFixture = Effect.fn("test.makeWindowsPayloadFixture")(function* (input: {
   readonly copyUnpackedNatives: boolean;
   readonly serverEntrySource?: string;
@@ -145,7 +144,7 @@ const makeWindowsPayloadFixture = Effect.fn("test.makeWindowsPayloadFixture")(fu
 
   if (input.linuxRuntime !== undefined) {
     const targetArch = input.targetArch ?? "x64";
-    const stem = linuxRuntimeArchiveStem(WINDOWS_PAYLOAD_FIXTURE_VERSION, targetArch);
+    const stem = linuxRuntimeArchiveStem(targetArch);
     const sourceArchivePath =
       input.linuxRuntime === "loose-server-tree"
         ? yield* makeLinuxCliArchiveFixture({
@@ -772,7 +771,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           stageDistDir: fixture.stageDistDir,
           appExecutableName: fixture.appExecutableName,
           targetArch: "x64",
-          appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
         });
 
         const secondAsarPath = path.join(path.dirname(fixture.generatedAsarPath), "second.asar");
@@ -809,7 +807,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             stageDistDir: fixture.stageDistDir,
             appExecutableName: fixture.appExecutableName,
             targetArch,
-            appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
             expectLinuxRuntime: true,
           });
 
@@ -833,7 +830,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             stageDistDir: fixture.stageDistDir,
             appExecutableName: fixture.appExecutableName,
             targetArch,
-            appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
             expectLinuxRuntime: true,
           }).pipe(Effect.flip);
 
@@ -851,7 +847,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           stageDistDir: fixture.stageDistDir,
           appExecutableName: fixture.appExecutableName,
           targetArch: "x64",
-          appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
           expectLinuxRuntime: true,
         }).pipe(Effect.flip);
 
@@ -872,15 +867,14 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           stageDistDir: fixture.stageDistDir,
           appExecutableName: fixture.appExecutableName,
           targetArch: "x64",
-          appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
           expectLinuxRuntime: true,
         }).pipe(Effect.flip);
 
         assert.instanceOf(error, WindowsPackagedPayloadValidationError);
         assert.equal(error.reason, "linux-runtime-invalid");
         assert.deepStrictEqual(error.missingFiles, [
-          `${linuxRuntimeArchiveStem(WINDOWS_PAYLOAD_FIXTURE_VERSION, "x64")}/node_modules/node-pty/build/Release/pty.node`,
-          `${linuxRuntimeArchiveStem(WINDOWS_PAYLOAD_FIXTURE_VERSION, "x64")}/node_modules/node-pty/prebuilds/linux-x64/pty.node`,
+          `${linuxRuntimeArchiveStem("x64")}/node_modules/node-pty/build/Release/pty.node`,
+          `${linuxRuntimeArchiveStem("x64")}/node_modules/node-pty/prebuilds/linux-x64/pty.node`,
         ]);
       }),
     ),
@@ -894,7 +888,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           stageDistDir: fixture.stageDistDir,
           appExecutableName: fixture.appExecutableName,
           targetArch: "x64",
-          appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
         }).pipe(Effect.flip);
 
         assert.instanceOf(error, WindowsPackagedPayloadValidationError);
@@ -914,7 +907,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           stageDistDir: fixture.stageDistDir,
           appExecutableName: fixture.appExecutableName,
           targetArch: "x64",
-          appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
           fileLimit: 2,
         }).pipe(Effect.flip);
 

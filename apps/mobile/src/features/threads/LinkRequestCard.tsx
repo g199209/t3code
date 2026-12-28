@@ -17,11 +17,10 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  type AuthMcpClientAccess,
-  type EnvironmentId,
-  type OrchestrationV2ProjectedTurnItem,
-} from "@t3tools/contracts";
+import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import { textDirection, withTextDirectionMark } from "@t3tools/shared/textDirection";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, View, type ColorValue } from "react-native";
@@ -138,7 +137,12 @@ function PendingLinkRequest(props: {
             : gt`Link ${{ target: linkDestination(item.url) }} to this environment`}
         </Text>
         {item.reason.trim() ? (
-          <Text className="font-sans text-sm leading-5 text-foreground-muted">{item.reason}</Text>
+          <Text
+            className="font-sans text-sm leading-5 text-foreground-muted"
+            style={{ writingDirection: textDirection(item.reason) }}
+          >
+            {withTextDirectionMark(item.reason)}
+          </Text>
         ) : null}
       </View>
       {error !== null ? (
@@ -290,7 +294,7 @@ function LinkRequestSheet(props: {
           <Text className="font-sans text-sm leading-5 text-foreground-muted">
             <T>
               Agents here can then launch, message and wait on threads there. It appears under
-              Authorized clients in that machine's Sharing & access, where it can be revoked.
+              Clients in that machine's Sharing & access, where it can be revoked.
             </T>
           </Text>
           {item.url !== undefined && target.kind === "machine" ? (

@@ -3,7 +3,7 @@ import {
   type AndroidUpdateRelease,
   normalizeAndroidUpdateOrigin,
 } from "@t3tools/shared/androidUpdate";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Application from "expo-application";
 import { useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";

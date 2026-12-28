@@ -1,8 +1,8 @@
 import { useContext, useState } from "react";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   GlobalSkillEntry,
   HarnessConfigReadSkillResult,
   HarnessConfigScope,
@@ -12,7 +12,7 @@ import type {
   HarnessSyncStatus,
   HarnessTargetSkillEntry,
   HarnessTargetSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/harnessConfig";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,

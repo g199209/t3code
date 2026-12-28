@@ -3,12 +3,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import {
-  type HarnessKind,
-  type HarnessSkillLinkKind,
-  type ProviderInstanceConfig,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import type { HarnessKind, HarnessSkillLinkKind } from "@t3tools/contracts/harnessConfig";
+import type {
+  ProviderInstanceConfig,
+  ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
 
 export interface ResolvedHarnessTarget {
   readonly targetId: string;

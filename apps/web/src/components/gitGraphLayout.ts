@@ -1,4 +1,4 @@
-import type { ReviewCommitLogEntry } from "@t3tools/contracts";
+import type { ReviewCommitLogEntry } from "@t3tools/contracts/review";
 
 export const GIT_GRAPH_COLORS = [
   "#0085d9",

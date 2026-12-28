@@ -14,7 +14,7 @@ import {
   PEER_LINK_THREAD_HISTORY_ROUTE,
   PEER_LINK_THREAD_STREAM_ROUTE,
   PEER_LINK_THREAD_ITEM_ROUTE,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/peerLink";
 import type * as PeerBridge from "./PeerBridge.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { loadUndici } from "../outboundHttp.ts";

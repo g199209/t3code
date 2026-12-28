@@ -24,7 +24,7 @@ import {
   type HarnessTargetSkillEntry,
   type HarnessTargetSnapshot,
   type HarnessTargetSyncSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/harnessConfig";
 
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";

@@ -1,4 +1,4 @@
-import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts";
+import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
 import { parseSshResolveOutput, runSshCommand } from "@t3tools/ssh/command";
 import { SshCommandError } from "@t3tools/ssh/errors";
 import type { BundledRuntimeUpload } from "@t3tools/ssh/tunnel";
@@ -145,7 +145,9 @@ export const makeWslBundledRuntimeUpload = (
       return yield* wslUploadError(distro, reason, result.exitCode, detail);
     });
 
-    const mounted = yield* wsl.windowsToWslPath(distro, input.archivePath);
+    const mounted = yield* wsl
+      .windowsToWslPath(distro, input.archivePath)
+      .pipe(Effect.catchTags({ TimeoutError: () => Effect.succeed(Option.none<string>()) }));
     if (Option.isSome(mounted)) {
       const accessible = yield* runWslShell(
         distro,

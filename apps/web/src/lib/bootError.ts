@@ -1,5 +1,5 @@
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 import { SHOW_UPSTREAM_SERVICES } from "@t3tools/shared/forkFeatures";
-import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 
 const FALLBACK_TRIAGE_COMMAND = "npx t3 triage";
 const DOWNLOAD_URL = "https://t3.codes/download";

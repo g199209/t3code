@@ -15,8 +15,8 @@ import type {
   ReviewCommitLogEntry,
   ReviewCommitLogRef,
   ReviewCommitLogScope,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/review";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   CheckIcon,
   ChevronDownIcon,

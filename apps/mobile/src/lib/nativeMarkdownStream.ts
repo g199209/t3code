@@ -1,7 +1,7 @@
 import { markdownForNativeCjkEmphasis } from "@t3tools/shared/markdownCjkEmphasis";
+import { markdownWithWholeDisplayMath } from "@t3tools/shared/markdownDisplayMath";
 import { mayShareUnfinishedHtmlTag } from "@t3tools/shared/markdownNativeAutolinks";
 import { createMarkdownBlockFold } from "@t3tools/shared/markdownStreamBlocks";
-import { markdownWithNativeDisplayMath } from "./markdownDisplayMath";
 import {
   type FileLinkChecks,
   fileLinkChecks,
@@ -32,19 +32,19 @@ const NO_FILE_HREFS: ReadonlySet<string> = new Set();
  * longer document passes that document's file link checks.
  */
 export function wholeNativeMarkdown(
-  markdown: string,
+  source: string,
   { fileLink, math, fileEmbedLabel }: NativeMarkdownOptions,
   documentChecks?: FileLinkChecks,
 ): NativeMarkdown {
-  const source = math ? markdownWithNativeDisplayMath(markdown) : markdown;
+  const markdown = math ? markdownWithWholeDisplayMath(source, true) : source;
   const finalize = (content: string) =>
     markdownForNativeCjkEmphasis(markdownWithTextDirection(content, math), math);
   if (!fileLink || !fileEmbedLabel) {
-    const rendered = markdownForNativeRendering(source, fileLink, documentChecks);
+    const rendered = markdownForNativeRendering(markdown, fileLink, documentChecks);
     return { markdown: finalize(rendered), fileHrefs: NO_FILE_HREFS };
   }
   const content = markdownWithInlineFileLinks(
-    markdownForNativeParsing(source),
+    markdownForNativeParsing(markdown),
     fileLink,
     documentChecks,
   );

@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { cliArchiveFileName } from "@t3tools/shared/cliRelease";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { Command } from "effect/cli";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Command from "effect/cli/Command";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import root from "../package.json" with { type: "json" };
 import server from "../apps/server/package.json" with { type: "json" };
@@ -102,11 +104,12 @@ export const releaseHomeLabMac = Effect.fn("releaseHomeLabMac")(function* () {
       message: "Expected t3-<version>-linux-{x64,arm64}.tar.gz",
     });
   }
-  const stem = linuxRuntimeArchiveStem(version, platform === "linux-x64" ? "x64" : "arm64");
-  const runtime = supplied ? path.resolve(supplied) : path.join(stage, `${stem}.tar.gz`);
-  if (supplied && (path.basename(runtime) !== `${stem}.tar.gz` || !(yield* fs.exists(runtime)))) {
+  const stem = linuxRuntimeArchiveStem(platform === "linux-x64" ? "x64" : "arm64");
+  const archiveName = cliArchiveFileName(version, platform);
+  const runtime = supplied ? path.resolve(supplied) : path.join(stage, archiveName);
+  if (supplied && (path.basename(runtime) !== archiveName || !(yield* fs.exists(runtime)))) {
     return yield* new MacReleaseError({
-      message: `Expected an existing ${stem}.tar.gz, got ${runtime}`,
+      message: `Expected an existing ${archiveName}, got ${runtime}`,
     });
   }
   yield* Effect.log(`Building HomeLab ${version} for macOS ${arch} with ${platform}`);

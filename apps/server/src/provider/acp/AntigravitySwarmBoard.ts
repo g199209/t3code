@@ -9,11 +9,11 @@ import * as NodeReadline from "node:readline";
 import {
   isProviderNativeSubagentThread,
   OrchestrationV2GetSwarmBoardError,
-  ProviderInstanceId,
-  ThreadId,
   type OrchestrationV2GetSwarmBoardInput,
   type OrchestrationV2GetSwarmBoardResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
@@ -28,7 +28,9 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import { base64UrlDecodeUtf8, base64UrlEncode } from "../../auth/utils.ts";

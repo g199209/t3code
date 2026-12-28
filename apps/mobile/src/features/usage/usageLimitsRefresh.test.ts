@@ -1,18 +1,17 @@
-import {
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProviderUpdatedPayload,
-  type ServerProviderUsageLimitsSyncEntry,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   environmentIdsKey,
   refreshUsageLimits,
   resetDeduplicatedUsageLimitsRefreshStateForTests,
 } from "@t3tools/client-runtime/state/usage";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ServerProviderUpdatedPayload } from "@t3tools/contracts/server";
+import { ServerProviderUsageLimitsSyncEntry } from "@t3tools/contracts/providerUsageLimits";
 
 type RefreshResult = AsyncResult.AsyncResult<ServerProviderUpdatedPayload | void, string>;
 

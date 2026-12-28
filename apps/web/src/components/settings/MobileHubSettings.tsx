@@ -2,7 +2,7 @@ import type {
   DesktopBridge,
   DesktopMobileHubCommand,
   DesktopMobileHubStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 

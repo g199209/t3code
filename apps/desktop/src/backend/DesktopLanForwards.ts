@@ -3,11 +3,11 @@ import type {
   DesktopMobileHubCommand,
   DesktopMobileHubStatus,
   DesktopSshEnvironmentTarget,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
 import { ConnectionCatalogDocument } from "@t3tools/client-runtime/platform";
-import { PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
+import { PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts/ipc";
 import { MOBILE_HUB_PORT } from "@t3tools/shared/mobileHub";
 import * as Hub from "./DesktopMobileHub.ts";
 import { ANDROID_UPDATE_PORT } from "@t3tools/shared/androidUpdate";

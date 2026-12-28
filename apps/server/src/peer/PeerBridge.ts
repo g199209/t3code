@@ -5,7 +5,7 @@ import {
   peerBridgeFrame,
   readPeerBridgeFrame,
   isPeerBridgeUrl,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/peerLink";
 import * as Context from "effect/Context";
 
 export const Bridge = Context.Reference<ReturnType<typeof make> | undefined>("t3/peer/Bridge", {
