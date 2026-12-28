@@ -308,6 +308,61 @@ function worktreeOwner<T extends Pick<OrchestrationV2ThreadShell, "id" | "lineag
   return owner;
 }
 
+/**
+ * Forks share their source worktree as independent peer threads under the same root lineage.
+ * Returns the peer owners when every thread in the group belongs to that fork family (either a
+ * root/fork peer or a subagent/side-chat attached to a peer in this group).
+ */
+function sharedForkWorktreePeers<
+  T extends Pick<OrchestrationV2ThreadShell, "id" | "projectId" | "lineage">,
+>(threads: ReadonlyArray<T>): ReadonlyArray<T> | undefined {
+  if (threads.length < 2) return undefined;
+  const rootThreadId = threads[0]!.lineage.rootThreadId;
+  const projectId = threads[0]!.projectId;
+  if (
+    threads.some(
+      (thread) => thread.projectId !== projectId || thread.lineage.rootThreadId !== rootThreadId,
+    )
+  )
+    return undefined;
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const isSubordinate = (thread: T) =>
+    thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true;
+  const peers: Array<T> = [];
+  for (const thread of threads) {
+    if (isSubordinate(thread)) {
+      let current = thread;
+      const seen = new Set<string>();
+      while (isSubordinate(current)) {
+        if (seen.has(current.id)) return undefined;
+        seen.add(current.id);
+        const parent = byId.get(current.lineage.parentThreadId!);
+        if (parent === undefined) return undefined;
+        current = parent;
+      }
+      continue;
+    }
+    const isRoot =
+      thread.id === rootThreadId &&
+      thread.lineage.parentThreadId === null &&
+      thread.lineage.relationshipToParent === null;
+    const isForkPeer =
+      thread.lineage.relationshipToParent === "fork" &&
+      thread.lineage.parentThreadId !== null &&
+      thread.lineage.parentThreadId !== thread.id;
+    if (!isRoot && !isForkPeer) return undefined;
+    const seen = new Set<string>([thread.id]);
+    let parentId = thread.lineage.parentThreadId;
+    while (parentId !== null && byId.has(parentId)) {
+      if (seen.has(parentId)) return undefined;
+      seen.add(parentId);
+      parentId = byId.get(parentId)!.lineage.parentThreadId;
+    }
+    peers.push(thread);
+  }
+  return peers.length >= 2 ? peers : undefined;
+}
+
 function worktreeSettlementChain(
   thread: OrchestrationV2ThreadShell,
   byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
@@ -2048,11 +2103,15 @@ const make = Effect.gen(function* () {
         pathKey(path.dirname(worktreeKey)) === pathKey(scratchRoot);
       const activityAt = Math.max(...group.map(storageCleanupActivityAt));
       const deleted = "workspaceRoot" in thread;
-      const settlementChain = deleted
-        ? []
-        : worktreeSettlementChain(thread, threadsById, now, serverSettings);
-      const settledThread = settlementChain.at(-1);
       const members = deleted ? [thread, ...group] : group;
+      const owner = worktreeOwner(members);
+      const sharedForkPeers =
+        !deleted && owner === undefined ? sharedForkWorktreePeers(group) : undefined;
+      const settlementChain =
+        deleted || sharedForkPeers !== undefined
+          ? []
+          : worktreeSettlementChain(thread, threadsById, now, serverSettings);
+      const settledThread = settlementChain.at(-1);
       const project = deleted
         ? { workspaceRoot: thread.workspaceRoot }
         : projectsById.get(thread.projectId);
@@ -2109,14 +2168,21 @@ const make = Effect.gen(function* () {
         if (!exists) return;
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
         const elsewhere = yield* threadsElsewhereInFolder(liveKeys);
-        if (elsewhere > 0 || (members.length > 1 && worktreeOwner(members) === undefined))
+        if (
+          elsewhere > 0 ||
+          (members.length > 1 && owner === undefined && sharedForkPeers === undefined)
+        )
           return keep(`shared by ${members.length + elsewhere} threads`);
         if (project === undefined) return keep("project is unavailable");
         if (!group.every((member) => storageCleanupThreadIdle(member, now, serverSettings)))
           return keep(waitForStop("thread is running or has pending work"));
         if (thread.branch === null && !scratch) return keep("thread has no branch");
         if (group.some((member) => member.branch !== thread.branch))
-          return keep("a subagent thread's branch differs from this worktree's branch");
+          return keep(
+            sharedForkPeers !== undefined
+              ? "a shared thread's branch differs from this worktree's branch"
+              : "a subagent thread's branch differs from this worktree's branch",
+          );
         if (yield* hasTerminal(guardedPaths)) return keep(waitForStop("open terminal"));
         if (members.some((member) => pendingSettleScripts.has(member.id)))
           return keep(waitForStop("settle script is queued"));
@@ -2133,10 +2199,17 @@ const make = Effect.gen(function* () {
           !deleted &&
           settings.worktreeAfterDays !== null &&
           activityAt < now - settings.worktreeAfterDays * DAY_MS;
-        const settledFor =
-          settledThread?.settledAt == null
-            ? null
-            : now - Math.max(DateTime.toEpochMillis(settledThread.settledAt), activityAt);
+        const allSharedForkPeersSettled =
+          sharedForkPeers !== undefined && sharedForkPeers.every((peer) => peer.settledAt !== null);
+        const settledAtMs =
+          sharedForkPeers !== undefined
+            ? allSharedForkPeersSettled
+              ? Math.max(...sharedForkPeers.map((peer) => DateTime.toEpochMillis(peer.settledAt!)))
+              : null
+            : settledThread?.settledAt == null
+              ? null
+              : DateTime.toEpochMillis(settledThread.settledAt);
+        const settledFor = settledAtMs === null ? null : now - Math.max(settledAtMs, activityAt);
         const settledDays = settledFor === null ? null : Math.floor(settledFor / DAY_MS);
         const settled =
           settledFor !== null &&
@@ -2144,7 +2217,10 @@ const make = Effect.gen(function* () {
           settledFor >= settings.worktreeSettledAfterDays * DAY_MS;
         // A worktree is unchanged before its first commit, so only finished threads qualify.
         const unchangedApplies =
-          settings.worktreeUnchanged && (settledThread !== undefined || thread.archivedAt !== null);
+          settings.worktreeUnchanged &&
+          (sharedForkPeers !== undefined
+            ? sharedForkPeers.every((peer) => peer.settledAt !== null || peer.archivedAt !== null)
+            : settledThread !== undefined || thread.archivedAt !== null);
         let eligible = deleted || old || settled;
         let removalReason = deleted
           ? "thread was deleted"
@@ -2156,14 +2232,18 @@ const make = Effect.gen(function* () {
             ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} of ${formatDays(settings.worktreeAfterDays)}`
             : settings.worktreeSettledAfterDays !== null
               ? settledFor === null
-                ? "not settled"
+                ? sharedForkPeers !== undefined
+                  ? `shared by ${members.length} threads`
+                  : "not settled"
                 : `settled for ${settledDays} of ${formatDays(settings.worktreeSettledAfterDays)}`
               : settings.worktreeOnMerge
                 ? "not merged"
                 : unchangedApplies
                   ? "has commits beyond the default branch"
                   : settings.worktreeUnchanged
-                    ? "not settled"
+                    ? sharedForkPeers !== undefined
+                      ? `shared by ${members.length} threads`
+                      : "not settled"
                     : "no rules apply";
         // The merge and unchanged rules read Git, which a scratch folder does not have.
         if (scratch && !eligible)
@@ -2228,10 +2308,21 @@ const make = Effect.gen(function* () {
               shell.worktreePath === null ? Effect.succeed(null) : canonical(shell.worktreePath),
             );
             const latestOwner = worktreeOwner(deleted ? [thread, ...latestGroup] : latestGroup);
+            const latestSharedForkPeers =
+              !deleted && sharedForkPeers !== undefined && latestOwner === undefined
+                ? sharedForkWorktreePeers(latestGroup)
+                : undefined;
+            const ownershipUnchanged =
+              sharedForkPeers !== undefined
+                ? latestSharedForkPeers !== undefined &&
+                  latestSharedForkPeers.length === sharedForkPeers.length &&
+                  latestSharedForkPeers.every((peer) =>
+                    sharedForkPeers.some((previous) => previous.id === peer.id),
+                  )
+                : latestOwner?.id === thread.id && latestOwner?.branch === thread.branch;
             if (
               latestGroup.length !== group.length ||
-              latestOwner?.id !== thread.id ||
-              latestOwner?.branch !== thread.branch ||
+              !ownershipUnchanged ||
               latestGroup.some((shell, index) => {
                 const previous = group.find((member) => member.id === shell.id);
                 return (

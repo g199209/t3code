@@ -2583,6 +2583,171 @@ describe("subagent worktree ownership", () => {
   );
 });
 
+describe("shared fork worktrees", () => {
+  it.effect.each([
+    "all-settled-due",
+    "fork-settled-recently",
+    "fork-unsettled",
+    "two-surviving-forks",
+    "fork-with-subagent",
+    "fork-running",
+    "inactive-due",
+  ] as const)("evaluates fork peers sharing one worktree (%s)", (scenario) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeSettledAfterDays: scenario === "inactive-due" ? null : 8,
+        worktreeAfterDays: scenario === "inactive-due" ? 8 : null,
+      });
+      const root = shell({
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        settledAt: scenario === "inactive-due" ? null : at(-20 * DAY_MS),
+      });
+      const fork1 = shell({
+        id: ThreadId.make("fork-1"),
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        lineage: {
+          parentThreadId: root.id,
+          rootThreadId: root.id,
+          relationshipToParent: "fork",
+        },
+        status: scenario === "fork-running" ? "running" : "completed",
+        settledAt:
+          scenario === "fork-unsettled" || scenario === "inactive-due"
+            ? null
+            : scenario === "fork-settled-recently"
+              ? at(-2 * DAY_MS)
+              : at(-10 * DAY_MS),
+      });
+      const fork2 = shell({
+        id: ThreadId.make("fork-2"),
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        lineage: {
+          parentThreadId: root.id,
+          rootThreadId: root.id,
+          relationshipToParent: "fork",
+        },
+        settledAt: at(-12 * DAY_MS),
+      });
+      const subagent = shell({
+        id: ThreadId.make("fork-subagent"),
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        lineage: {
+          parentThreadId: fork1.id,
+          rootThreadId: root.id,
+          relationshipToParent: "subagent",
+        },
+        settledAt: null,
+      });
+      fixture.setThreads(
+        scenario === "two-surviving-forks"
+          ? [fork1, fork2]
+          : scenario === "fork-with-subagent"
+            ? [root, fork1, subagent]
+            : [root, fork1],
+      );
+      const report = yield* fixture.service.runNow;
+      const removed = [
+        "all-settled-due",
+        "two-surviving-forks",
+        "fork-with-subagent",
+        "inactive-due",
+      ].includes(scenario);
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(!removed);
+      expect(report.entries[0]).toMatchObject({
+        outcome: removed ? "removed" : "kept",
+        reason:
+          scenario === "inactive-due"
+            ? "Inactive for 30 days"
+            : removed
+              ? "Settled for 10 days"
+              : scenario === "fork-settled-recently"
+                ? "Settled for 2 of 8 days"
+                : scenario === "fork-running"
+                  ? "Thread is running or has pending work"
+                  : "Shared by 2 threads",
+      });
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("keeps a worktree on delete when a live fork peer still uses it", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeAfterDays: null,
+        worktreeSettledAfterDays: null,
+        worktreeOnDelete: true,
+      });
+      const root = shell({
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        deletedAt: at(-DAY_MS),
+      });
+      const fork = shell({
+        id: ThreadId.make("fork-live"),
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        lineage: {
+          parentThreadId: root.id,
+          rootThreadId: root.id,
+          relationshipToParent: "fork",
+        },
+        settledAt: at(-20 * DAY_MS),
+      });
+      fixture.setDeletedThreads([root]);
+      fixture.setThreads([fork]);
+      const report = yield* fixture.service.runNow;
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+      expect(report.entries[0]).toMatchObject({
+        threadId: fork.id,
+        outcome: "kept",
+        reason: "No rules apply",
+      });
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("cancels shared fork removal if a fork peer changes while measuring", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* pausedMeasurementFixture();
+        const root = shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          settledAt: at(-20 * DAY_MS),
+        });
+        const fork = shell({
+          id: ThreadId.make("fork-1"),
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          lineage: {
+            parentThreadId: root.id,
+            rootThreadId: root.id,
+            relationshipToParent: "fork",
+          },
+          settledAt: at(-10 * DAY_MS),
+        });
+        fixture.setThreads([root, fork]);
+        const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
+        yield* Deferred.await(fixture.measuring);
+        fixture.setThreads([root, { ...fork, settledAt: null, updatedAt: at(0) }]);
+        yield* Deferred.succeed(fixture.resume, undefined);
+        expect((yield* Fiber.join(run)).entries[0]).toMatchObject({
+          outcome: "kept",
+          reason: "Thread activity or shared worktree changed since check",
+        });
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+      }),
+    ),
+  );
+});
+
 describe("deleted thread worktrees", () => {
   const parent = (worktreePath: string) =>
     shell({ branch: "feature", worktreePath, deletedAt: at(-DAY_MS) });
