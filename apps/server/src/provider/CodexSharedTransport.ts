@@ -4,12 +4,15 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as CodexClient from "effect-codex-app-server/client";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as Socket from "effect/socket/Socket";
@@ -17,6 +20,8 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- ws needs a Node duplex for Codex's byte proxy.
 import * as NodeChildProcess from "node:child_process";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Detached Windows app-server needs a raw log file descriptor for stdio redirection.
+import * as NodeFS from "node:fs";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Join the proxy's Node stdin and stdout directly.
 import * as NodeStream from "node:stream";
 import { buildCodexInitializeParams } from "./CodexProvider.ts";
@@ -110,6 +115,23 @@ class InvalidCodexSharedEndpoint extends Schema.TaggedError<InvalidCodexSharedEn
   }
 }
 
+export class CodexDaemonCommandError extends Schema.TaggedError<CodexDaemonCommandError>()(
+  "CodexDaemonCommandError",
+  {
+    command: Schema.String,
+    exitCode: Schema.NullOr(Schema.Number),
+    detail: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {
+  override get message() {
+    const code = this.exitCode === null ? "" : ` (exit ${this.exitCode})`;
+    return this.detail
+      ? `Codex ${this.command} failed${code}: ${this.detail}`
+      : `Codex ${this.command} failed${code}.`;
+  }
+}
+
 const connect = Effect.fn("CodexSharedTransport.connect")(function* (endpoint: string) {
   const url = URL.parse(endpoint);
   if (
@@ -192,6 +214,235 @@ const connectWindowsSocket = Effect.fn("CodexSharedTransport.connectWindowsSocke
 const decodeDaemon = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ socketPath: Schema.NonEmptyString })),
 );
+
+const SharedWsEndpointSchema = Schema.fromJsonString(
+  Schema.Struct({
+    url: Schema.NonEmptyString,
+    pid: Schema.Number,
+  }),
+);
+const decodeSharedWsEndpoint = Schema.decodeUnknownEffect(SharedWsEndpointSchema);
+const encodeSharedWsEndpoint = Schema.encodeEffect(SharedWsEndpointSchema);
+
+const WINDOWS_SHARED_WS_STATE_FILE = "t3-shared-app-server.json";
+const WINDOWS_SHARED_WS_LOG_FILE = "t3-shared-app-server.log";
+const WINDOWS_SHARED_WS_START_TIMEOUT_MS = 15_000;
+const windowsWsLaunchLocks = new Map<string, Semaphore.Semaphore>();
+
+const getWindowsWsLaunchLock = (home: string) => {
+  const key = home.toLowerCase();
+  let lock = windowsWsLaunchLocks.get(key);
+  if (lock === undefined) {
+    lock = Semaphore.makeUnsafe(1);
+    windowsWsLaunchLocks.set(key, lock);
+  }
+  return lock;
+};
+
+export const parseCodexListeningWsUrl = (output: string): string | undefined =>
+  output.match(/listening on:\s*(ws:\/\/127\.0\.0\.1:\d+)\b/i)?.[1];
+
+const isCodexDaemonCommandError = Schema.is(CodexDaemonCommandError);
+
+export const isWindowsElevationDaemonError = (cause: unknown): boolean =>
+  isCodexDaemonCommandError(cause) && /non-elevated|administrator privileges/i.test(cause.detail);
+
+const tryConnectSavedWindowsWsEndpoint = Effect.fn(
+  "CodexSharedTransport.tryConnectSavedWindowsWsEndpoint",
+)(function* (home: string) {
+  const path = yield* Path.Path;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const statePath = path.join(home, WINDOWS_SHARED_WS_STATE_FILE);
+  if (!(yield* fileSystem.exists(statePath).pipe(Effect.orElseSucceed(() => false)))) {
+    return Option.none<CodexClient.CodexAppServerClient["Service"]>();
+  }
+  const raw = yield* fileSystem.readFileString(statePath).pipe(Effect.orElseSucceed(() => ""));
+  const parsed = yield* decodeSharedWsEndpoint(raw).pipe(Effect.option);
+  if (Option.isNone(parsed)) {
+    return Option.none<CodexClient.CodexAppServerClient["Service"]>();
+  }
+  return yield* connect(parsed.value.url).pipe(
+    Effect.asSome,
+    Effect.catch(() => Effect.succeedNone),
+  );
+});
+
+const openWindowsManagedWsServer = Effect.fn("CodexSharedTransport.openWindowsManagedWsServer")(
+  function* (input: {
+    readonly binaryPath: string;
+    readonly home: string;
+    readonly env: NodeJS.ProcessEnv;
+  }) {
+    const path = yield* Path.Path;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const url = yield* getWindowsWsLaunchLock(input.home).withPermit(
+      Effect.gen(function* () {
+        const statePath = path.join(input.home, WINDOWS_SHARED_WS_STATE_FILE);
+        if (yield* fileSystem.exists(statePath).pipe(Effect.orElseSucceed(() => false))) {
+          const raw = yield* fileSystem
+            .readFileString(statePath)
+            .pipe(Effect.orElseSucceed(() => ""));
+          const parsed = yield* decodeSharedWsEndpoint(raw).pipe(Effect.option);
+          if (Option.isSome(parsed)) {
+            const alive = yield* Effect.scoped(connect(parsed.value.url)).pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
+            if (alive) return parsed.value.url;
+          }
+        }
+
+        yield* fileSystem.makeDirectory(input.home, { recursive: true });
+        const logPath = path.join(input.home, WINDOWS_SHARED_WS_LOG_FILE);
+        const launch = yield* (yield* AgentScope).wrap({
+          command: input.binaryPath,
+          args: ["app-server", "--listen", "ws://127.0.0.1:0"],
+          env: input.env,
+          name: "codex-app-server-ws",
+          shared: true,
+          survivesRestart: true,
+        });
+        const command = yield* resolveSpawnCommand(launch.command, launch.args, {
+          env: input.env,
+          bypassNpmShim: true,
+        });
+
+        const spawned = yield* Effect.try({
+          try: () => {
+            const logFd = NodeFS.openSync(logPath, "w");
+            try {
+              const child = NodeChildProcess.spawn(command.command, command.args, {
+                env: input.env,
+                shell: command.shell,
+                detached: true,
+                windowsHide: true,
+                stdio: ["ignore", logFd, logFd],
+              });
+              child.unref();
+              return child;
+            } finally {
+              NodeFS.closeSync(logFd);
+            }
+          },
+          catch: (cause) =>
+            new CodexDaemonCommandError({
+              command: "app-server --listen ws://127.0.0.1:0",
+              exitCode: null,
+              detail: cause instanceof Error ? cause.message : String(cause),
+              cause,
+            }),
+        });
+
+        let spawnError: Error | undefined;
+        spawned.once("error", (error) => {
+          spawnError = error;
+        });
+
+        const deadlineMs = (yield* Clock.currentTimeMillis) + WINDOWS_SHARED_WS_START_TIMEOUT_MS;
+        let listeningUrl: string | undefined;
+        while ((yield* Clock.currentTimeMillis) < deadlineMs) {
+          const logText = yield* fileSystem
+            .readFileString(logPath)
+            .pipe(Effect.orElseSucceed(() => ""));
+          listeningUrl = parseCodexListeningWsUrl(logText);
+          if (listeningUrl !== undefined) break;
+          if (spawnError !== undefined || spawned.exitCode !== null) {
+            return yield* new CodexDaemonCommandError({
+              command: "app-server --listen ws://127.0.0.1:0",
+              exitCode: spawned.exitCode,
+              detail: (
+                logText.trim() ||
+                spawnError?.message ||
+                "Process exited before listening."
+              ).slice(-600),
+              ...(spawnError === undefined ? {} : { cause: spawnError }),
+            });
+          }
+          yield* Effect.sleep("100 millis");
+        }
+
+        if (listeningUrl === undefined) {
+          const logText = yield* fileSystem
+            .readFileString(logPath)
+            .pipe(Effect.orElseSucceed(() => ""));
+          if (spawned.exitCode === null) {
+            yield* Effect.sync(() => {
+              spawned.kill();
+            });
+          }
+          return yield* new CodexDaemonCommandError({
+            command: "app-server --listen ws://127.0.0.1:0",
+            exitCode: spawned.exitCode,
+            detail:
+              logText.trim().slice(-600) ||
+              "Timed out waiting for Codex app-server WebSocket listener.",
+          });
+        }
+
+        const encoded = yield* encodeSharedWsEndpoint({
+          url: listeningUrl,
+          pid: spawned.pid ?? 0,
+        });
+        yield* fileSystem.writeFileString(statePath, encoded).pipe(Effect.ignore({ log: true }));
+        return listeningUrl;
+      }),
+    );
+
+    return yield* connect(url);
+  },
+);
+
+const runDaemonCommand = Effect.fn("CodexSharedTransport.runDaemonCommand")(function* (input: {
+  readonly label: string;
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly env: NodeJS.ProcessEnv;
+  readonly shell?: boolean;
+  readonly timeout: Duration.Input;
+}) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const { exitCode, stdout, stderr } = yield* Effect.scoped(
+    Effect.gen(function* () {
+      const handle = yield* spawner.spawn(
+        ChildProcess.make(input.command, input.args, {
+          env: input.env,
+          ...(input.shell === undefined ? {} : { shell: input.shell }),
+          stdout: "pipe",
+          stderr: "pipe",
+        }),
+      );
+      const [out, err, code] = yield* Effect.all(
+        [
+          Stream.decodeText(handle.stdout).pipe(Stream.mkString),
+          Stream.decodeText(handle.stderr).pipe(Stream.mkString),
+          handle.exitCode,
+        ],
+        { concurrency: "unbounded" },
+      );
+      return { exitCode: Number(code), stdout: out, stderr: err };
+    }),
+  ).pipe(Effect.timeout(input.timeout));
+
+  const detail = (stderr.trim() || stdout.trim()).slice(0, 600);
+  if (exitCode !== 0) {
+    return yield* new CodexDaemonCommandError({
+      command: input.label,
+      exitCode,
+      detail,
+    });
+  }
+  return yield* decodeDaemon(stdout).pipe(
+    Effect.mapError(
+      (cause) =>
+        new CodexDaemonCommandError({
+          command: input.label,
+          exitCode: 0,
+          detail: detail || "Expected JSON containing socketPath on stdout.",
+          cause,
+        }),
+    ),
+  );
+});
 export const resolveNativeBinary = Effect.fn("CodexSharedTransport.resolveNativeBinary")(function* (
   binaryPath: string,
   environment: NodeJS.ProcessEnv,
@@ -292,25 +543,45 @@ export const openNative = Effect.fn("CodexSharedTransport.openNative")(function*
     env,
     bypassNpmShim: true,
   });
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const start = spawner
-    .string(ChildProcess.make(command.command, command.args, { env, shell: command.shell }))
-    .pipe(Effect.timeout("15 seconds"), Effect.flatMap(decodeDaemon));
+  const start = runDaemonCommand({
+    label: "app-server daemon start",
+    command: command.command,
+    args: command.args,
+    env,
+    ...(command.shell === undefined ? {} : { shell: command.shell }),
+    timeout: "15 seconds",
+  });
   if (windows) {
     // The native status command discovers the socket even when Windows will not allow a new daemon.
     const status = yield* resolveSpawnCommand(binaryPath, ["app-server", "daemon", "version"], {
       env,
       bypassNpmShim: true,
     });
-    const { socketPath } = yield* spawner
-      .string(ChildProcess.make(status.command, status.args, { env, shell: status.shell }))
-      .pipe(
-        Effect.timeout("5 seconds"),
-        Effect.flatMap(decodeDaemon),
-        Effect.catch(() => start),
-      );
-    // Node's local sockets use named pipes on Windows. The native proxy carries WebSocket bytes.
-    return yield* connectWindowsSocket(binaryPath, socketPath, env);
+    const existingDaemon = yield* runDaemonCommand({
+      label: "app-server daemon version",
+      command: status.command,
+      args: status.args,
+      env,
+      ...(status.shell === undefined ? {} : { shell: status.shell }),
+      timeout: "5 seconds",
+    }).pipe(Effect.option);
+    if (Option.isSome(existingDaemon)) {
+      // Node's local sockets use named pipes on Windows. The native proxy carries WebSocket bytes.
+      return yield* connectWindowsSocket(binaryPath, existingDaemon.value.socketPath, env);
+    }
+
+    // Reuse an already-running T3-managed shared WebSocket server (used when elevated / UAC disabled).
+    const existingWs = yield* tryConnectSavedWindowsWsEndpoint(home);
+    if (Option.isSome(existingWs)) return existingWs.value;
+
+    const startedDaemon = yield* start.pipe(
+      Effect.asSome,
+      Effect.catchIf(isWindowsElevationDaemonError, () => Effect.succeedNone),
+    );
+    if (Option.isSome(startedDaemon)) {
+      return yield* connectWindowsSocket(binaryPath, startedDaemon.value.socketPath, env);
+    }
+    return yield* openWindowsManagedWsServer({ binaryPath, home, env });
   }
   const { socketPath } = yield* start;
   const url = yield* path.toFileUrl(socketPath);

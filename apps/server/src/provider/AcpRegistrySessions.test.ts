@@ -20,8 +20,10 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -108,6 +110,7 @@ const seedAcpThread = Effect.fn("test.seedAcpThread")(function* (
     readonly ran: boolean;
     readonly nativeId?: string;
     readonly archived?: boolean;
+    readonly subagentParent?: ThreadId;
     readonly updatedAt?: string;
   },
 ) {
@@ -131,6 +134,15 @@ const seedAcpThread = Effect.fn("test.seedAcpThread")(function* (
         modelSelection: { instanceId: acpInstanceId, model: "default" },
         runtimeMode: "approval-required",
         archivedAt: options.archived ? now : null,
+        ...(options.subagentParent === undefined
+          ? {}
+          : {
+              lineage: {
+                parentThreadId: options.subagentParent,
+                relationshipToParent: "subagent" as const,
+                rootThreadId: options.subagentParent,
+              },
+            }),
         ...(options.imported ? { historyOrigin: "v1_import" } : {}),
       }),
     ),
@@ -640,4 +652,143 @@ it.effect("archives a shared binding when the native session is archived", () =>
       assert.strictEqual(archived.providerThreads[0]?.status, "archived");
     }).pipe(Effect.provide(testLayer));
   }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "watchSharedSessions skips archived and subagent threads, passes background:true, and backs off on failed resumes",
+  () =>
+    Effect.gen(function* () {
+      const liveNativeId = "native-live-shared";
+      const failingNativeId = "native-failing-shared";
+      const resumedCalls: Array<{ readonly nativeId: string; readonly background?: boolean }> = [];
+      const firstPassDone = yield* Deferred.make<void>();
+      const baseLayer = makeMcpTestBaseLayer({ prefix: "t3-acp-shared-backoff-" });
+      const instance: ProviderInstance = {
+        ...makeAcpInstance({
+          listSessions: () => Effect.die("Already bound"),
+          deleteSession: () => Effect.die("unused"),
+          logout: () => Effect.die("unused"),
+          listProviders: () => Effect.die("unused"),
+          setProvider: () => Effect.die("unused"),
+          disableProvider: () => Effect.die("unused"),
+        }),
+        sharedNativeSessions: { listSessions: () => Effect.die("Already bound") },
+      };
+      type Runtime = Effect.Success<
+        ReturnType<ProviderSessionManager.ProviderSessionManagerV2["Service"]["open"]>
+      >;
+      const runtime = {
+        resumeThread: (input: Parameters<Runtime["resumeThread"]>[0]) =>
+          Effect.gen(function* () {
+            const id = input.providerThread.nativeThreadRef?.nativeId ?? "";
+            resumedCalls.push({
+              nativeId: id,
+              ...(input.background === undefined ? {} : { background: input.background }),
+            });
+            if (resumedCalls.length >= 2) yield* Deferred.succeed(firstPassDone, undefined);
+            if (id === failingNativeId) {
+              return yield* Effect.fail({
+                message:
+                  "cannot resume multi-agent v2 child child-1: parent parent-1 is not loaded; resume the parent first",
+              } as never);
+            }
+            return input.providerThread;
+          }),
+        readThreadSnapshot: ({ providerThread }: Parameters<Runtime["readThreadSnapshot"]>[0]) =>
+          Effect.succeed({ providerThread, messages: [], runtimeRequests: [] }),
+        sharedHistoryEpoch: () => Effect.succeed(0),
+      } as unknown as Pick<Runtime, "resumeThread" | "readThreadSnapshot" | "sharedHistoryEpoch">;
+      const depsLayer = Layer.mergeAll(
+        AcpRegistryRuntimeCoordinator.layer,
+        Layer.succeed(
+          ServerRuntimeStartup.ServerRuntimeStartup,
+          ServerRuntimeStartup.ServerRuntimeStartup.of({
+            awaitCommandReady: Effect.void,
+            markHttpListening: Effect.void,
+            enqueueCommand: (effect) => effect,
+          }),
+        ),
+        Layer.effect(
+          ProjectService.ProjectService,
+          Effect.map(ProjectService.ProjectService, (base) =>
+            ProjectService.ProjectService.of({
+              ...base,
+              getById: (id) =>
+                Effect.succeedSome({
+                  id,
+                  title: "ACP",
+                  workspaceRoot: "/workspace/acp",
+                  defaultModelSelection: null,
+                  scripts: [],
+                  createdAt: "2026-10-23T00:00:00.000Z",
+                  updatedAt: "2026-10-23T00:00:00.000Z",
+                  deletedAt: null,
+                }),
+            }),
+          ),
+        ),
+        Layer.effect(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          Effect.map(ProviderInstanceRegistry.ProviderInstanceRegistry, (base) =>
+            ProviderInstanceRegistry.ProviderInstanceRegistry.of({
+              ...base,
+              getInstance: () => Effect.succeed(instance),
+              listInstances: Effect.succeed([instance]),
+            }),
+          ),
+        ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+          get: () => Effect.succeedSome(runtime as unknown as Runtime),
+          open: () => Effect.succeed(runtime as unknown as Runtime),
+        }),
+        Layer.succeed(
+          AgentSessionImporter.AgentSessionImporter,
+          AgentSessionImporter.AgentSessionImporter.of({
+            importRecentAgentThreads: () => Effect.die("unused"),
+            importNativeHistory: () => Effect.die("unused"),
+            syncSharedHistory: () => Effect.void,
+          }),
+        ),
+      ).pipe(Layer.provideMerge(baseLayer));
+
+      const testLayer = AcpRegistrySessions.layer.pipe(Layer.provideMerge(depsLayer));
+      yield* Effect.gen(function* () {
+        const liveThreadId = yield* seedAcpThread("live-top-level", {
+          imported: false,
+          ran: true,
+          nativeId: liveNativeId,
+        });
+        yield* seedAcpThread("failing-top-level", {
+          imported: false,
+          ran: true,
+          nativeId: failingNativeId,
+        });
+        yield* seedAcpThread("archived-top-level", {
+          imported: false,
+          ran: true,
+          nativeId: "native-archived-thread",
+          archived: true,
+        });
+        yield* seedAcpThread("subagent-child", {
+          imported: false,
+          ran: true,
+          nativeId: "native-subagent-child",
+          subagentParent: liveThreadId,
+        });
+
+        const service = yield* AcpRegistrySessions.AcpRegistrySessions;
+        const watcher = yield* Effect.forkScoped(service.watchSharedSessions);
+        yield* Deferred.await(firstPassDone);
+        // Advance two 5-second poll ticks: the failing thread must stay in backoff, not retry.
+        yield* TestClock.adjust("5 seconds");
+        yield* TestClock.adjust("5 seconds");
+        yield* Fiber.interrupt(watcher);
+
+        assert.deepEqual(resumedCalls.map((call) => call.nativeId).toSorted(), [
+          failingNativeId,
+          liveNativeId,
+        ]);
+        assert.isTrue(resumedCalls.every((call) => call.background === true));
+      }).pipe(Effect.provide(testLayer));
+    }).pipe(Effect.scoped),
 );

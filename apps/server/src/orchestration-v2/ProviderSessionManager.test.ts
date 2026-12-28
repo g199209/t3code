@@ -3785,3 +3785,83 @@ it.effect("ProviderSessionManagerV2 sends the feedback mode with every turn it s
     );
   }),
 );
+
+it.effect(
+  "ProviderSessionManagerV2 scopes startupPhase updates to startupPhaseThreadId and replaces prior transient rows",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const eventStore = yield* EventStore.EventStoreV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadA = ThreadId.make("thread-startup-phase-a");
+        const threadB = ThreadId.make("thread-startup-phase-b");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: threadA, now }),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: threadB, now }),
+          ],
+        });
+        const runtime = yield* manager.open({
+          threadId: threadA,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* manager.open({
+          threadId: threadB,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+        assert.isDefined(adapterQueue);
+        for (let i = 0; i < 4; i++) {
+          yield* Queue.offer(adapterQueue!, {
+            type: "provider_session.updated",
+            driver: CODEX_DRIVER,
+            providerSession: {
+              ...runtime.providerSession,
+              startupPhase: "resume",
+              startupPhaseThreadId: threadA,
+              updatedAt: DateTime.add(now, { seconds: i * 2 + 1 }),
+            },
+          });
+          yield* Queue.offer(adapterQueue!, {
+            type: "provider_session.updated",
+            driver: CODEX_DRIVER,
+            providerSession: {
+              ...runtime.providerSession,
+              updatedAt: DateTime.add(now, { seconds: i * 2 + 2 }),
+            },
+          });
+        }
+        yield* Queue.end(adapterQueue!);
+        // Wait for the session event pump to drain all offered updates.
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("50 millis");
+
+        const eventsA = (yield* eventStore
+          .read({ threadId: threadA })
+          .pipe(Stream.runCollect)).filter(
+          ({ event }) => event.type === "provider-session.updated",
+        );
+        const eventsB = (yield* eventStore
+          .read({ threadId: threadB })
+          .pipe(Stream.runCollect)).filter(
+          ({ event }) => event.type === "provider-session.updated",
+        );
+
+        // All 8 transient startupPhase flips on threadA supersede each other down to 1 row,
+        // and unrelated threadB receives zero provider-session.updated rows.
+        assert.strictEqual(eventsA.length, 1);
+        assert.strictEqual(eventsB.length, 0);
+      }).pipe(Effect.provide(layerTest({ state })), Effect.scoped);
+    }),
+);

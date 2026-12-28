@@ -142,13 +142,24 @@ type ProviderRetryItem = ProviderErrorItem & {
 /** Suggestions outlive their sessions, so keep only the most recently updated threads. */
 const MAX_PROMPT_SUGGESTIONS = 256;
 const EXTENSION_STATUS_PERSIST_INTERVAL_MS = 1_000;
-const sameSessionExceptExtensionStatuses = (
+const sameSessionExceptTransientFields = (
   a: OrchestrationV2ProviderSession,
   b: OrchestrationV2ProviderSession,
 ) =>
   NodeUtil.isDeepStrictEqual(
-    { ...a, extensionStatuses: undefined, updatedAt: b.updatedAt },
-    { ...b, extensionStatuses: undefined },
+    {
+      ...a,
+      extensionStatuses: undefined,
+      startupPhase: undefined,
+      startupPhaseThreadId: undefined,
+      updatedAt: b.updatedAt,
+    },
+    {
+      ...b,
+      extensionStatuses: undefined,
+      startupPhase: undefined,
+      startupPhaseThreadId: undefined,
+    },
   );
 const WORKING_RUN_STATUSES: ReadonlyArray<OrchestrationV2Run["status"]> = [
   "preparing",
@@ -3475,17 +3486,23 @@ export const layerWithOptions = (
             { readonly type: "provider_session.updated" }
           >,
           replaceByThread?: ReadonlyMap<ThreadId, number>,
+          targetThreadIds?: ReadonlySet<ThreadId>,
         ) {
           const key = sessionKey(entry.runtime.providerSessionId);
           const current = (yield* Ref.get(sessions)).get(key);
           if (current?.runtime !== entry.runtime) return [];
-          const replaceProviderSessionSequences = [...current.attachedThreadIds].flatMap((id) => {
+          const threadIds =
+            targetThreadIds === undefined
+              ? current.attachedThreadIds
+              : new Set([...targetThreadIds].filter((id) => current.attachedThreadIds.has(id)));
+          if (threadIds.size === 0) return [];
+          const replaceProviderSessionSequences = [...threadIds].flatMap((id) => {
             const seq = replaceByThread?.get(id);
             return seq === undefined ? [] : [seq];
           });
           return yield* writeProviderSessionEvents({
             runtime: entry.runtime,
-            threadIds: current.attachedThreadIds,
+            threadIds,
             type: "provider-session.updated",
             payload: event.providerSession,
             onlyIf: Ref.get(sessions).pipe(
@@ -3717,16 +3734,28 @@ export const layerWithOptions = (
         });
         const commit = Effect.fnUntraced(function* (
           event: NonNullable<typeof pendingExtension>,
-          extensionOnly: boolean,
+          options: {
+            readonly replaceable: boolean;
+            readonly extensionOnly: boolean;
+            readonly targetThreadIds?: ReadonlySet<ThreadId>;
+          },
         ) {
-          const committed = yield* persistProviderSessionUpdate(entry, event, replacedSeqs);
-          if (committed.length === 0) return;
+          const committed = yield* persistProviderSessionUpdate(
+            entry,
+            event,
+            replacedSeqs,
+            options.targetThreadIds,
+          );
+          if (committed.length === 0) {
+            if (options.targetThreadIds !== undefined) lastPersisted = event.providerSession;
+            return;
+          }
           lastPersisted = event.providerSession;
           for (const stored of committed) {
-            if (extensionOnly) replacedSeqs.set(stored.event.threadId, stored.sequence);
+            if (options.replaceable) replacedSeqs.set(stored.event.threadId, stored.sequence);
             else replacedSeqs.delete(stored.event.threadId);
           }
-          if (extensionOnly) lastExtensionAt = yield* Clock.currentTimeMillis;
+          if (options.extensionOnly) lastExtensionAt = yield* Clock.currentTimeMillis;
         });
         const flush = lock.withPermit(
           Effect.gen(function* () {
@@ -3740,26 +3769,40 @@ export const layerWithOptions = (
                 next.providerSession.extensionStatuses ?? [],
               )
             )
-              yield* commit(next, true);
+              yield* commit(next, { replaceable: true, extensionOnly: true });
           }),
         );
         const persist = (event: NonNullable<typeof pendingExtension>) =>
           lock.withPermit(
             Effect.gen(function* () {
-              const extensionOnly = sameSessionExceptExtensionStatuses(
+              const transientOnly = sameSessionExceptTransientFields(
                 lastPersisted,
                 event.providerSession,
               );
-              if (
-                extensionOnly &&
-                NodeUtil.isDeepStrictEqual(
-                  lastPersisted.extensionStatuses ?? [],
-                  event.providerSession.extensionStatuses ?? [],
-                )
-              ) {
+              const startupPhaseChanged =
+                lastPersisted.startupPhase !== event.providerSession.startupPhase ||
+                lastPersisted.startupPhaseThreadId !== event.providerSession.startupPhaseThreadId;
+              const extensionChanged = !NodeUtil.isDeepStrictEqual(
+                lastPersisted.extensionStatuses ?? [],
+                event.providerSession.extensionStatuses ?? [],
+              );
+              if (transientOnly && !startupPhaseChanged && !extensionChanged) {
                 pendingExtension = null;
                 return yield* cancel;
               }
+              const extensionOnly = transientOnly && !startupPhaseChanged;
+              const startupPhaseOnly = transientOnly && startupPhaseChanged && !extensionChanged;
+              const scopedStartupThreads =
+                startupPhaseOnly &&
+                (lastPersisted.startupPhaseThreadId !== undefined ||
+                  event.providerSession.startupPhaseThreadId !== undefined)
+                  ? new Set(
+                      [
+                        lastPersisted.startupPhaseThreadId,
+                        event.providerSession.startupPhaseThreadId,
+                      ].filter((id): id is ThreadId => id !== undefined),
+                    )
+                  : undefined;
               const nowMs = extensionOnly ? yield* Clock.currentTimeMillis : 0;
               const remaining =
                 !extensionOnly || lastExtensionAt === null
@@ -3768,7 +3811,13 @@ export const layerWithOptions = (
               if (remaining <= 0) {
                 pendingExtension = null;
                 yield* cancel;
-                return yield* commit(event, extensionOnly);
+                return yield* commit(event, {
+                  replaceable: transientOnly,
+                  extensionOnly,
+                  ...(scopedStartupThreads === undefined
+                    ? {}
+                    : { targetThreadIds: scopedStartupThreads }),
+                });
               }
               pendingExtension = event;
               if (flushFiber === null) {

@@ -11230,7 +11230,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               }
               goalUpdatesHeld.add(nativeThreadId);
               const response = yield* ensureInitialized.pipe(
-                Effect.andThen(appThreadId == null ? resume : reportingResume(appThreadId, resume)),
+                Effect.andThen(
+                  appThreadId == null || threadInput.background === true
+                    ? resume
+                    : reportingResume(appThreadId, resume),
+                ),
                 withAppServerDeadline("thread/resume"),
                 Effect.flatMap(decodeCodexResumeMetadata),
                 // Stay registered: a lost or undecodable response may still have resumed the thread.

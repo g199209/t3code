@@ -1010,6 +1010,8 @@ export interface ProviderAdapterSessionRuntime {
     readonly sourceProviderInstanceId?: ProviderInstanceId;
     /** The run this load is for, when it continues a run a server restart cut off. */
     readonly restartContinuationRunId?: RunId;
+    /** Background observation/reconciliation: do not emit foreground startupPhase updates. */
+    readonly background?: boolean;
   }) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterError>;
   /**
    * How a native subagent's first run since `startedAt` ended, waiting for it if it still runs.

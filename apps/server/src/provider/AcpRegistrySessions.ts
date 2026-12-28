@@ -14,6 +14,7 @@ import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/s
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -70,6 +71,15 @@ const nativeErrorText = (value: unknown, seen = new Set<object>()): string => {
 
 const isArchivedNativeSessionError = (cause: unknown) =>
   /\b(?:session|thread)\s+\S+\s+is archived\b|\bcodex unarchive\b/i.test(nativeErrorText(cause));
+
+const isUnloadedSubagentResumeError = (cause: unknown) =>
+  /\bcannot resume (?:an unloaded )?multi-agent v2 (?:sub-agent|child)\b/i.test(
+    nativeErrorText(cause),
+  );
+
+const SHARED_OBSERVE_BACKOFF_BASE_MS = 30_000;
+const SHARED_OBSERVE_BACKOFF_MAX_MS = 15 * 60_000;
+const SHARED_OBSERVE_UNLOADED_SUBAGENT_BACKOFF_MS = 30 * 60_000;
 
 export const importedThreadId = (input: {
   readonly driver: ProviderDriverKind;
@@ -133,6 +143,10 @@ const make = Effect.gen(function* () {
     ThreadId,
     { readonly providerThreadId: string; readonly runtime: object; readonly epoch: number }
   >();
+  const failedObserveBackoff = new Map<
+    ThreadId,
+    { readonly failures: number; readonly retryAfterMs: number }
+  >();
   const observeLock = yield* KeyedLock.make<ThreadId>();
 
   const observeShared = Effect.fn("AcpRegistrySessions.observeShared")(
@@ -141,7 +155,14 @@ const make = Effect.gen(function* () {
       if (instance?.sharedNativeSessions === undefined || !instance.enabled) return;
       const records = yield* threadManagement.getThreadRecords(threadId, ["providerThreads"]);
       const thread = records.thread;
-      if (thread.deletedAt !== null || thread.modelSelection.instanceId !== instanceId) return;
+      if (
+        thread.deletedAt !== null ||
+        thread.archivedAt !== null ||
+        thread.lineage.relationshipToParent === "subagent" ||
+        thread.modelSelection.instanceId !== instanceId
+      ) {
+        return;
+      }
       const providerThread = records.providerThreads.find(
         (candidate) =>
           candidate.id === thread.activeProviderThreadId &&
@@ -203,39 +224,41 @@ const make = Effect.gen(function* () {
         runtimePolicy,
         initialNativeThreadId: nativeId,
       });
-      const loaded = yield* runtime.resumeThread({ threadId, providerThread, runtimePolicy }).pipe(
-        Effect.tapError((cause) => {
-          if (!isArchivedNativeSessionError(cause)) return Effect.void;
-          const archivedAt = DateTime.now;
-          return Effect.gen(function* () {
-            const occurredAt = yield* archivedAt;
-            yield* events
-              .writeIfProviderThreadUnchanged({
-                expected: providerThread,
-                events: [
-                  {
-                    id: yield* ids.allocate.event({ threadId }),
-                    type: "provider-thread.updated",
-                    threadId,
-                    driver: instance.driverKind,
-                    providerInstanceId: instanceId,
-                    occurredAt,
-                    payload: {
-                      ...providerThread,
-                      status: "archived",
-                      updatedAt: occurredAt,
-                      nativeMetadata: {
-                        ...providerThread.nativeMetadata,
-                        sharedRuntime: true as const,
+      const loaded = yield* runtime
+        .resumeThread({ threadId, providerThread, runtimePolicy, background: true })
+        .pipe(
+          Effect.tapError((cause) => {
+            if (!isArchivedNativeSessionError(cause)) return Effect.void;
+            const archivedAt = DateTime.now;
+            return Effect.gen(function* () {
+              const occurredAt = yield* archivedAt;
+              yield* events
+                .writeIfProviderThreadUnchanged({
+                  expected: providerThread,
+                  events: [
+                    {
+                      id: yield* ids.allocate.event({ threadId }),
+                      type: "provider-thread.updated",
+                      threadId,
+                      driver: instance.driverKind,
+                      providerInstanceId: instanceId,
+                      occurredAt,
+                      payload: {
+                        ...providerThread,
+                        status: "archived",
+                        updatedAt: occurredAt,
+                        nativeMetadata: {
+                          ...providerThread.nativeMetadata,
+                          sharedRuntime: true as const,
+                        },
                       },
                     },
-                  },
-                ],
-              })
-              .pipe(Effect.ignore);
-          });
-        }),
-      );
+                  ],
+                })
+                .pipe(Effect.ignore);
+            });
+          }),
+        );
       // Older T3 versions could mark a Stop as complete while its input was still in Codex.
       if (runtime.reconcileStoppedQueue !== undefined) {
         const history = yield* threadManagement.getThreadRecords(threadId, ["runs", "turnItems"], {
@@ -298,6 +321,7 @@ const make = Effect.gen(function* () {
         );
         if (sharedInstanceIds.length === 0) {
           bound.clear();
+          failedObserveBackoff.clear();
           return;
         }
         const rows = yield* sql<{
@@ -312,6 +336,8 @@ const make = Effect.gen(function* () {
           ON thread.thread_id = provider.thread_id
           AND thread.active_provider_thread_id = provider.provider_thread_id
         WHERE thread.deleted_at IS NULL
+          AND thread.archived_at IS NULL
+          AND COALESCE(json_extract(thread.payload_json, '$.lineage.relationshipToParent'), '') != 'subagent'
           AND thread.provider_instance_id = provider.provider_instance_id
           AND provider.provider_instance_id IN ${sql.in(sharedInstanceIds)}
           AND provider.status NOT IN ('closed', 'archived')
@@ -320,14 +346,43 @@ const make = Effect.gen(function* () {
       `;
         const present = new Set(rows.map((row) => ThreadId.make(row.thread_id)));
         for (const threadId of bound.keys()) if (!present.has(threadId)) bound.delete(threadId);
+        for (const threadId of failedObserveBackoff.keys()) {
+          if (!present.has(threadId)) failedObserveBackoff.delete(threadId);
+        }
+        const nowMs = yield* Clock.currentTimeMillis;
         yield* Effect.forEach(
           rows,
-          (row) =>
-            observeShared(
-              ThreadId.make(row.thread_id),
-              row.provider_instance_id,
-              row.native_id,
-            ).pipe(Effect.ignoreCause),
+          (row) => {
+            const threadId = ThreadId.make(row.thread_id);
+            const retry = failedObserveBackoff.get(threadId);
+            if (retry !== undefined && nowMs < retry.retryAfterMs) {
+              return Effect.void;
+            }
+            return observeShared(threadId, row.provider_instance_id, row.native_id).pipe(
+              Effect.tap(() => Effect.sync(() => failedObserveBackoff.delete(threadId))),
+              Effect.catch((cause) =>
+                Clock.currentTimeMillis.pipe(
+                  Effect.tap((failedAtMs) =>
+                    Effect.sync(() => {
+                      const failures = (failedObserveBackoff.get(threadId)?.failures ?? 0) + 1;
+                      const delayMs = isUnloadedSubagentResumeError(cause)
+                        ? SHARED_OBSERVE_UNLOADED_SUBAGENT_BACKOFF_MS
+                        : Math.min(
+                            SHARED_OBSERVE_BACKOFF_BASE_MS * 2 ** Math.min(failures - 1, 6),
+                            SHARED_OBSERVE_BACKOFF_MAX_MS,
+                          );
+                      failedObserveBackoff.set(threadId, {
+                        failures,
+                        retryAfterMs: failedAtMs + delayMs,
+                      });
+                    }),
+                  ),
+                  Effect.asVoid,
+                ),
+              ),
+              Effect.ignoreCause,
+            );
+          },
           { concurrency: 4, discard: true },
         );
       }).pipe(Effect.ignoreCause, Effect.repeat(Schedule.spaced("5 seconds"))),
