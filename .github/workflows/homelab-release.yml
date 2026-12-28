@@ -650,7 +650,11 @@ jobs:
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: ${{ needs.resolve.outputs.tag }}
-          target_commitish: ${{ needs.resolve.outputs.ref }}
+          # Omit target_commitish on tag pushes: the tag already points to the
+          # release commit, and passing target_commitish triggers GitHub's
+          # workflow-scope 403 guard whenever .github/workflows/* changes on a
+          # branch before Publish runs (e.g. concurrent edits or job reruns).
+          target_commitish: ${{ github.event_name == 'workflow_dispatch' && needs.resolve.outputs.ref || '' }}
           name: T3 Code HomeLab ${{ needs.resolve.outputs.version }}
           body_path: release-notes.md
           generate_release_notes: true
