@@ -85,6 +85,9 @@ import {
   CloudSpeechModelId,
   CloudSpeechModels,
   CloudSpeechProvider,
+  CustomCloudSpeechBaseUrl,
+  CustomCloudSpeechModel,
+  DoubaoResourceId,
   OpenRouterSignIn,
   OpenRouterSignInCode,
   OpenRouterSignInError,
@@ -987,9 +990,14 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
       headers: OptionalBearerHeaders,
       params: Schema.Struct({ provider: CloudSpeechProvider }),
       payload: Schema.Struct({
-        key: Schema.NullOr(
-          Schema.Union([Schema.RedactedFromValue(CloudSpeechApiKey), SecretReference]),
+        key: Schema.optionalKey(
+          Schema.NullOr(
+            Schema.Union([Schema.RedactedFromValue(CloudSpeechApiKey), SecretReference]),
+          ),
         ),
+        resourceId: Schema.optionalKey(DoubaoResourceId),
+        baseUrl: Schema.optionalKey(Schema.NullOr(CustomCloudSpeechBaseUrl)),
+        model: Schema.optionalKey(Schema.NullOr(CustomCloudSpeechModel)),
       }),
       success: HttpApiSchema.NoContent,
       error: EnvironmentScopedOperationErrors,

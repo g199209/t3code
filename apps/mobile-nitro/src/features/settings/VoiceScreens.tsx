@@ -24,12 +24,18 @@ import {
   isSecretReference,
   type SettingsSecretValue,
 } from "@t3tools/contracts/settingsSecretValue";
+import type { CloudSpeechProviderConfigInput } from "@t3tools/client-runtime/voice-input";
 import {
   CLOUD_SPEECH_LABELS,
   CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechApiKey,
   CloudSpeechModelId,
   CloudSpeechProvider,
+  CustomCloudSpeechBaseUrl,
+  CustomCloudSpeechModel,
+  DEFAULT_DOUBAO_RESOURCE_ID,
+  DOUBAO_RESOURCE_IDS,
+  DoubaoResourceId,
   type CloudSpeechModel,
   type EnvironmentSpeechModel,
   type SpeechBenchmarkTier,
@@ -107,6 +113,9 @@ const isDownloading = (model: EnvironmentSpeechModel) =>
   model.state === "downloading" || model.state === "verifying";
 
 const isApiKey = Schema.is(CloudSpeechApiKey);
+const isDoubaoResourceId = Schema.is(DoubaoResourceId);
+const isCustomBaseUrl = Schema.is(CustomCloudSpeechBaseUrl);
+const isCustomModel = Schema.is(CustomCloudSpeechModel);
 const isModelId = Schema.is(CloudSpeechModelId);
 const MODEL_ROWS = 6;
 
@@ -1109,6 +1118,10 @@ export function CloudVoiceScreen() {
 
   const [draft, setDraft] = useState("");
   const [model, setModel] = useState("");
+  const [resourceIdDraft, setResourceIdDraft] = useState(DEFAULT_DOUBAO_RESOURCE_ID);
+  const [resourceIdInputKey, setResourceIdInputKey] = useState(0);
+  const [customBaseUrlDraft, setCustomBaseUrlDraft] = useState("");
+  const [customModelDraft, setCustomModelDraft] = useState("");
   const [sourceId, setSourceId] = useState<SecretProviderId | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -1142,6 +1155,7 @@ export function CloudVoiceScreen() {
 
   const beginEdit = (provider: CloudSpeechProvider, enable: boolean) => {
     const stored = serverConfig?.settings.cloudSpeechCredentials?.[provider];
+    const config = serverConfig?.settings.cloudSpeechConfig;
     const ref =
       isSecretReference(stored) && sources.some((candidate) => candidate.id === stored.provider)
         ? stored
@@ -1149,17 +1163,23 @@ export function CloudVoiceScreen() {
     setSourceId(ref?.provider ?? null);
     setDraft(ref?.reference ?? "");
     setModel(provider === "openrouter" ? (activeModel ?? "") : "");
+    setResourceIdDraft(config?.doubaoResourceId?.trim() || DEFAULT_DOUBAO_RESOURCE_ID);
+    setResourceIdInputKey((count) => count + 1);
+    setCustomBaseUrlDraft(config?.customBaseUrl?.trim() ?? "");
+    setCustomModelDraft(config?.customModel?.trim() ?? "");
     setEditing({ provider, enable });
   };
 
   const changeKey = async (
     provider: CloudSpeechProvider,
-    value: SettingsSecretValue | null,
+    value: SettingsSecretValue | null | undefined,
     chosen?: CloudSpeechModelId,
+    config?: CloudSpeechProviderConfigInput,
   ) => {
     if (!connection || !canManage || saving) return;
+    const isRemoval = value === null && (provider !== "custom" || config?.baseUrl === null);
     const commit =
-      value !== null && (editing?.enable || (chosen !== undefined && chosen !== activeModel))
+      !isRemoval && (editing?.enable || (chosen !== undefined && chosen !== activeModel))
         ? pendingCloudVoiceChoice(environmentId, provider, chosen)
         : null;
     setSaving(true);
@@ -1167,6 +1187,7 @@ export function CloudVoiceScreen() {
       prepared: connection,
       provider,
       value,
+      config,
     });
     setSaving(false);
     if (result._tag === "Failure") {
@@ -1276,6 +1297,8 @@ export function CloudVoiceScreen() {
   const label = CLOUD_SPEECH_LABELS[provider];
   const company = CLOUD_SPEECH_PROVIDER_NAMES[provider];
   const routed = provider === "openrouter";
+  const isDoubao = provider === "doubao";
+  const isCustom = provider === "custom";
   const disclosure = cloudSpeechDisclosure(provider, envLabel, m);
   const key = saved[provider];
   const isActive = active?.provider === provider;
@@ -1283,6 +1306,10 @@ export function CloudVoiceScreen() {
   const modelChosen = isModelId(model) && (catalog?.some((entry) => entry.id === model) ?? false);
   const modelChanged = model !== (activeModel ?? "");
   const original = serverConfig?.settings.cloudSpeechCredentials?.[provider];
+  const savedConfig = serverConfig?.settings.cloudSpeechConfig;
+  const savedResourceId = savedConfig?.doubaoResourceId?.trim() || DEFAULT_DOUBAO_RESOURCE_ID;
+  const savedCustomBaseUrl = savedConfig?.customBaseUrl?.trim() ?? "";
+  const savedCustomModel = savedConfig?.customModel?.trim() ?? "";
   const keyChanged =
     credential !== undefined &&
     !(
@@ -1291,10 +1318,27 @@ export function CloudVoiceScreen() {
       original.provider === credential.provider &&
       original.reference === credential.reference
     );
+  const trimmedResourceId = resourceIdDraft.trim();
+  const resourceIdValid = isDoubaoResourceId(trimmedResourceId);
+  const resourceIdChanged = isDoubao && trimmedResourceId !== savedResourceId;
+  const trimmedCustomBaseUrl = customBaseUrlDraft.trim();
+  const trimmedCustomModel = customModelDraft.trim();
+  const customConfigValid =
+    isCustomBaseUrl(trimmedCustomBaseUrl) && isCustomModel(trimmedCustomModel);
+  const customConfigChanged =
+    isCustom &&
+    (trimmedCustomBaseUrl !== savedCustomBaseUrl || trimmedCustomModel !== savedCustomModel);
+  const customKeyInvalid = isCustom && draft.trim() !== "" && !credential;
   const routedReady =
     modelChosen &&
     (draft.trim() ? credential !== undefined : Boolean(key)) &&
     (!isActive || modelChanged || keyChanged);
+  const doubaoReady =
+    resourceIdValid &&
+    (draft.trim() ? credential !== undefined : Boolean(key)) &&
+    (!isActive || keyChanged || resourceIdChanged);
+  const customReady =
+    customConfigValid && !customKeyInvalid && (!isActive || customConfigChanged || keyChanged);
 
   const submit = () => {
     if (routed) {
@@ -1313,29 +1357,149 @@ export function CloudVoiceScreen() {
       }
       return;
     }
+    if (isDoubao) {
+      if (!doubaoReady) return;
+      const keyValue = keyChanged ? credential : undefined;
+      if (keyValue !== undefined || resourceIdChanged) {
+        void changeKey(provider, keyValue, undefined, { resourceId: trimmedResourceId });
+        return;
+      }
+      if (!isActive) {
+        void commitGrant(() => chooseVoiceDestination(environmentId, provider)).then(() =>
+          navigation.goBack(),
+        );
+      } else {
+        navigation.goBack();
+      }
+      return;
+    }
+    if (isCustom) {
+      if (!customReady) return;
+      const keyValue = keyChanged ? credential : undefined;
+      if (keyValue !== undefined || customConfigChanged || !key) {
+        void changeKey(provider, keyValue, undefined, {
+          baseUrl: trimmedCustomBaseUrl,
+          model: trimmedCustomModel,
+        });
+        return;
+      }
+      if (!isActive) {
+        void commitGrant(() => chooseVoiceDestination(environmentId, provider)).then(() =>
+          navigation.goBack(),
+        );
+      } else {
+        navigation.goBack();
+      }
+      return;
+    }
     if (credential) void changeKey(provider, credential);
   };
 
   const keyFooter =
     draft && !credential
       ? (source?.invalidReferenceMessage ?? m(msg("Enter a valid API key.")))
-      : routed
-        ? key && !credential
-          ? m(
-              msg(
-                "Uses the API key saved on this environment. The model choice applies only to this device.",
-              ),
-            )
-          : m(msg`Anyone with dictation access to ${{ environment: envLabel }} can bill this key.`)
-        : editing.enable
-          ? m(msg`Anyone with dictation access to ${{ environment: envLabel }} can bill this key.`)
-          : m(
-              msg`Updates the ${{ company }} key on ${{ environment: envLabel }}. Your dictation destination stays the same.`,
-            );
+      : isDoubao
+        ? m(msg("Supports either a Volcengine API key or legacy AppID:AccessToken."))
+        : isCustom
+          ? m(msg("Optional Bearer token for your custom STT server."))
+          : routed
+            ? key && !credential
+              ? m(
+                  msg(
+                    "Uses the API key saved on this environment. The model choice applies only to this device.",
+                  ),
+                )
+              : m(
+                  msg`Anyone with dictation access to ${{ environment: envLabel }} can bill this key.`,
+                )
+            : editing.enable
+              ? m(
+                  msg`Anyone with dictation access to ${{ environment: envLabel }} can bill this key.`,
+                )
+              : m(
+                  msg`Updates the ${{ company }} key on ${{ environment: envLabel }}. Your dictation destination stays the same.`,
+                );
+  const submitDisabled = routed
+    ? !routedReady
+    : isDoubao
+      ? !doubaoReady
+      : isCustom
+        ? !customReady
+        : !credential;
 
   return (
     <SettingsPage lazy>
       <Note>{disclosure}</Note>
+      {canManage && isDoubao ? (
+        <GroupedSection title={m(msg("Resource ID"))}>
+          <View
+            layout={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              gap: 8,
+              paddingLeft: 16,
+              paddingRight: 16,
+              paddingTop: 10,
+              paddingBottom: 4,
+            }}
+          >
+            {DOUBAO_RESOURCE_IDS.map((preset) => (
+              <Pressable
+                key={preset.id}
+                onPress={() => {
+                  setResourceIdDraft(preset.id);
+                  setResourceIdInputKey((count) => count + 1);
+                }}
+                layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 5, paddingBottom: 5 }}
+                style={{
+                  background: trimmedResourceId === preset.id ? theme.primary : theme.screen,
+                  cornerRadius: 12,
+                }}
+              >
+                <Text
+                  fontSize={13}
+                  color={trimmedResourceId === preset.id ? theme.primaryForeground : theme.muted}
+                >
+                  {preset.id}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <View layout={{ paddingLeft: 16, paddingRight: 16, paddingTop: 6, paddingBottom: 10 }}>
+            <TextInput
+              key={resourceIdInputKey}
+              defaultValue={resourceIdDraft}
+              placeholder={DEFAULT_DOUBAO_RESOURCE_ID}
+              onTextChanged={(change) => setResourceIdDraft(change.text)}
+              layout={{ height: 42 }}
+            />
+          </View>
+        </GroupedSection>
+      ) : null}
+      {canManage && isCustom ? (
+        <GroupedSection
+          title={m(msg("Custom STT endpoint"))}
+          footer={m(msg("Appends /audio/transcriptions automatically unless already included."))}
+        >
+          <View layout={{ paddingLeft: 16, paddingRight: 16, paddingTop: 6, paddingBottom: 6 }}>
+            <TextInput
+              defaultValue={customBaseUrlDraft}
+              placeholder="http://127.0.0.1:8000/v1"
+              onTextChanged={(change) => setCustomBaseUrlDraft(change.text)}
+              layout={{ height: 42 }}
+            />
+          </View>
+          <View layout={{ paddingLeft: 16, paddingRight: 16, paddingTop: 6, paddingBottom: 10 }}>
+            <TextInput
+              defaultValue={customModelDraft}
+              // oxlint-disable-next-line t3code/no-untranslated-copy -- example model id stays untranslated
+              placeholder="FireRedASR2-LLM"
+              onTextChanged={(change) => setCustomModelDraft(change.text)}
+              layout={{ height: 42 }}
+            />
+          </View>
+        </GroupedSection>
+      ) : null}
       {routed ? (
         catalog ? (
           <CloudModelPickerSection
@@ -1362,7 +1526,10 @@ export function CloudVoiceScreen() {
       ) : null}
 
       {canManage ? (
-        <GroupedSection title={m(msg("API key"))} footer={keyFooter}>
+        <GroupedSection
+          title={isCustom ? m(msg("API key (optional)")) : m(msg("API key"))}
+          footer={keyFooter}
+        >
           {sources.length > 0 ? (
             <View
               layout={{
@@ -1465,7 +1632,7 @@ export function CloudVoiceScreen() {
             <ActionRow
               icon="checkmark.circle"
               title={
-                routed
+                routed || isDoubao || isCustom
                   ? isActive
                     ? m(msg("Save"))
                     : m(msg("Save and enable"))
@@ -1474,20 +1641,33 @@ export function CloudVoiceScreen() {
                     : m(msg("Save key"))
               }
               busy={saving}
-              disabled={routed ? !routedReady : !credential}
+              disabled={submitDisabled}
               onPress={submit}
             />
           )}
           {key && canManage ? (
             <ConfirmRow
               icon="trash"
-              title={m(msg("Remove key from environment"))}
-              confirmTitle={m(
-                msg`Remove the ${{ provider: label }} key from ${{ environment: envLabel }}?`,
-              )}
+              title={
+                isCustom
+                  ? m(msg("Remove endpoint from environment"))
+                  : m(msg("Remove key from environment"))
+              }
+              confirmTitle={
+                isCustom
+                  ? m(msg`Remove the custom STT endpoint from ${{ environment: envLabel }}?`)
+                  : m(msg`Remove the ${{ provider: label }} key from ${{ environment: envLabel }}?`)
+              }
               destructive
               disabled={saving}
-              onConfirm={() => void changeKey(provider, null)}
+              onConfirm={() =>
+                void changeKey(
+                  provider,
+                  null,
+                  undefined,
+                  isCustom ? { baseUrl: null, model: null } : undefined,
+                )
+              }
             />
           ) : null}
         </GroupedSection>

@@ -317,16 +317,34 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         "setCloudKey",
         Effect.fn("environment.voice.setCloudKey")(function* (args) {
           yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          // The key is a setting, so saving it needs what the same settings patch would.
-          const { key } = args.payload;
-          const value = key === null || Redacted.isRedacted(key) ? "" : key;
+          // The key/config is a setting, so saving it needs what the same settings patch would.
+          const { key, resourceId, baseUrl, model } = args.payload;
+          const credentialPatch =
+            key !== undefined
+              ? {
+                  cloudSpeechCredentials: {
+                    [args.params.provider]: key === null || Redacted.isRedacted(key) ? "" : key,
+                  },
+                }
+              : {};
+          const configPatch =
+            resourceId !== undefined || baseUrl !== undefined || model !== undefined
+              ? {
+                  cloudSpeechConfig: {
+                    ...(resourceId !== undefined ? { doubaoResourceId: resourceId } : {}),
+                    ...(baseUrl !== undefined ? { customBaseUrl: baseUrl ?? "" } : {}),
+                    ...(model !== undefined ? { customModel: model ?? "" } : {}),
+                  },
+                }
+              : {};
           for (const scope of requiredScopesForServerSettingsPatch({
-            cloudSpeechCredentials: { [args.params.provider]: value },
+            ...credentialPatch,
+            ...configPatch,
           })) {
             yield* requireEnvironmentScope(scope);
           }
           yield* cloud
-            .setKey(args.params.provider, args.payload.key)
+            .setKey(args.params.provider, key, { resourceId, baseUrl, model })
             .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
         }),
       )

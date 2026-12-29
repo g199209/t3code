@@ -156,6 +156,8 @@ it.effect("reads a collected reference again once it is invalidated", () =>
           xai: "",
           openrouter: "",
           elevenlabs: "",
+          doubao: "",
+          custom: "",
         },
         usageLimitSources,
         textGenerators: {},

@@ -12,6 +12,7 @@ import {
   requireCloudSpeechKey,
   selectEnvironmentSpeechModel,
   setCloudSpeechKey,
+  type CloudSpeechProviderConfigInput,
   transcribeCloudPcm,
   transcribeEnvironmentPcm,
   unloadEnvironmentSpeechModel,
@@ -380,11 +381,12 @@ export const unloadVoiceModel = createRuntimeCommand(connectionAtomRuntime, {
 interface CloudKeyTarget {
   readonly prepared: PreparedConnection;
   readonly provider: CloudSpeechProvider;
-  readonly value: SettingsSecretValue | null;
+  readonly value: SettingsSecretValue | null | undefined;
+  readonly config?: CloudSpeechProviderConfigInput | undefined;
 }
 
 export const setCloudVoiceKey = createRuntimeCommand(connectionAtomRuntime, {
   label: "nitro:voice:set-cloud-key",
-  execute: ({ prepared, provider, value }: CloudKeyTarget) =>
-    setCloudSpeechKey(prepared, provider, value),
+  execute: ({ prepared, provider, value, config }: CloudKeyTarget) =>
+    setCloudSpeechKey(prepared, provider, value, config),
 });

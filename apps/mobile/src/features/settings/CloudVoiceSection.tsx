@@ -1,7 +1,10 @@
 import { T, useGT, useMessages, plural, part } from "gt-react-native";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { cloudSpeechDisclosure } from "@t3tools/shared/speechCopy";
-import { setCloudSpeechKey } from "@t3tools/client-runtime/voice-input";
+import {
+  setCloudSpeechKey,
+  type CloudSpeechProviderConfigInput,
+} from "@t3tools/client-runtime/voice-input";
 import { OpenRouterSignIn } from "./OpenRouterSignIn";
 import { VoiceStatusRow } from "./VoiceModelSection";
 import { CatalogPicker } from "./CatalogPicker";
@@ -22,7 +25,12 @@ import {
   CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechProvider,
   CloudSpeechApiKey,
+  CustomCloudSpeechBaseUrl,
+  CustomCloudSpeechModel,
+  DEFAULT_DOUBAO_RESOURCE_ID,
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
+  DOUBAO_RESOURCE_IDS,
+  DoubaoResourceId,
   type CloudSpeechModelId,
   type CloudSpeechModel,
 } from "@t3tools/contracts/speech";
@@ -52,6 +60,27 @@ import {
 type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
 type Props = { environment: EnvironmentPresentation; active: CloudDestination | null };
 const isApiKey = Schema.is(CloudSpeechApiKey);
+const isDoubaoResourceId = Schema.is(DoubaoResourceId);
+const isCustomBaseUrl = Schema.is(CustomCloudSpeechBaseUrl);
+const isCustomModel = Schema.is(CustomCloudSpeechModel);
+
+function cloudDestinationDetail(
+  environment: EnvironmentPresentation,
+  active: CloudDestination,
+): string {
+  if (active.provider === "openrouter") return ` · ${active.model}`;
+  if (active.provider === "doubao") {
+    const resourceId =
+      environment.serverConfig?.settings.cloudSpeechConfig?.doubaoResourceId?.trim() ||
+      DEFAULT_DOUBAO_RESOURCE_ID;
+    return ` · ${resourceId}`;
+  }
+  if (active.provider === "custom") {
+    const model = environment.serverConfig?.settings.cloudSpeechConfig?.customModel?.trim();
+    return model ? ` · ${model}` : "";
+  }
+  return "";
+}
 
 /** The cloud method row for one environment; opens the provider sheet. */
 export function CloudVoiceChoice({
@@ -68,7 +97,7 @@ export function CloudVoiceChoice({
         label={gt`Cloud provider`}
         description={
           active
-            ? `${CLOUD_SPEECH_LABELS[active.provider]}${active.provider === "openrouter" ? ` · ${active.model}` : ""}`
+            ? `${CLOUD_SPEECH_LABELS[active.provider]}${cloudDestinationDetail(environment, active)}`
             : usable
               ? gt`Use your own API key`
               : gt`Not connected`
@@ -94,7 +123,7 @@ export function CloudVoiceStatus({ environment, active }: Props & { active: Clou
   const usable = useAtomValue(cloudVoiceConnectionAtom(environment.environmentId)) !== null;
   return (
     <VoiceStatusRow
-      label={`${CLOUD_SPEECH_LABELS[active.provider]}${active.provider === "openrouter" ? ` · ${active.model}` : ""}`}
+      label={`${CLOUD_SPEECH_LABELS[active.provider]}${cloudDestinationDetail(environment, active)}`}
       description={
         usable
           ? gt`Audio is sent through ${{ environment: environment.label }} using its API key.`
@@ -165,6 +194,9 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
   const models = useAtomValue(catalogAtom);
   const reloadModels = useAtomRefresh(catalogAtom);
   const [draft, setDraft] = useState("");
+  const [resourceIdDraft, setResourceIdDraft] = useState(DEFAULT_DOUBAO_RESOURCE_ID);
+  const [customBaseUrlDraft, setCustomBaseUrlDraft] = useState("");
+  const [customModelDraft, setCustomModelDraft] = useState("");
   const [sourceId, setSourceId] = useState<SecretProviderId | null>(null);
   const sources =
     canUseReferences &&
@@ -195,12 +227,16 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
   };
   const edit = (provider: CloudSpeechProvider, enable: boolean) => {
     const stored = environment.serverConfig?.settings.cloudSpeechCredentials?.[provider];
+    const config = environment.serverConfig?.settings.cloudSpeechConfig;
     const ref =
       isSecretReference(stored) && sources.some((candidate) => candidate.id === stored.provider)
         ? stored
         : null;
     setSourceId(ref?.provider ?? null);
     setDraft(ref?.reference ?? "");
+    setResourceIdDraft(config?.doubaoResourceId?.trim() || DEFAULT_DOUBAO_RESOURCE_ID);
+    setCustomBaseUrlDraft(config?.customBaseUrl?.trim() ?? "");
+    setCustomModelDraft(config?.customModel?.trim() ?? "");
     setEditing({ provider, enable });
   };
   const reset = () => {
@@ -209,17 +245,19 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
   };
   const changeKey = async (
     provider: CloudSpeechProvider,
-    value: SettingsSecretValue | null,
+    value: SettingsSecretValue | null | undefined,
     chosen?: CloudSpeechModelId,
+    config?: CloudSpeechProviderConfigInput,
   ) => {
     if (!connection || !canManage || saving) return;
+    const isRemoval = value === null && (provider !== "custom" || config?.baseUrl === null);
     const commit =
-      value !== null && (editing?.enable || (chosen !== undefined && chosen !== activeModel))
+      !isRemoval && (editing?.enable || (chosen !== undefined && chosen !== activeModel))
         ? pendingCloudVoiceChoice(id, provider, chosen)
         : null;
     setSaving(true);
     try {
-      await runSpeech(setCloudSpeechKey(connection, provider, value));
+      await runSpeech(setCloudSpeechKey(connection, provider, value, config));
     } catch {
       setSaving(false);
       Dialog.alert(
@@ -336,10 +374,16 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
     const label = CLOUD_SPEECH_LABELS[provider];
     const company = CLOUD_SPEECH_PROVIDER_NAMES[provider];
     const routed = provider === "openrouter";
+    const isDoubao = provider === "doubao";
+    const isCustom = provider === "custom";
     const disclosure = cloudSpeechDisclosure(provider, environment.label, messages);
     const key = saved[provider];
     const isActive = active?.provider === provider;
     const original = environment.serverConfig?.settings.cloudSpeechCredentials?.[provider];
+    const savedConfig = environment.serverConfig?.settings.cloudSpeechConfig;
+    const savedResourceId = savedConfig?.doubaoResourceId?.trim() || DEFAULT_DOUBAO_RESOURCE_ID;
+    const savedCustomBaseUrl = savedConfig?.customBaseUrl?.trim() ?? "";
+    const savedCustomModel = savedConfig?.customModel?.trim() ?? "";
     const keyChanged =
       credential !== undefined &&
       !(
@@ -348,8 +392,25 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
         original.provider === credential.provider &&
         original.reference === credential.reference
       );
+    const trimmedResourceId = resourceIdDraft.trim();
+    const resourceIdValid = isDoubaoResourceId(trimmedResourceId);
+    const resourceIdChanged = isDoubao && trimmedResourceId !== savedResourceId;
+    const trimmedCustomBaseUrl = customBaseUrlDraft.trim();
+    const trimmedCustomModel = customModelDraft.trim();
+    const customConfigValid =
+      isCustomBaseUrl(trimmedCustomBaseUrl) && isCustomModel(trimmedCustomModel);
+    const customConfigChanged =
+      isCustom &&
+      (trimmedCustomBaseUrl !== savedCustomBaseUrl || trimmedCustomModel !== savedCustomModel);
+    const customKeyInvalid = isCustom && draft.trim() !== "" && !credential;
     const routedReady =
       (draft.trim() ? credential !== undefined : Boolean(key)) && (!isActive || keyChanged);
+    const doubaoReady =
+      resourceIdValid &&
+      (draft.trim() ? credential !== undefined : Boolean(key)) &&
+      (!isActive || keyChanged || resourceIdChanged);
+    const customReady =
+      customConfigValid && !customKeyInvalid && (!isActive || customConfigChanged || keyChanged);
     const saveRouted = () => {
       if (!routedReady) return;
       if (credential !== undefined && keyChanged)
@@ -358,24 +419,121 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
       onClose();
     };
     const submit = () => {
-      if (routed) saveRouted();
-      else if (credential) void changeKey(provider, credential);
+      if (routed) {
+        saveRouted();
+      } else if (isDoubao) {
+        if (!doubaoReady) return;
+        const keyValue = keyChanged ? credential : undefined;
+        if (keyValue !== undefined || resourceIdChanged) {
+          void changeKey(provider, keyValue, undefined, { resourceId: trimmedResourceId });
+          return;
+        }
+        if (!isActive) enable(() => chooseVoiceDestination(id, provider));
+        onClose();
+      } else if (isCustom) {
+        if (!customReady) return;
+        const keyValue = keyChanged ? credential : undefined;
+        if (keyValue !== undefined || customConfigChanged || !key) {
+          void changeKey(provider, keyValue, undefined, {
+            baseUrl: trimmedCustomBaseUrl,
+            model: trimmedCustomModel,
+          });
+          return;
+        }
+        if (!isActive) enable(() => chooseVoiceDestination(id, provider));
+        onClose();
+      } else if (credential) {
+        void changeKey(provider, credential);
+      }
     };
     const keyFooter =
       draft && !credential
         ? (source?.invalidReferenceMessage ?? gt`Enter a valid API key.`)
-        : routed
-          ? key && !credential
-            ? gt`Uses the API key saved on this environment. The model choice applies only to this device.`
-            : undefined
-          : editing.enable
-            ? undefined
-            : gt`Updates the ${{ company }} key on ${{ environment: environment.label }}. Your dictation destination stays the same.`;
+        : isDoubao
+          ? gt`Supports either a Volcengine API key or legacy AppID:AccessToken.`
+          : isCustom
+            ? gt`Optional Bearer token for your custom STT server.`
+            : routed
+              ? key && !credential
+                ? gt`Uses the API key saved on this environment. The model choice applies only to this device.`
+                : undefined
+              : editing.enable
+                ? undefined
+                : gt`Updates the ${{ company }} key on ${{ environment: environment.label }}. Your dictation destination stays the same.`;
+    const submitDisabled = routed
+      ? !routedReady
+      : isDoubao
+        ? !doubaoReady
+        : isCustom
+          ? !customReady
+          : !credential;
     return (
       <>
         <Text className="px-2 text-sm text-foreground-muted">{disclosure}</Text>
+        {canManage && isDoubao ? (
+          <ListSection title={gt`Resource ID`}>
+            <View className="gap-3 px-4 py-3">
+              <View className="flex-row flex-wrap gap-2">
+                {DOUBAO_RESOURCE_IDS.map((preset) => (
+                  <Chip
+                    key={preset.id}
+                    label={preset.id}
+                    size="small"
+                    selected={trimmedResourceId === preset.id}
+                    disabled={saving}
+                    onPress={() => setResourceIdDraft(preset.id)}
+                  />
+                ))}
+              </View>
+              <TextInput
+                accessibilityLabel={gt`Doubao resource ID`}
+                placeholder={DEFAULT_DOUBAO_RESOURCE_ID}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="off"
+                editable={!saving}
+                value={resourceIdDraft}
+                onChangeText={setResourceIdDraft}
+                className="rounded-lg bg-background px-3 py-2 text-foreground"
+              />
+            </View>
+          </ListSection>
+        ) : null}
+        {canManage && isCustom ? (
+          <ListSection
+            title={gt`Custom STT endpoint`}
+            footer={gt`Appends /audio/transcriptions automatically unless already included.`}
+          >
+            <View className="gap-3 px-4 py-3">
+              <TextInput
+                accessibilityLabel={gt`Custom STT base URL`}
+                placeholder="http://127.0.0.1:8000/v1"
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="off"
+                keyboardType="url"
+                editable={!saving}
+                value={customBaseUrlDraft}
+                onChangeText={setCustomBaseUrlDraft}
+                className="rounded-lg bg-background px-3 py-2 text-foreground"
+              />
+              <TextInput
+                accessibilityLabel={gt`Custom STT model`}
+                // oxlint-disable-next-line t3code/no-untranslated-copy -- example model id stays untranslated
+                placeholder="FireRedASR2-LLM"
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="off"
+                editable={!saving}
+                value={customModelDraft}
+                onChangeText={setCustomModelDraft}
+                className="rounded-lg bg-background px-3 py-2 text-foreground"
+              />
+            </View>
+          </ListSection>
+        ) : null}
         {canManage ? (
-          <ListSection title={gt`API key`} footer={keyFooter}>
+          <ListSection title={isCustom ? gt`API key (optional)` : gt`API key`} footer={keyFooter}>
             <View className="gap-3 px-4 py-3">
               {routed && connection && (
                 <OpenRouterSignIn
@@ -454,7 +612,7 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
             ) : (
               <ListActionRow
                 label={
-                  routed
+                  routed || isDoubao || isCustom
                     ? isActive
                       ? gt`Save`
                       : gt`Save and enable`
@@ -463,7 +621,7 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
                       : gt`Save key`
                 }
                 loading={saving}
-                disabled={routed ? !routedReady : !credential}
+                disabled={submitDisabled}
                 onPress={submit}
               />
             )}
@@ -471,15 +629,27 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
               <Separated>
                 <ListActionRow
                   tone="danger"
-                  label={gt`Remove key from environment`}
+                  label={
+                    isCustom
+                      ? gt`Remove endpoint from environment`
+                      : gt`Remove key from environment`
+                  }
                   disabled={saving}
                   onPress={() =>
                     Dialog.confirm({
-                      title: gt`Remove the ${{ provider: label }} key from ${{ environment: environment.label }}?`,
+                      title: isCustom
+                        ? gt`Remove the custom STT endpoint from ${{ environment: environment.label }}?`
+                        : gt`Remove the ${{ provider: label }} key from ${{ environment: environment.label }}?`,
                       message: gt`Everyone using it for dictation will lose access.`,
-                      confirmText: gt`Remove key`,
+                      confirmText: isCustom ? gt`Remove endpoint` : gt`Remove key`,
                       destructive: true,
-                      onConfirm: () => void changeKey(provider, null),
+                      onConfirm: () =>
+                        void changeKey(
+                          provider,
+                          null,
+                          undefined,
+                          isCustom ? { baseUrl: null, model: null } : undefined,
+                        ),
                     })
                   }
                 />

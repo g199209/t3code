@@ -66,6 +66,7 @@ import {
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   CloudSpeechModelId,
+  DEFAULT_DOUBAO_RESOURCE_ID,
   SpeechAcceleration,
   SpeechCorrectionCue,
   SpeechCustomWords,
@@ -420,7 +421,7 @@ export const VoiceTranscriptionDestination = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("cloud"),
     environmentId: EnvironmentId,
-    provider: Schema.Literals(["openai", "xai", "elevenlabs"]),
+    provider: Schema.Literals(["openai", "xai", "elevenlabs", "doubao", "custom"]),
   }),
   Schema.Struct({
     kind: Schema.Literal("cloud"),
@@ -1519,7 +1520,18 @@ export const CloudSpeechCredentials = Schema.Struct({
   xai: CloudSpeechCredential,
   openrouter: CloudSpeechCredential,
   elevenlabs: CloudSpeechCredential,
+  doubao: CloudSpeechCredential,
+  custom: CloudSpeechCredential,
 });
+
+export const CloudSpeechConfig = Schema.Struct({
+  doubaoResourceId: TrimmedString.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_DOUBAO_RESOURCE_ID)),
+  ),
+  customBaseUrl: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  customModel: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+});
+export type CloudSpeechConfig = typeof CloudSpeechConfig.Type;
 
 export const CodexMcpToolApproval = Schema.Struct({
   projectId: ProjectId,
@@ -1579,7 +1591,23 @@ export const ServerSettings = Schema.Struct({
   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   cloudSpeechCredentials: CloudSpeechCredentials.pipe(
     Schema.withDecodingDefault(
-      Effect.succeed({ openai: "", xai: "", openrouter: "", elevenlabs: "" }),
+      Effect.succeed({
+        openai: "",
+        xai: "",
+        openrouter: "",
+        elevenlabs: "",
+        doubao: "",
+        custom: "",
+      }),
+    ),
+  ),
+  cloudSpeechConfig: CloudSpeechConfig.pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed({
+        doubaoResourceId: DEFAULT_DOUBAO_RESOURCE_ID,
+        customBaseUrl: "",
+        customModel: "",
+      }),
     ),
   ),
   speechModelId: Schema.String.pipe(
@@ -1859,6 +1887,7 @@ const SPARSE_NESTED_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "storageCleanup",
   "agentFeedback",
   "cloudSpeechCredentials",
+  "cloudSpeechConfig",
   "observability",
   "sourceControlWritingStyle",
 ]);
@@ -2395,6 +2424,15 @@ export const ServerSettingsPatch = Schema.Struct({
       xai: Schema.optionalKey(SettingsSecretValue),
       openrouter: Schema.optionalKey(SettingsSecretValue),
       elevenlabs: Schema.optionalKey(SettingsSecretValue),
+      doubao: Schema.optionalKey(SettingsSecretValue),
+      custom: Schema.optionalKey(SettingsSecretValue),
+    }),
+  ),
+  cloudSpeechConfig: Schema.optionalKey(
+    Schema.Struct({
+      doubaoResourceId: Schema.optionalKey(TrimmedString),
+      customBaseUrl: Schema.optionalKey(TrimmedString),
+      customModel: Schema.optionalKey(TrimmedString),
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),

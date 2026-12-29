@@ -124,7 +124,11 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { MicrophoneOrderList } from "./MicrophoneOrderList";
 import { MicrophoneTest } from "./MicrophoneTest";
-import { CloudVoiceConfiguration, OpenRouterDictationModel } from "./CloudVoiceConfiguration";
+import {
+  CloudVoiceConfiguration,
+  DoubaoDictationResourceId,
+  OpenRouterDictationModel,
+} from "./CloudVoiceConfiguration";
 import {
   ModelBenchmarks,
   orderSpeechLanguages,
@@ -1792,6 +1796,47 @@ export function VoiceSettingsPanel() {
                   model={destination.cloudModel ?? DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL}
                 />
               </div>
+            }
+          />
+        )}
+        {destination.cloudProvider === "doubao" && chosenEnvironment && (
+          <SettingsRow
+            title={gt`Resource ID`}
+            description={gt`The Volcengine Doubao ASR flash resource used on ${{ environment: chosenEnvironment.label }}.`}
+            control={
+              <div className="w-64 max-w-full">
+                <DoubaoDictationResourceId
+                  environment={chosenEnvironment}
+                  canManage={canManageKey}
+                />
+              </div>
+            }
+          />
+        )}
+        {destination.cloudProvider === "custom" && chosenEnvironment && (
+          <SettingsRow
+            title={gt`Custom STT endpoint`}
+            description={
+              chosenEnvironment.serverConfig?.settings?.cloudSpeechConfig?.customBaseUrl
+                ? `${chosenEnvironment.serverConfig.settings.cloudSpeechConfig.customModel} · ${chosenEnvironment.serverConfig.settings.cloudSpeechConfig.customBaseUrl}`
+                : gt`Configure the OpenAI-compatible STT endpoint and model.`
+            }
+            control={
+              canManageKey ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  type="button"
+                  onClick={() =>
+                    setPendingCloud({
+                      provider: "custom",
+                      environmentId: chosenEnvironment.environmentId,
+                    })
+                  }
+                >
+                  <T>Configure</T>
+                </Button>
+              ) : null
             }
           />
         )}

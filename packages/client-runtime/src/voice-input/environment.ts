@@ -15,6 +15,9 @@ import {
   SPEECH_STREAM_PATH,
   type CloudSpeechModelId,
   type CloudSpeechProvider,
+  type CustomCloudSpeechBaseUrl,
+  type CustomCloudSpeechModel,
+  type DoubaoResourceId,
   type EnvironmentSpeechModelDownload,
   type SpeechAcceleration,
   type SpeechModelUnloadTimeout,
@@ -133,10 +136,17 @@ export const requireCloudSpeechKey = (
     ),
   );
 
+export interface CloudSpeechProviderConfigInput {
+  readonly resourceId?: DoubaoResourceId | undefined;
+  readonly baseUrl?: CustomCloudSpeechBaseUrl | null | undefined;
+  readonly model?: CustomCloudSpeechModel | null | undefined;
+}
+
 export const setCloudSpeechKey = (
   prepared: PreparedConnection,
   provider: CloudSpeechProvider,
-  key: SettingsSecretValue | null,
+  key: SettingsSecretValue | null | undefined,
+  config?: CloudSpeechProviderConfigInput,
 ) =>
   request({
     group: "voice",
@@ -147,7 +157,12 @@ export const setCloudSpeechKey = (
       client.setCloudKey({
         headers,
         params: { provider },
-        payload: { key: typeof key === "string" ? Redacted.make(key) : key },
+        payload: {
+          ...(key !== undefined ? { key: typeof key === "string" ? Redacted.make(key) : key } : {}),
+          ...(config?.resourceId !== undefined ? { resourceId: config.resourceId } : {}),
+          ...(config?.baseUrl !== undefined ? { baseUrl: config.baseUrl } : {}),
+          ...(config?.model !== undefined ? { model: config.model } : {}),
+        },
       }),
   });
 

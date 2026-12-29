@@ -37,6 +37,7 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
       const service = yield* CloudSpeech.CloudSpeech.pipe(
         Effect.provide(
           CloudSpeech.layer.pipe(
+            Layer.provide(NodeCrypto.layerSecureRandom),
             Layer.provide(NodeServices.layer),
             Layer.provide(FetchHttpClient.layer),
             Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
@@ -77,6 +78,8 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
         xai: provider !== "elevenlabs",
         openrouter: false,
         elevenlabs: provider === "elevenlabs",
+        doubao: false,
+        custom: false,
       });
       yield* Effect.flip(transcribe(new Uint8Array(3)));
       expect(upstream).not.toHaveBeenCalled();
@@ -183,6 +186,7 @@ it.effect.each([
       const service = yield* CloudSpeech.CloudSpeech.pipe(
         Effect.provide(
           CloudSpeech.layer.pipe(
+            Layer.provide(NodeCrypto.layerSecureRandom),
             Layer.provide(NodeServices.layer),
             Layer.provide(FetchHttpClient.layer),
             Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
@@ -440,4 +444,173 @@ it.effect(
       expect(catalogRequests).toBe(1);
     }).pipe(Effect.provide(cloudLayer), Effect.provideService(FetchHttpClient.Fetch, upstream));
   },
+);
+
+it.effect(
+  "transcribes with Volcengine Doubao flash API using API key or AppID:Token and resource ID",
+  () =>
+    Effect.gen(function* () {
+      const upstream = vi.fn<typeof fetch>(async () =>
+        Response.json(
+          { result: { text: "你好世界" } },
+          { headers: { "X-Api-Status-Code": "20000000" } },
+        ),
+      );
+      const service = yield* CloudSpeech.CloudSpeech.pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(SecretResolverLayer.layer),
+            Layer.provide(NodeCrypto.layerSecureRandom),
+            Layer.provide(NodeServices.layer),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+          ),
+        ),
+      );
+      const pcm = new Uint8Array(new Float32Array([0, 0.5]).buffer);
+      const transcribe = () =>
+        service
+          .transcribe("doubao", pcm, {
+            ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+            speechLanguage: "zh",
+            speechCustomWords: [{ term: "FireRedASR2", aliases: [] }],
+            speechHints: ["T3 Code"],
+          })
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      expect(yield* Effect.flip(transcribe())).toMatchObject({
+        provider: "doubao",
+        reason: "missing-key",
+      });
+
+      // Single API key mode + default resource ID.
+      yield* service.setKey("doubao", Redacted.make("volc-api-key"));
+      expect((yield* service.configured()).doubao).toBe(true);
+      expect(yield* transcribe()).toBe("你好世界");
+      const [url1, init1] = upstream.mock.calls[0]!;
+      expect(String(url1)).toBe(
+        "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash",
+      );
+      const headers1 = new Headers(init1?.headers);
+      expect(headers1.get("x-api-key")).toBe("volc-api-key");
+      expect(headers1.get("x-api-app-key")).toBeNull();
+      expect(headers1.get("x-api-resource-id")).toBe("volc.bigasr.auc_turbo");
+      expect(headers1.get("x-api-sequence")).toBe("-1");
+      expect(headers1.get("x-api-request-id")).toBeTruthy();
+      const body1 = JSON.parse(String(init1?.body)) as {
+        audio: { data: string; format: string; rate?: number };
+        request: {
+          model_name: string;
+          enable_itn: boolean;
+          enable_punc: boolean;
+          corpus?: { context: string };
+        };
+      };
+      expect(body1.audio.format).toBe("wav");
+      expect(body1.audio.rate).toBe(16_000);
+      expect(body1.audio.data.length).toBeGreaterThan(0);
+      expect(body1.request.model_name).toBe("bigmodel");
+      expect(body1.request.enable_itn).toBe(true);
+      expect(body1.request.enable_punc).toBe(true);
+      expect(JSON.parse(body1.request.corpus!.context)).toEqual({
+        hotwords: [{ word: "T3 Code" }, { word: "FireRedASR2" }],
+      });
+
+      // Switch resource ID without replacing the saved key.
+      yield* service.setKey("doubao", undefined, { resourceId: "volc.seedasr.auc_turbo" });
+      expect(yield* transcribe()).toBe("你好世界");
+      const headers2 = new Headers(upstream.mock.calls[1]![1]?.headers);
+      expect(headers2.get("x-api-key")).toBe("volc-api-key");
+      expect(headers2.get("x-api-resource-id")).toBe("volc.seedasr.auc_turbo");
+
+      // Legacy AppID:AccessToken pair.
+      yield* service.setKey("doubao", Redacted.make("my-app-id:my-access-token"));
+      expect(yield* transcribe()).toBe("你好世界");
+      const headers3 = new Headers(upstream.mock.calls[2]![1]?.headers);
+      expect(headers3.get("x-api-key")).toBeNull();
+      expect(headers3.get("x-api-app-key")).toBe("my-app-id");
+      expect(headers3.get("x-api-access-key")).toBe("my-access-token");
+
+      // Silence status code returns empty text instead of failing.
+      upstream.mockResolvedValueOnce(
+        Response.json({}, { headers: { "X-Api-Status-Code": "20000003" } }),
+      );
+      expect(yield* transcribe()).toBe("");
+
+      // Auth status error maps to rejected-key.
+      upstream.mockResolvedValueOnce(
+        Response.json(
+          {},
+          { headers: { "X-Api-Status-Code": "45000010", "X-Api-Message": "auth failed" } },
+        ),
+      );
+      expect(yield* Effect.flip(transcribe())).toMatchObject({
+        provider: "doubao",
+        reason: "rejected-key",
+      });
+    }),
+);
+
+it.effect(
+  "transcribes with a custom OpenAI-compatible STT endpoint with or without an API key",
+  () =>
+    Effect.gen(function* () {
+      const upstream = vi.fn<typeof fetch>(async () => Response.json({ text: "测试结果" }));
+      const service = yield* CloudSpeech.CloudSpeech.pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(SecretResolverLayer.layer),
+            Layer.provide(NodeCrypto.layerSecureRandom),
+            Layer.provide(NodeServices.layer),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+          ),
+        ),
+      );
+      const pcm = new Uint8Array(new Float32Array([0, 0.5]).buffer);
+      const transcribe = () =>
+        service
+          .transcribe("custom", pcm, {
+            ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+            speechLanguage: "zh",
+            speechCustomWords: [{ term: "FireRedASR2", aliases: [] }],
+          })
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      expect((yield* service.configured()).custom).toBe(false);
+      expect(yield* Effect.flip(transcribe())).toMatchObject({
+        provider: "custom",
+        reason: "missing-key",
+      });
+
+      // Self-hosted endpoint without API key.
+      yield* service.setKey("custom", undefined, {
+        baseUrl: "http://127.0.0.1:8000/v1",
+        model: "FireRedASR2-LLM",
+      });
+      expect((yield* service.configured()).custom).toBe(true);
+      expect(yield* transcribe()).toBe("测试结果");
+      const [url1, init1] = upstream.mock.calls[0]!;
+      expect(String(url1)).toBe("http://127.0.0.1:8000/v1/audio/transcriptions");
+      expect(new Headers(init1?.headers).has("authorization")).toBe(false);
+      const form1 = init1?.body as FormData;
+      expect(form1.get("model")).toBe("FireRedASR2-LLM");
+      expect(form1.get("language")).toBe("zh");
+      expect(form1.get("prompt")).toBe("FireRedASR2");
+      expect(form1.get("file")).toBeInstanceOf(File);
+
+      // Explicit /audio/transcriptions URL + optional Bearer key.
+      yield* service.setKey("custom", Redacted.make("local-token"), {
+        baseUrl: "http://10.42.1.50:9997/v1/audio/transcriptions",
+        model: "FireRedASR2-AED",
+      });
+      expect(yield* transcribe()).toBe("测试结果");
+      const [url2, init2] = upstream.mock.calls[1]!;
+      expect(String(url2)).toBe("http://10.42.1.50:9997/v1/audio/transcriptions");
+      expect(new Headers(init2?.headers).get("authorization")).toBe("Bearer local-token");
+
+      // Removing endpoint clears availability.
+      yield* service.setKey("custom", null, { baseUrl: null, model: null });
+      expect((yield* service.configured()).custom).toBe(false);
+    }),
 );

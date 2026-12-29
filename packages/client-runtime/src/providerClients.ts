@@ -43,6 +43,27 @@ export const xaiIcon: ProviderIcon = {
   ],
 };
 
+// Waveform mark for Volcengine Doubao (Seed-ASR).
+export const doubaoIcon: ProviderIcon = {
+  viewBox: "0 0 24 24",
+  fill: { light: "#1664FF", dark: "#4D8BFF" },
+  paths: [
+    { d: "M3 10h2.5v4H3zM7.5 6h2.5v12H7.5zM12 3h2.5v18H12zM16.5 7h2.5v10h-2.5zM21 10h2v4h-2z" },
+  ],
+};
+
+// Server endpoint mark for custom OpenAI-compatible STT providers.
+export const customSpeechIcon: ProviderIcon = {
+  viewBox: "0 0 24 24",
+  fill: { light: "#0F0F0F", dark: "#F5F5F5" },
+  paths: [
+    {
+      d: "M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5zm2 1v2h12V6H6zm-2 9a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4zm2 1v2h12v-2H6z",
+      fillRule: "evenodd",
+    },
+  ],
+};
+
 export const providerClients = makeProviderClientRegistry([
   {
     driverKind: ProviderDriverKind.make("codex"),

@@ -8,11 +8,17 @@ export function cloudSpeechDisclosure(
   environment: string,
   resolve: M = mSource,
 ) {
-  return provider === "openrouter"
-    ? resolve(
-        msg`After you stop, ${{ environment }} sends the recording to OpenRouter. OpenRouter chooses who runs your model. T3 requests zero data retention; your OpenRouter account may allow safety retention.`,
-      )
-    : resolve(
-        msg`After you stop, ${{ environment }} sends your recording and vocabulary hints, including project names, to ${{ provider: CLOUD_SPEECH_PROVIDER_NAMES[provider] }}.`,
-      );
+  if (provider === "openrouter") {
+    return resolve(
+      msg`After you stop, ${{ environment }} sends the recording to OpenRouter. OpenRouter chooses who runs your model. T3 requests zero data retention; your OpenRouter account may allow safety retention.`,
+    );
+  }
+  if (provider === "custom") {
+    return resolve(
+      msg`After you stop, ${{ environment }} sends your recording and vocabulary hints, including project names, to your configured OpenAI-compatible STT endpoint.`,
+    );
+  }
+  return resolve(
+    msg`After you stop, ${{ environment }} sends your recording and vocabulary hints, including project names, to ${{ provider: CLOUD_SPEECH_PROVIDER_NAMES[provider] }}.`,
+  );
 }

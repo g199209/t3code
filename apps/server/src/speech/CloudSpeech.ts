@@ -14,6 +14,7 @@ import {
   CloudSpeechError,
   CloudSpeechModel,
   CloudSpeechModelId,
+  DEFAULT_DOUBAO_RESOURCE_ID,
   EnvironmentSpeechTranscriptionResult,
   type CloudSpeechKeys,
   type CloudSpeechProvider,
@@ -29,6 +30,7 @@ import {
 } from "@t3tools/shared/speech";
 import * as Context from "effect/Context";
 import * as ByteSize from "effect/ByteSize";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Stream from "effect/Stream";
@@ -142,6 +144,7 @@ const endpoints = {
   xai: { url: "https://api.x.ai/v1/stt", model: "grok-voice-transcribe-2.0" },
   openrouter: { url: "https://openrouter.ai/api/v1/audio/transcriptions" },
   elevenlabs: { url: "https://api.elevenlabs.io/v1/speech-to-text", model: "scribe_v3" },
+  doubao: { url: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash" },
 };
 const ELEVENLABS_API = "https://api.elevenlabs.io";
 // Library voices list every verified language, up to about 28 KB each, so 100 can pass 1 MiB.
@@ -149,11 +152,22 @@ const MAX_ELEVENLABS_CATALOG_BYTES = 4 * 1024 * 1024;
 const ELEVENLABS_DEFAULT_MODEL = "eleven_multilingual_v2";
 // George, a premade voice every account has, as in ElevenLabs' own examples.
 const ELEVENLABS_DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb";
-// ElevenLabs authenticates with its own header rather than a bearer token.
-const authorize = (provider: CloudSpeechProvider, key: string) =>
-  provider === "elevenlabs"
-    ? HttpClientRequest.setHeader("xi-api-key", key)
-    : HttpClientRequest.bearerToken(Redacted.make(key));
+// ElevenLabs uses xi-api-key; Doubao accepts either an API key or legacy appId:accessToken.
+const authorize = (provider: CloudSpeechProvider, key: string) => {
+  if (provider === "elevenlabs") return HttpClientRequest.setHeader("xi-api-key", key);
+  if (provider === "doubao") {
+    const colon = key.indexOf(":");
+    if (colon > 0 && colon < key.length - 1) {
+      return (request: HttpClientRequest.HttpClientRequest) =>
+        request.pipe(
+          HttpClientRequest.setHeader("X-Api-App-Key", key.slice(0, colon)),
+          HttpClientRequest.setHeader("X-Api-Access-Key", key.slice(colon + 1)),
+        );
+    }
+    return HttpClientRequest.setHeader("x-api-key", key);
+  }
+  return HttpClientRequest.bearerToken(Redacted.make(key));
+};
 const OPENROUTER_CATALOG_URL =
   "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true";
 const isApiKey = Schema.is(CloudSpeechApiKey);
@@ -162,6 +176,54 @@ const sameCredential = Schema.toEquivalence(SettingsSecretValue);
 const OpenRouterCatalog = Schema.Struct({
   data: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.optionalKey(Schema.String) })),
 });
+const DoubaoTranscriptionResult = Schema.Struct({
+  result: Schema.optionalKey(
+    Schema.Struct({
+      text: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  text: Schema.optionalKey(Schema.String),
+});
+
+function customTranscriptionUrl(baseUrl: string): string | null {
+  try {
+    const url = new URL(baseUrl.trim());
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    url.search = "";
+    url.hash = "";
+    const pathname = url.pathname.replace(/\/+$/, "");
+    url.pathname = pathname.endsWith("/audio/transcriptions")
+      ? pathname
+      : `${pathname}/audio/transcriptions`;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function doubaoStatusErrorReason(
+  code: string,
+  message: string,
+): "rejected-key" | "rate-limit" | "unavailable" {
+  if (
+    code === "45000010" ||
+    code === "45000030" ||
+    code === "401" ||
+    code === "403" ||
+    /\b(?:auth|unauthorized|forbidden|api[- ]?key|token|permission)\b/i.test(message)
+  ) {
+    return "rejected-key";
+  }
+  if (
+    code === "45000292" ||
+    code === "55000031" ||
+    code === "429" ||
+    /\b(?:rate[- ]?limit|quota|qps|too many)\b/i.test(message)
+  ) {
+    return "rate-limit";
+  }
+  return "unavailable";
+}
 
 const OPENROUTER_DEFAULT_SYNTHESIS_MODEL = "qwen/qwen-audio-3.0-tts-flash";
 
@@ -279,6 +341,60 @@ function openRouterBody(model: string, audio: Uint8Array, language: string, form
   });
 }
 
+function doubaoBody(audio: Uint8Array, format: "wav" | "m4a", options: SpeechTranscriptionOptions) {
+  const words = speechRecognitionWords(
+    options.speechHints,
+    options.speechCustomWords.map(({ term }) => term),
+  );
+  return HttpClientRequest.bodyJsonUnsafe({
+    user: { uid: "t3-code" },
+    audio: {
+      data: Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength).toString("base64"),
+      format,
+      ...(format === "wav" ? { rate: 16_000, bits: 16, channel: 1 } : {}),
+    },
+    request: {
+      model_name: "bigmodel",
+      enable_itn: true,
+      enable_punc: true,
+      enable_ddc: options.speechRemoveFillerWords && !options.speechCorrectionWord,
+      ...(words.length > 0
+        ? {
+            corpus: {
+              context: JSON.stringify({
+                hotwords: words.map((word) => ({ word })),
+              }),
+            },
+          }
+        : {}),
+    },
+  });
+}
+
+function customAudioBody(
+  model: string,
+  audio: File,
+  language: string,
+  options: SpeechTranscriptionOptions,
+) {
+  const form = new FormData();
+  form.set("model", model);
+  if (language !== "auto") form.set("language", language);
+  const words = speechRecognitionWords(
+    options.speechHints,
+    options.speechCustomWords.map(({ term }) => term),
+  );
+  if (words.length > 0) form.set("prompt", words.join(", "));
+  form.set("file", audio);
+  return HttpClientRequest.bodyFormData(form);
+}
+
+export interface CloudSpeechConfigUpdate {
+  readonly resourceId?: string | undefined;
+  readonly baseUrl?: string | null | undefined;
+  readonly model?: string | null | undefined;
+}
+
 export class CloudSpeech extends Context.Service<
   CloudSpeech,
   {
@@ -297,7 +413,8 @@ export class CloudSpeech extends Context.Service<
     readonly models: Effect.Effect<ReadonlyArray<CloudSpeechModel>, CloudSpeechError>;
     readonly setKey: (
       provider: CloudSpeechProvider,
-      key: Redacted.Redacted<string> | SecretReference | null,
+      key: Redacted.Redacted<string> | SecretReference | null | undefined,
+      config?: CloudSpeechConfigUpdate,
     ) => Effect.Effect<void, ServerSettingsError>;
     readonly transcribe: (
       provider: CloudSpeechProvider,
@@ -315,10 +432,12 @@ export const layer = Layer.effect(
     const settings = yield* ServerSettings.ServerSettingsService;
     const resolver = yield* SecretResolver.SecretResolver;
     const http = yield* HttpClient.HttpClient;
+    const random = yield* SecureRandom.SecureRandom;
     const scope = yield* Effect.scope;
     const credentials = settings.getSettings.pipe(
       Effect.map((value) => value.cloudSpeechCredentials),
     );
+    const speechConfig = settings.getSettings.pipe(Effect.map((value) => value.cloudSpeechConfig));
     const resolveKey = Effect.fn("CloudSpeech.resolveKey")(function* <E>(
       source: SettingsSecretValue | undefined,
       failure: (reason: "missing-key" | "unreadable-key", cause?: unknown) => E,
@@ -364,12 +483,17 @@ export const layer = Layer.effect(
       (exit) => (Exit.isSuccess(exit) ? "10 minutes" : 0),
     );
     const configured = Effect.fn("CloudSpeech.configured")(function* (warm?: CloudSpeechProvider) {
-      const { openai, xai, openrouter, elevenlabs } = yield* credentials;
+      const {
+        cloudSpeechCredentials: { openai, xai, openrouter, elevenlabs, doubao },
+        cloudSpeechConfig: { customBaseUrl, customModel },
+      } = yield* settings.getSettings;
       const keys: CloudSpeechKeys = {
         openai: Boolean(openai),
         xai: Boolean(xai),
         openrouter: Boolean(openrouter),
         elevenlabs: Boolean(elevenlabs),
+        doubao: Boolean(doubao),
+        custom: Boolean(customTranscriptionUrl(customBaseUrl) && customModel.trim()),
       };
       // Warm the public ZDR catalog while the user records so stopping does not wait on a cold fetch.
       if (warm === "openrouter" && keys.openrouter) {
@@ -785,12 +909,35 @@ export const layer = Layer.effect(
       });
     const setKey = Effect.fn("CloudSpeech.setKey")(function* (
       provider: CloudSpeechProvider,
-      key: Redacted.Redacted<string> | SecretReference | null,
+      key: Redacted.Redacted<string> | SecretReference | null | undefined,
+      config?: CloudSpeechConfigUpdate,
     ) {
+      const credentialPatch =
+        key !== undefined
+          ? {
+              cloudSpeechCredentials: {
+                [provider]: Redacted.isRedacted(key) ? Redacted.value(key) : (key ?? ""),
+              },
+            }
+          : {};
+      const configFields = {
+        ...(provider === "doubao" && config?.resourceId !== undefined
+          ? { doubaoResourceId: config.resourceId.trim() || DEFAULT_DOUBAO_RESOURCE_ID }
+          : {}),
+        ...(provider === "custom" && config?.baseUrl !== undefined
+          ? { customBaseUrl: config.baseUrl ?? "" }
+          : {}),
+        ...(provider === "custom" && config?.model !== undefined
+          ? { customModel: config.model ?? "" }
+          : {}),
+      };
+      const configPatch =
+        Object.keys(configFields).length > 0 ? { cloudSpeechConfig: configFields } : {};
+      if (Object.keys(credentialPatch).length === 0 && Object.keys(configPatch).length === 0)
+        return;
       yield* settings.updateSettings({
-        cloudSpeechCredentials: {
-          [provider]: Redacted.isRedacted(key) ? Redacted.value(key) : (key ?? ""),
-        },
+        ...credentialPatch,
+        ...configPatch,
       });
     });
     const transcribe = Effect.fn("CloudSpeech.transcribe")(
@@ -802,7 +949,16 @@ export const layer = Layer.effect(
         encoding: SpeechAudioEncoding | "m4a" = "float32",
       ) {
         const source = (yield* credentials)[provider];
-        if (!source) return yield* new CloudSpeechError({ provider, reason: "missing-key" });
+        const config = yield* speechConfig;
+        const customUrl =
+          provider === "custom" ? customTranscriptionUrl(config.customBaseUrl) : null;
+        const customModel = provider === "custom" ? config.customModel.trim() : "";
+        if (provider === "custom") {
+          if (!customUrl || !customModel)
+            return yield* new CloudSpeechError({ provider, reason: "missing-key" });
+        } else if (!source) {
+          return yield* new CloudSpeechError({ provider, reason: "missing-key" });
+        }
         if (provider === "openrouter" && (!model || !isModelId(model)))
           return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
         // PCM16 goes straight into the WAV container without a Float32 widening round-trip.
@@ -827,10 +983,13 @@ export const layer = Layer.effect(
         const language = effectiveSpeechLanguage(cloudSpeechLanguages, options.speechLanguage);
         if (provider === "openrouter" && !(yield* models).some((entry) => entry.id === model))
           return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
-        const key = yield* resolveKey(
-          source,
-          (reason, cause) => new CloudSpeechError({ provider, reason, cause }),
-        );
+        const key =
+          provider === "custom" && !source
+            ? undefined
+            : yield* resolveKey(
+                source,
+                (reason, cause) => new CloudSpeechError({ provider, reason, cause }),
+              );
         const format = encoding === "m4a" ? "m4a" : "wav";
         const file = () =>
           new File(
@@ -842,22 +1001,43 @@ export const layer = Layer.effect(
             `dictation.${format}`,
             { type: format === "m4a" ? "audio/mp4" : "audio/wav" },
           );
-        const request = HttpClientRequest.post(endpoints[provider].url).pipe(
-          authorize(provider, key),
-          provider === "openrouter"
-            ? openRouterBody(model!, audio, language, format)
-            : provider === "elevenlabs"
-              ? elevenLabsAudioBody(file(), language, options)
-              : audioBody(provider, file(), language, options),
+        const requestId = provider === "doubao" ? yield* random.uuidV4() : undefined;
+        const doubaoResourceId =
+          provider === "doubao"
+            ? config.doubaoResourceId.trim() || DEFAULT_DOUBAO_RESOURCE_ID
+            : undefined;
+        const targetUrl = provider === "custom" ? customUrl! : endpoints[provider].url;
+        const baseRequest = HttpClientRequest.post(targetUrl).pipe(
+          key ? authorize(provider, key) : (req) => req,
         );
+        const request =
+          provider === "openrouter"
+            ? baseRequest.pipe(openRouterBody(model!, audio, language, format))
+            : provider === "doubao"
+              ? baseRequest.pipe(
+                  HttpClientRequest.setHeader("X-Api-Resource-Id", doubaoResourceId!),
+                  HttpClientRequest.setHeader("X-Api-Request-Id", requestId!),
+                  HttpClientRequest.setHeader("X-Api-Sequence", "-1"),
+                  doubaoBody(audio, format, options),
+                )
+              : provider === "custom"
+                ? baseRequest.pipe(customAudioBody(customModel, file(), language, options))
+                : provider === "elevenlabs"
+                  ? baseRequest.pipe(elevenLabsAudioBody(file(), language, options))
+                  : baseRequest.pipe(audioBody(provider, file(), language, options));
         const unavailable = (cause: unknown) =>
           new CloudSpeechError({ provider, reason: "unavailable", cause });
         // A catalog fetch or vault lookup may have outlived the credential it started with.
         const current = (yield* credentials)[provider];
-        if (!source || !current || !sameCredential(source, current))
+        if (
+          provider === "custom"
+            ? Boolean(source) !== Boolean(current) ||
+              (source && current && !sameCredential(source, current))
+            : !source || !current || !sameCredential(source, current)
+        )
           return yield* new CloudSpeechError({
             provider,
-            reason: current ? "key-changed" : "missing-key",
+            reason: current || provider === "custom" ? "key-changed" : "missing-key",
           });
         const response = yield* execute(request).pipe(Effect.mapError(unavailable));
         // The error body is read after the deadline below, so it cannot cost the reason.
@@ -873,9 +1053,29 @@ export const layer = Layer.effect(
                     ? "model-unavailable"
                     : "unavailable",
           } as const;
-        const { text } = yield* HttpClientResponse.schemaBodyJson(
-          EnvironmentSpeechTranscriptionResult,
-        )(response).pipe(Effect.mapError(unavailable));
+        let text: string;
+        if (provider === "doubao") {
+          const statusCode = response.headers["x-api-status-code"]?.trim();
+          const statusMessage = response.headers["x-api-message"]?.trim() ?? "";
+          if (statusCode === "20000003") return "";
+          if (statusCode && statusCode !== "20000000") {
+            return yield* new CloudSpeechError({
+              provider,
+              reason: doubaoStatusErrorReason(statusCode, statusMessage),
+              cause: new Error(
+                `Doubao ASR status ${statusCode}${statusMessage ? `: ${statusMessage}` : ""}`,
+              ),
+            });
+          }
+          const payload = yield* HttpClientResponse.schemaBodyJson(DoubaoTranscriptionResult)(
+            response,
+          ).pipe(Effect.mapError(unavailable));
+          text = payload.result?.text ?? payload.text ?? "";
+        } else {
+          ({ text } = yield* HttpClientResponse.schemaBodyJson(
+            EnvironmentSpeechTranscriptionResult,
+          )(response).pipe(Effect.mapError(unavailable)));
+        }
         const corrected = applySpeechAliases(text, options.speechCustomWords);
         return (
           options.speechRemoveFillerWords

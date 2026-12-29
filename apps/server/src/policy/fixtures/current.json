@@ -17,8 +17,23 @@
     "branchNameInstructions": { "value": "", "locked": true },
     "branchNamePrefix": { "value": "corp", "locked": false },
     "branchNamingMode": { "value": "static", "locked": true },
+    "cloudSpeechConfig": {
+      "value": {
+        "doubaoResourceId": "volc.bigasr.auc_turbo",
+        "customBaseUrl": "",
+        "customModel": ""
+      },
+      "locked": true
+    },
     "cloudSpeechCredentials": {
-      "value": { "openai": "", "xai": "", "openrouter": "", "elevenlabs": "" },
+      "value": {
+        "openai": "",
+        "xai": "",
+        "openrouter": "",
+        "elevenlabs": "",
+        "doubao": "",
+        "custom": ""
+      },
       "locked": true
     },
     "codexMcpToolApprovals": { "value": [], "locked": true },

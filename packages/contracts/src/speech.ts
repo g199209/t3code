@@ -9,19 +9,30 @@ export const CloudSpeechApiKey = TrimmedNonEmptyString.check(
   Schema.isPattern(/^(?![a-z][a-z\d+.-]*:\/\/)[!-~]+$/i),
 );
 
-export const CloudSpeechProvider = Schema.Literals(["openai", "xai", "openrouter", "elevenlabs"]);
+export const CloudSpeechProvider = Schema.Literals([
+  "openai",
+  "xai",
+  "openrouter",
+  "elevenlabs",
+  "doubao",
+  "custom",
+]);
 export type CloudSpeechProvider = typeof CloudSpeechProvider.Type;
 export const CLOUD_SPEECH_LABELS = {
   openai: "OpenAI",
   xai: "Grok Voice Transcribe",
   openrouter: "OpenRouter",
   elevenlabs: "ElevenLabs",
+  doubao: "Doubao (Seed-ASR)",
+  custom: "Custom (OpenAI-compatible)",
 } as const;
 export const CLOUD_SPEECH_PROVIDER_NAMES = {
   openai: "OpenAI",
   xai: "xAI",
   openrouter: "OpenRouter",
   elevenlabs: "ElevenLabs",
+  doubao: "Volcengine Doubao",
+  custom: "Custom STT",
 } as const;
 /** Servers that predate OpenRouter report only the first two providers. */
 export const CloudSpeechKeys = Schema.Struct({
@@ -29,8 +40,31 @@ export const CloudSpeechKeys = Schema.Struct({
   xai: Schema.Boolean,
   openrouter: Schema.optionalKey(Schema.Boolean),
   elevenlabs: Schema.optionalKey(Schema.Boolean),
+  doubao: Schema.optionalKey(Schema.Boolean),
+  custom: Schema.optionalKey(Schema.Boolean),
 });
 export type CloudSpeechKeys = typeof CloudSpeechKeys.Type;
+
+export const DEFAULT_DOUBAO_RESOURCE_ID = "volc.bigasr.auc_turbo";
+export const DOUBAO_RESOURCE_IDS = [
+  { id: "volc.bigasr.auc_turbo", name: "Doubao ASR 1.0 Flash (volc.bigasr.auc_turbo)" },
+  { id: "volc.seedasr.auc_turbo", name: "Seed-ASR 2.0 Flash (volc.seedasr.auc_turbo)" },
+] as const;
+
+export const DoubaoResourceId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(160),
+  Schema.isPattern(/^[a-z\d][a-z\d._-]*$/i),
+);
+export type DoubaoResourceId = typeof DoubaoResourceId.Type;
+
+export const CustomCloudSpeechBaseUrl = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(2048),
+  Schema.isPattern(/^https?:\/\/[^\s]+$/i),
+);
+export type CustomCloudSpeechBaseUrl = typeof CustomCloudSpeechBaseUrl.Type;
+
+export const CustomCloudSpeechModel = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
+export type CustomCloudSpeechModel = typeof CustomCloudSpeechModel.Type;
 
 /**
  * Starts signing in with OpenRouter, which creates a key for this environment. With a callback
@@ -120,7 +154,9 @@ export class CloudSpeechError extends Schema.TaggedError<CloudSpeechError>()(
     const name = CLOUD_SPEECH_PROVIDER_NAMES[this.provider];
     switch (this.reason) {
       case "missing-key":
-        return `Add your ${name} API key in Settings → Voice.`;
+        return this.provider === "custom"
+          ? "Configure your custom STT endpoint and model in Settings → Voice."
+          : `Add your ${name} API key in Settings → Voice.`;
       case "key-changed":
         return `The ${name} key changed before your recording was sent. Try again.`;
       case "unreadable-key":
