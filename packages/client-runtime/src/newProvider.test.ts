@@ -138,22 +138,27 @@ describe("new provider", () => {
 
   it("keeps a secret as typed, and drops a reference once the environments change", () => {
     const mac = environment("mac");
-    const openCode = {
-      key: "opencode",
-      driverKind: ProviderDriverKind.make("opencode"),
-      label: "OpenCode",
+    const antigravity = {
+      key: "antigravity",
+      driverKind: ProviderDriverKind.make("antigravity"),
+      label: "Antigravity",
     };
-    const id = "config.serverPassword";
-    let form = chooseNewProvider(newProviderForm([mac]), openCode, uuid);
+    const id = "config.apiKey";
+    let form = chooseNewProvider(newProviderForm([mac]), antigravity, uuid);
     expect(hasNewProviderInput(form, [mac])).toBe(false);
     // Typing a name must not look like the environment asking for one, which mounts the field again.
     expect(view(updateNewProvider(form, { label: "O" }), mac).needsName).toBe(false);
+    expect(newProviderSecret(view(form, mac), id)).toBeNull();
+    form = updateNewProvider(form, { config: { authMethod: "gemini-api-key" } });
     form = updateNewProviderSecret(form, id, { sourceId: null, text: "typed" });
     expect(hasNewProviderInput(form, [mac])).toBe(true);
     expect(newProviderSecret(view(form, mac), id)).toMatchObject({ draft: { text: "typed" } });
     expect(view(form, mac).sent).toMatchObject({
-      instanceId: "opencode",
-      instance: { displayName: "OpenCode", config: { serverPassword: "typed" } },
+      instanceId: "antigravity",
+      instance: {
+        displayName: "Antigravity",
+        config: { authMethod: "gemini-api-key", apiKey: "typed" },
+      },
     });
     form = updateNewProviderSecret(form, id, {
       sourceId: SecretProviderId.make("vault"),
@@ -169,7 +174,7 @@ describe("new provider", () => {
     const reference = { _tag: "SecretReference", provider: "vault", reference: "op://a/b" };
     const draft = {
       ...sent!,
-      instance: { ...sent!.instance, config: { serverPassword: reference } },
+      instance: { ...sent!.instance, config: { authMethod: "gemini-api-key", apiKey: reference } },
     };
     const choice = settleFormSave(
       form.choice,

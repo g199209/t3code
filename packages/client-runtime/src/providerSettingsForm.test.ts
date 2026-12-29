@@ -71,22 +71,19 @@ describe("ProviderSettingsForm helpers", () => {
     ]);
   });
 
-  it("preserves unknown config keys while omitting empty configurable fields", () => {
+  it("preserves hidden and unknown settings when clearing the OpenCode command", () => {
     const opencode = providerClients.get(ProviderDriverKind.make("opencode"));
     expect(opencode).toBeDefined();
 
-    const serverUrl = deriveProviderSettingsFields(opencode!).find(
-      (field) => field.key === "serverUrl",
-    );
-    expect(serverUrl).toBeDefined();
-
-    const next = nextProviderConfigWithFieldValue(
-      { forkOwned: 1, serverUrl: "http://127.0.0.1:4096" },
-      serverUrl!,
-      "",
-    );
-
-    expect(next).toEqual({ forkOwned: 1 });
+    const saved = { forkOwned: 1, serverUrl: "http://127.0.0.1:4096", serverPassword: "test" };
+    const config = { ...saved, binaryPath: "/usr/local/bin/opencode" };
+    const fields = deriveProviderSettingsFields(opencode!, config);
+    const keys = fields.map((field) => field.key);
+    expect(keys).not.toContain("serverUrl");
+    expect(keys).not.toContain("serverPassword");
+    const command = fields.find((field) => field.key === "binaryPath");
+    expect(command).toBeDefined();
+    expect(nextProviderConfigWithFieldValue(config, command!, "")).toEqual(saved);
   });
 
   it("does not store a text value its field's schema rejects", () => {

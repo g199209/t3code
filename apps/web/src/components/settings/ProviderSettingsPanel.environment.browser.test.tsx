@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   mutationEnvironmentIds: [] as string[],
   refresh: vi.fn(),
   updateProvider: vi.fn(),
+  startProviderAuth: vi.fn(),
   uninstall: vi.fn(),
   acceptUrlAuth: vi.fn(),
   updateSettings: vi.fn(),
@@ -46,6 +47,7 @@ vi.mock(import("../../state/server"), async (original) => {
   const commandLabels = {
     refreshProviders: "refresh",
     updateProvider: "update",
+    startProviderAuth: "start-auth",
     uninstallAcpRegistryManagedBinary: "uninstall",
     acceptAcpRegistryUrlAuth: "accept-url-auth",
   } as const;
@@ -73,6 +75,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
     ({
       refresh: state.refresh,
       update: state.updateProvider,
+      "start-auth": state.startProviderAuth,
       uninstall: state.uninstall,
       "accept-url-auth": state.acceptUrlAuth,
     })[command.label ?? ""] ?? vi.fn()) as never,
@@ -237,6 +240,7 @@ async function setup() {
   state.openInstance.mockReset();
   state.refresh.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.updateProvider.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  state.startProviderAuth.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.uninstall.mockReset().mockResolvedValue(AsyncResult.success({}));
   state.acceptUrlAuth.mockReset().mockResolvedValue(AsyncResult.success({ accepted: true }));
   await setProviders([]);
@@ -344,7 +348,7 @@ describe("EnvironmentProviderSettings routing", () => {
     expect(rows.elements()).toHaveLength(1);
   });
 
-  it("lets a signed-out managed Codex account switch to the existing CLI", async () => {
+  it("offers CLI sign-in directly for a legacy managed Codex account", async () => {
     await setup();
     const codex = ProviderDriverKind.make("codex");
     state.settings = {
@@ -374,21 +378,14 @@ describe("EnvironmentProviderSettings routing", () => {
       },
     ]);
     await using _screen = await render(panel({ openInstanceId: codexId }));
-    await expect.element(page.getByRole("button", { name: "Reconnect account" })).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Use existing CLI" }).element());
-
-    expect(state.mutateProviderInstance).toHaveBeenCalledWith(
-      {
-        operation: "upsert",
-        instanceId: codexId,
-        instance: {
-          driver: codex,
-          enabled: true,
-          config: { enabled: true, setupMode: "existing" },
-        },
-      },
-      {},
-    );
+    await expect.element(page.getByRole("textbox", { name: "Command" })).toBeVisible();
+    expect(page.getByRole("button", { name: "Reconnect account" }).elements()).toHaveLength(0);
+    await userEvent.click(page.getByRole("button", { name: "Sign in" }));
+    expect(state.startProviderAuth).toHaveBeenCalledWith({
+      environmentId,
+      input: expect.objectContaining({ instanceId: codexId }),
+    });
+    expect(state.mutateProviderInstance).not.toHaveBeenCalled();
   });
 });
 
