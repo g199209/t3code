@@ -55,6 +55,7 @@ const detail = vi.hoisted(() => ({
 
 const state = vi.hoisted(() => ({
   openLink: vi.fn(async () => {}),
+  newThread: vi.fn(async (_projectRef: unknown): Promise<{ draftId: string } | null> => null),
   comment: vi.fn(async (_value: unknown): Promise<AsyncResult.AsyncResult<void, string>> =>
     AsyncResult.success(undefined),
   ),
@@ -64,6 +65,9 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock(import("~/browser/useOpenLink"), () => ({ useOpenLink: () => state.openLink }));
+vi.mock(import("~/hooks/useHandleNewThread"), () => ({
+  useNewThreadHandler: () => state.newThread as never,
+}));
 vi.mock(import("~/state/use-atom-command"), async (original) => {
   const actual = await original();
   const { issueEnvironment } = await import("~/state/issues");
@@ -140,6 +144,7 @@ vi.mock(import("~/state/issues"), async (original) => {
     },
   };
 });
+import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { IssueDetailPanel } from "./IssueDetailPanel";
 
 const reference = {
@@ -285,5 +290,61 @@ describe("IssueDetailPanel", () => {
     await expect
       .element(page.getByRole("link", { name: "Open on GitHub" }))
       .toHaveAttribute("href", "https://github.com/owner/repo/issues/404#issuecomment-1");
+  });
+
+  it("attaches the issue and comment context to the active composer from the actions menu", async () => {
+    const draftId = "draft:issue-panel-test" as DraftId;
+    useComposerDraftStore.getState().clearDraftThread(draftId);
+    state.newThread.mockClear();
+    setComments([
+      {
+        id: "comment-1",
+        author: { login: "alice", name: null, avatarUrl: null },
+        body: "Steps to reproduce the crash.",
+        createdAt: "2026-01-02T00:00:00.000Z",
+        url: "https://github.com/owner/repo/issues/7#issuecomment-1",
+      },
+    ]);
+    await using _screen = await render(
+      <IssueDetailPanel
+        environmentId={"env-1" as never}
+        reference={reference}
+        composerDraftTarget={draftId}
+      />,
+    );
+
+    await page.getByRole("button", { name: "More issue actions" }).click();
+    await page.getByRole("menuitem", { name: /Ask a question/ }).click();
+
+    expect(state.newThread).not.toHaveBeenCalled();
+    const afterAsk = useComposerDraftStore.getState().getComposerDraft(draftId);
+    expect(afterAsk?.reviewComments).toHaveLength(1);
+    expect(afterAsk?.reviewComments[0]?.filePath).toBe("Issue #7");
+    expect(afterAsk?.prompt).not.toContain("Analyze this issue");
+
+    await page.getByRole("button", { name: "Add to chat" }).click();
+    const afterComment = useComposerDraftStore.getState().getComposerDraft(draftId);
+    expect(afterComment?.reviewComments).toHaveLength(2);
+    expect(afterComment?.reviewComments[1]?.filePath).toBe("@alice");
+    expect(afterComment?.reviewComments[1]?.text).toContain("Steps to reproduce the crash.");
+  });
+
+  it("opens a new draft thread when analyzing an issue from the standalone page", async () => {
+    const draftId = "draft:issue-analyze-test" as DraftId;
+    useComposerDraftStore.getState().clearDraftThread(draftId);
+    state.newThread.mockClear().mockResolvedValueOnce({ draftId });
+    setComments([]);
+    await using _screen = await render(
+      <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
+    );
+
+    await page.getByRole("button", { name: "More issue actions" }).click();
+    await page.getByRole("menuitem", { name: /Analyze this issue/ }).click();
+
+    await vi.waitFor(() => expect(state.newThread).toHaveBeenCalledOnce());
+    const draft = useComposerDraftStore.getState().getComposerDraft(draftId);
+    expect(draft?.prompt).toContain("Analyze this issue");
+    expect(draft?.reviewComments).toHaveLength(1);
+    expect(draft?.reviewComments[0]?.filePath).toBe("Issue #7");
   });
 });

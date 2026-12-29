@@ -22,7 +22,9 @@ import {
   uploadedComposerContext,
   serializeComposerMessageForServer,
 } from "./composerContext";
+import { issueComposerContext } from "@t3tools/client-runtime/issue-agent-tasks";
 import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
+import { contextChipPresentation } from "./composerChipPresentation";
 
 const terminal = {
   version: 1 as const,
@@ -259,5 +261,31 @@ describe("host context compatibility", () => {
       `src/${"[long file]".repeat(500)}.ts`,
     );
     expect(composerContextSendBlockReason({ version: 1, records: [large] })).toBeNull();
+  });
+
+  it("carries an issue context chip within wire limits and resolves issue chip presentation", () => {
+    const record = issueComposerContext(
+      {
+        tracker: "github",
+        scope: "example/repo",
+        key: "169",
+        displayKey: "#169",
+        title: "Investigate mobile scroll jump",
+        url: "https://github.com/example/repo/issues/169",
+        state: "Open",
+        labels: ["bug"],
+      },
+      "issue-169",
+    );
+    expect(composerContextSendBlockReason({ version: 1, records: [record] })).toBeNull();
+    expect(contextChipPresentation(record.kind, record)).toEqual({
+      accent: "#009f6e",
+      icon: "message-circle",
+    });
+    const prompt = projectComposerContextForProvider({
+      text: formatComposerContextReference(record),
+      records: [record],
+    });
+    expect(prompt).toContain("https://github.com/example/repo/issues/169");
   });
 });

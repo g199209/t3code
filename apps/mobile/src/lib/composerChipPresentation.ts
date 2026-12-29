@@ -38,6 +38,7 @@ const CONTEXT_CHIP_PRESENTATIONS = {
     icon: "mouse-pointer-click",
   },
   "review-comment": { accent: "#8a70dd", icon: "message-circle" },
+  issue: { accent: "#009f6e", icon: "message-circle" },
   citation: { accent: "#8a70dd", icon: "message-circle" },
   "pull-request": {
     accent: "#7079e4",
@@ -153,7 +154,9 @@ export function contextChipPresentation(
         ? "image"
         : kind === "review-comment" && record?.sectionId?.startsWith("pull-request:")
           ? "pull-request"
-          : kind;
+          : kind === "review-comment" && record?.sectionId?.startsWith("issue:")
+            ? "issue"
+            : kind;
   if (presentationKind === "pull-request") {
     const pullRequest = record?.pullRequest;
     const state =

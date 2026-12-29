@@ -1,4 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { issueEventSentence, issueWriteAccess } from "@t3tools/client-runtime/issue-presentation";
 import { createIssueCommentPager } from "@t3tools/client-runtime/state/issues";
 import { workflowRunsAboutIssue } from "@t3tools/client-runtime/workflows";
@@ -15,6 +17,7 @@ import {
 } from "@t3tools/client-runtime/issue-selection";
 import { isSelected, toggleSelection } from "@t3tools/client-runtime/pull-request-selection";
 import { executeAtomQuery, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
@@ -30,11 +33,13 @@ import type {
   IssueRef,
 } from "@t3tools/contracts/issue";
 import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { formatCount } from "@t3tools/shared/usageFormat";
 import {
   CheckIcon,
   ChevronDownIcon,
   ExternalLinkIcon,
+  MessageSquarePlusIcon,
   TagIcon,
   UserPlusIcon,
   UsersIcon,
@@ -43,14 +48,20 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 
-import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { preloadPullRequestDetailPanel } from "~/components/chat/rightPanelSurfacePreload";
+import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
+import { isIssueSummaryContext } from "~/lib/composerContextRecords";
+import { useRightPanelStore } from "~/rightPanelStore";
 
 import { issueEnvironment, refreshIssueLists } from "~/state/issues";
 import { useProjects } from "~/state/entities";
+import { useEnvironments } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { useDebouncedValue } from "~/state/queries";
+import { useEnvironmentScope } from "~/state/session";
 import { useOpenLink } from "~/browser/useOpenLink";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { RelativeTime } from "~/components/RelativeTime";
@@ -60,6 +71,7 @@ import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { LRUCache } from "~/lib/lruCache";
@@ -78,13 +90,24 @@ import {
 import { PullRequestMarkdownEditor } from "../pullRequest/PullRequestMarkdownEditor";
 import { readableFailure } from "../pullRequest/pullRequestDetail.logic";
 import { pullRequestLabelColor } from "../pullRequest/pullRequestList.logic";
+import { resolvePickableEnvironments } from "../pullRequest/pullRequestProjectAssignment.logic";
 import {
   PullRequestActorLabel,
   PullRequestLabelChip,
   PullRequestMetaLine,
   PullRequestStateGlyph,
 } from "../pullRequest/pullRequestPresentation";
+import { writeHandoffToComposer } from "../pullRequest/usePullRequestActions";
+import { IssueActionsMenu } from "./IssueActionsMenu";
 import { IssueCommentComposer } from "./IssueCommentComposer";
+import {
+  buildAnalyzeIssueHandoff,
+  buildAskAboutIssueHandoff,
+  buildIssueCommentContext,
+  buildIssueContext,
+  buildWorkOnIssueHandoff,
+  type IssueThreadHandoff,
+} from "./issueDetail.logic";
 import { IssueDetailGhost } from "./IssueDetailGhost";
 import { IssueThreadLinks } from "./IssueThreadLinks";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
@@ -451,6 +474,7 @@ export function IssueDetailPanel({
   reference,
   url,
   threadRef = null,
+  composerDraftTarget,
   listEntry = null,
   onSelectPullRequest,
   onSelectIssue,
@@ -462,6 +486,8 @@ export function IssueDetailPanel({
   /** The list row this issue was opened from, shown until the detail arrives. */
   listEntry?: IssueListEntry | null;
   threadRef?: ScopedThreadRef | null;
+  /** When this panel sits beside a chat composer, actions attach directly to that draft. */
+  composerDraftTarget?: ScopedThreadRef | DraftId;
   /** Opens a linked change request beside this one; absent, the link goes to the host. */
   onSelectPullRequest?: ((reference: PullRequestRef) => void) | undefined;
   /** Opens a referenced issue beside this one; absent, the link goes to the host. */
@@ -478,9 +504,53 @@ export function IssueDetailPanel({
   const detail = detailQuery.data;
   const canWrite = useAtomValue(issueEnvironment.comment.permissionAtom(environmentId));
   const projects = useProjects();
+  const { environments } = useEnvironments();
+  const newThread = useNewThreadHandler();
   const cwd =
     projects.find((p) => p.environmentId === environmentId && p.id === reference.projectId)
       ?.workspaceRoot ?? "";
+  const attachTarget = composerDraftTarget ?? null;
+  const linkThreadRef =
+    threadRef ?? (typeof composerDraftTarget === "object" ? composerDraftTarget : null);
+  const issueKeyId = `${reference.tracker}:${reference.host ?? ""}:${reference.scope}:${reference.key}`;
+  const pickableEnvironments =
+    threadRef === null && attachTarget === null
+      ? resolvePickableEnvironments(
+          { environmentId, projectId: reference.projectId },
+          projects,
+          environments.map((environment) => ({
+            environmentId: environment.environmentId,
+            label: environment.label,
+            machine: resolveEnvironmentMachineKind(
+              environment.serverConfig?.environment?.platform ? environment.serverConfig : null,
+            ),
+          })),
+        )
+      : [];
+  const [actingScope, setActingScope] = useState<{
+    readonly issueKeyId: string;
+    readonly environmentId: EnvironmentId;
+  } | null>(null);
+  const chosenEnvironmentId =
+    actingScope?.issueKeyId === issueKeyId ? actingScope.environmentId : environmentId;
+  const acting =
+    pickableEnvironments.find((entry) => entry.environmentId === chosenEnvironmentId) ?? null;
+  const actingEnvironmentId = acting?.environmentId ?? environmentId;
+  const canOperateThread = useEnvironmentScope(actingEnvironmentId, AuthOrchestrationOperateScope);
+  const { copyToClipboard: copyReference } = useCopyToClipboard<string>({
+    target: {
+      target: "issue reference",
+      unavailableMessage: msg("Clipboard API is unavailable while copying issue reference."),
+      failureMessage: msg("Failed to copy issue reference to the clipboard."),
+    },
+    onError: (error, failureTitle) =>
+      toastManager.add({
+        type: "error",
+        title: failureTitle,
+        description: thrownErrorMessage(error, messages),
+      }),
+    onCopy: () => toastManager.add({ type: "success", title: messages(msg("Copied")) }),
+  });
 
   const loadComments = useAtomCommand(issueEnvironment.comments, { reportFailure: false });
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
@@ -490,6 +560,8 @@ export function IssueDetailPanel({
   const [titleDraft, setTitleDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [changingState, setChangingState] = useState(false);
+  const [handoff, setHandoff] = useState<string | null>(null);
+  const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const listPanelRef = useContext(PullRequestMarkdownPanelContext);
   const panelRef = threadRef ?? listPanelRef;
   const scrollKey =
@@ -707,6 +779,94 @@ export function IssueDetailPanel({
       </span>
     );
 
+  const issueReferenceWithHost = { ...reference, host: reference.host ?? detail.host };
+
+  const refreshIssue = () => {
+    void pager.refresh(registry, () => {
+      issueEnvironment.oweDetailRefresh(registry, detailAtom);
+      return executeAtomQuery(registry, detailAtom, {
+        refresh: true,
+        reportFailure: false,
+      });
+    });
+  };
+
+  const startIssueHandoff = async (kind: string, task: IssueThreadHandoff) => {
+    if (handoff !== null) return;
+    if (attachTarget !== null) {
+      writeHandoffToComposer(attachTarget, task);
+      toastManager.add({
+        type: "success",
+        title: messages(msg("Added to the composer")),
+        description:
+          task.prompt.length > 0
+            ? messages(msg("The prompt is in the composer. Read it over, then send."))
+            : messages(msg("The issue is in the composer. Type your question, then send.")),
+      });
+      return;
+    }
+    if (!canOperateThread) return;
+    setHandoff(kind);
+    const projectRef = scopeProjectRef(actingEnvironmentId, acting?.projectId ?? detail.projectId);
+    const opened = await newThread(projectRef).then(
+      (result) => result,
+      () => null,
+    );
+    setHandoff(null);
+    if (opened === null) {
+      toastManager.add({
+        type: "error",
+        title: messages(msg("Could not open a thread")),
+        description: messages(msg("Try again from the project, or open a thread first.")),
+      });
+      return;
+    }
+    writeHandoffToComposer(opened.draftId, task);
+    const draft = useComposerDraftStore.getState().getDraftSession(opened.draftId);
+    if (draft !== null) {
+      useRightPanelStore.getState().openIssue(scopeThreadRef(draft.environmentId, draft.threadId), {
+        environmentId,
+        projectId: reference.projectId,
+        tracker: reference.tracker,
+        host: issueReferenceWithHost.host,
+        scope: reference.scope,
+        key: reference.key,
+        url: detail.url,
+      });
+    }
+    toastManager.add({
+      type: "success",
+      title: messages(msg("Asked in a thread")),
+      description:
+        task.prompt.length > 0
+          ? messages(msg("The prompt is in the composer. Read it over, then send."))
+          : messages(msg("The issue is in the composer. Type your question, then send.")),
+    });
+  };
+
+  const addCommentToChat = (comment: IssueComment) => {
+    const commentContext = buildIssueCommentContext(detail, comment);
+    if (commentContext === null) return;
+    const summaryContext = buildIssueContext(detail);
+    if (attachTarget !== null) {
+      const store = useComposerDraftStore.getState();
+      const hasReference = (store.getComposerDraft(attachTarget)?.reviewComments ?? []).some(
+        (existing) =>
+          existing.sectionId === summaryContext.sectionId && isIssueSummaryContext(existing),
+      );
+      if (!hasReference) {
+        store.addReviewComment(attachTarget, summaryContext, { insertAtCaret: false });
+      }
+      store.addReviewComment(attachTarget, commentContext, { insertAtCaret: false });
+      toastManager.add({ type: "success", title: messages(msg("Added to the composer")) });
+      return;
+    }
+    void startIssueHandoff("comment", {
+      prompt: "",
+      reviewComments: [summaryContext, commentContext],
+    });
+  };
+
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       <div
@@ -745,31 +905,49 @@ export function IssueDetailPanel({
               <ExternalLinkIcon aria-hidden className="size-2.5" />
             </InlineButton>
             <span className="flex-1" />
-            {stateControl}
             <IssueThreadLinks
-              key={`${environmentId}:${detail.url}`}
+              key={`count:${environmentId}:${detail.url}`}
+              display="count"
               environmentId={environmentId}
-              reference={{ ...reference, host: reference.host ?? detail.host }}
+              reference={issueReferenceWithHost}
               issue={detail}
-              threadRef={threadRef}
+              threadRef={linkThreadRef}
             />
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={gt`Refresh issue`}
-              disabled={detailQuery.isPending}
-              onClick={() =>
-                void pager.refresh(registry, () => {
-                  issueEnvironment.oweDetailRefresh(registry, detailAtom);
-                  return executeAtomQuery(registry, detailAtom, {
-                    refresh: true,
-                    reportFailure: false,
-                  });
-                })
+            {stateControl}
+            <IssueActionsMenu
+              environmentId={environmentId}
+              reference={issueReferenceWithHost}
+              detail={detail}
+              providerName={tracker.providerName}
+              threadRef={threadRef}
+              linkThreadRef={linkThreadRef}
+              onThreadPickerOpenChange={setThreadPickerOpen}
+              refreshing={detailQuery.isPending}
+              onRefresh={refreshIssue}
+              handoff={handoff}
+              attachesToComposer={attachTarget !== null}
+              onAsk={() => void startIssueHandoff("ask", buildAskAboutIssueHandoff(detail))}
+              onAnalyze={() => void startIssueHandoff("analyze", buildAnalyzeIssueHandoff(detail))}
+              onWork={() => void startIssueHandoff("work", buildWorkOnIssueHandoff(detail))}
+              canStartThread={canOperateThread}
+              pickableEnvironments={pickableEnvironments}
+              actingEnvironmentId={actingEnvironmentId}
+              onActingEnvironmentChange={(nextEnvironmentId) =>
+                setActingScope({ issueKeyId, environmentId: nextEnvironmentId })
               }
-            >
-              <RefreshIcon size="sm" refreshing={detailQuery.isPending} />
-            </Button>
+              copyReference={copyReference}
+            />
+            {threadPickerOpen ? (
+              <IssueThreadLinks
+                key={`picker:${environmentId}:${detail.url}`}
+                display="picker"
+                environmentId={environmentId}
+                reference={issueReferenceWithHost}
+                issue={detail}
+                threadRef={linkThreadRef}
+                onPickerOpenChange={setThreadPickerOpen}
+              />
+            ) : null}
           </PullRequestDetailTitleRow>
 
           {detailQuery.error !== null && !detailQuery.isPending ? (
@@ -1040,34 +1218,62 @@ export function IssueDetailPanel({
                     item.comment.internal && "border-warning/32 bg-warning-surface",
                   )}
                 >
-                  <h3>
-                    <PullRequestMetaLine className="text-xs text-muted-foreground">
-                      <PullRequestActorLabel actor={item.comment.author} />
-                      {item.comment.internal ? (
-                        <Badge size="sm" variant="warning">
-                          {gt`Internal note`}
-                        </Badge>
-                      ) : null}
-                      {item.comment.url ? (
-                        <InlineButton
-                          tone="muted"
-                          render={
-                            <a href={item.comment.url} target="_blank" rel="noopener noreferrer" />
-                          }
-                          onClick={(event) => {
-                            event.preventDefault();
-                            void openLink(item.comment.url!, { event }).catch(console.error);
-                          }}
-                        >
-                          <RelativeTime timestamp={item.comment.createdAt} />
-                        </InlineButton>
-                      ) : (
-                        <span>
-                          <RelativeTime timestamp={item.comment.createdAt} />
-                        </span>
-                      )}
-                    </PullRequestMetaLine>
-                  </h3>
+                  <div className="flex items-start gap-2">
+                    <h3 className="min-w-0 flex-1">
+                      <PullRequestMetaLine className="text-xs text-muted-foreground">
+                        <PullRequestActorLabel actor={item.comment.author} />
+                        {item.comment.internal ? (
+                          <Badge size="sm" variant="warning">
+                            {gt`Internal note`}
+                          </Badge>
+                        ) : null}
+                        {item.comment.url ? (
+                          <InlineButton
+                            tone="muted"
+                            render={
+                              <a
+                                href={item.comment.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              />
+                            }
+                            onClick={(event) => {
+                              event.preventDefault();
+                              void openLink(item.comment.url!, { event }).catch(console.error);
+                            }}
+                          >
+                            <RelativeTime timestamp={item.comment.createdAt} />
+                          </InlineButton>
+                        ) : (
+                          <span>
+                            <RelativeTime timestamp={item.comment.createdAt} />
+                          </span>
+                        )}
+                      </PullRequestMetaLine>
+                    </h3>
+                    {item.comment.body.trim().length > 0 &&
+                    (attachTarget !== null || canOperateThread) ? (
+                      <SharedTooltipTrigger
+                        render={
+                          <Button
+                            size="icon-xs"
+                            variant="ghost-muted"
+                            className="-mt-1 shrink-0"
+                            aria-label={gt`Add to chat`}
+                            disabled={handoff !== null}
+                            onClick={() => addCommentToChat(item.comment)}
+                          />
+                        }
+                        label={
+                          <>
+                            <T>Add to chat</T>
+                          </>
+                        }
+                      >
+                        <MessageSquarePlusIcon className="size-3" />
+                      </SharedTooltipTrigger>
+                    ) : null}
+                  </div>
                   <PullRequestMarkdownContext value={markdownContext}>
                     <PullRequestCommentBody
                       expandedKey={`${scrollKey}:${item.comment.id}`}

@@ -3,7 +3,6 @@ import { StackActions, useNavigation, type StaticScreenProps } from "@react-navi
 import { issueEventSentence } from "@t3tools/client-runtime/issue-presentation";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { createIssueCommentPager } from "@t3tools/client-runtime/state/issues";
-import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
 import { workflowRunsAboutIssue } from "@t3tools/client-runtime/workflows";
 import type {
   IssueComment,
@@ -11,6 +10,7 @@ import type {
   IssueEvent,
   IssueEventReference,
   IssueLinkedPullRequest,
+  IssueLinkedThreadsResult,
   IssueReaction,
   IssueState,
   IssueSummary,
@@ -43,10 +43,8 @@ import { useOpenThread } from "../threads/thread-inspector-navigation";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useDeviceType, useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
-import { useEnvironmentServerConfig } from "../../state/entities";
 import { issueEnvironment, refreshIssueLists } from "../../state/issues";
 import { useEnvironmentQuery } from "../../state/query";
-import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { usePullToRefresh } from "../../state/use-pull-to-refresh";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
@@ -64,6 +62,7 @@ import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
 import { usePullRequestConnected } from "../pull-requests/usePullRequestConnected";
 import { IssueCommentComposer } from "./IssueCommentComposer";
 import { issueIdentity, issueParamsKey, issueTarget, type IssueParams } from "./issueParams";
+import { useIssueAgentActions } from "./useIssueAgentActions";
 import {
   IssueLabelPill,
   issueCommandError,
@@ -292,32 +291,13 @@ function LinkedPullRequests(props: {
 }
 
 /** The threads this issue is linked to, most recently active first; hidden while there are none. */
-function LinkedThreads(props: { readonly params: IssueParams; readonly host: string }) {
+function LinkedThreads(props: {
+  readonly params: IssueParams;
+  readonly threads: IssueLinkedThreadsResult["threads"];
+}) {
   const gt = useGT();
   const openThread = useOpenThread();
-  const { environmentId, input } = issueTarget(props.params);
-  const listsThreads =
-    useEnvironmentServerConfig(environmentId)?.environment.capabilities.issueLinkedThreads === true;
-  const relations = useEnvironmentQuery(
-    listsThreads
-      ? issueEnvironment.linkedThreads({
-          environmentId,
-          input: { tracker: input.tracker, host: props.host, scope: input.scope, key: input.key },
-        })
-      : null,
-  );
-  const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
-  const hidingAnywhere = useAtomValue(environmentThreadShells.anyEnvironmentHidingAtom);
-  const loadedThreadRefs = useAtomValue(
-    environmentThreadShells.environmentThreadRefsAtom(environmentId),
-  );
-  const threads = visibleLinkedThreads(
-    relations.data?.threads ?? [],
-    environmentId,
-    loadedThreadRefs,
-    hiddenKeys,
-    hidingAnywhere,
-  );
+  const { threads } = props;
   if (threads.length === 0) return null;
   return (
     <View className="gap-2">
@@ -531,6 +511,7 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
   const detail = detailQuery.data;
   const issue: IssueSummary | null = detail ?? params.initialSummary ?? null;
   const access = useIssueAccess(params, detail);
+  const agent = useIssueAgentActions(params, detail);
 
   const loadComments = useAtomCommand(issueEnvironment.comments, { reportFailure: false });
   const postComment = useAtomCommand(issueEnvironment.comment, { reportFailure: false });
@@ -616,6 +597,7 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
               title: gt`Issue actions`,
               icon: "ellipsis",
               items: [
+                ...agent.appBarMenuItems(),
                 ...(access?.edit
                   ? [
                       {
@@ -648,6 +630,17 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
                         icon: "link",
                         onPress: () => copyTextWithHaptic(url, { target: "issue link" }),
                       },
+                      ...(issue?.displayKey
+                        ? [
+                            {
+                              id: "copy-key",
+                              title: gt`Copy issue key`,
+                              icon: "doc.on.doc",
+                              onPress: () =>
+                                copyTextWithHaptic(issue.displayKey, { target: "issue key" }),
+                            },
+                          ]
+                        : []),
                       {
                         id: "share",
                         title: gt`Share…`,
@@ -744,7 +737,7 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
                     {detail.linkedPullRequests.length > 0 ? (
                       <LinkedPullRequests params={params} links={detail.linkedPullRequests} />
                     ) : null}
-                    <LinkedThreads params={params} host={detail.host} />
+                    <LinkedThreads params={params} threads={agent.threads} />
                     <WorkflowRunsAbout
                       item={workflowRunsAboutIssue(
                         { ...issueTarget(params).input, host: params.host },

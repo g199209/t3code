@@ -270,6 +270,7 @@
     "./state/mcp-apps": "./src/state/mcpApps.ts",
     "./source-control-clients": "./src/sourceControlClients.ts",
     "./pull-request-stack": "./src/pullRequestStack.ts",
+    "./issue-agent-tasks": "./src/issueAgentTasks.ts",
     "./pull-request-agent-tasks": "./src/pullRequestAgentTasks.ts",
     "./pull-request-review-drafts": "./src/pullRequestReviewDrafts.ts",
     "./review-diff-reuse": "./src/reviewDiffReuse.ts",

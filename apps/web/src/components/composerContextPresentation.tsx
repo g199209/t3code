@@ -37,6 +37,7 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import {
   fileContextReference,
   imageContextReference,
+  isIssueSummaryContext,
   isPullRequestSummaryContext,
   previewAnnotationContextId,
   previewAnnotationContextLabel,
@@ -53,6 +54,7 @@ import type { TerminalContextDraft } from "~/lib/terminalContext";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
 import { isQueuedFileAttachment, isQueuedImageAttachment } from "./chat/queuedMessageEdit";
 import { ComposerPendingTerminalContextChip } from "./chat/ComposerPendingTerminalContexts";
+import { IssueGlyph } from "./issue/issuePresentation";
 import { EnvironmentContextChip } from "./EnvironmentContextChip";
 import { ThreadContextChip } from "./ThreadContextChip";
 import { useLinkedEnvironments } from "~/state/peerLinks";
@@ -374,16 +376,20 @@ function PullRequestContextChip(props: { record: ReviewCommentContext; kind: Con
 function ReviewCommentContextChip(props: {
   record: ReviewCommentContext;
   isPullRequest: boolean;
+  isIssue: boolean;
   detailsMode: ContextPresentationCapability["details"];
   kind: ContextChipKind;
 }) {
   const messages = useMessages();
-  const isFileQuote = !props.isPullRequest && isFileQuoteReviewComment(props.record);
+  const isFileQuote =
+    !props.isPullRequest && !props.isIssue && isFileQuoteReviewComment(props.record);
   return (
     <ContextChip
       icon={
         props.isPullRequest ? (
           <PullRequestGlyph.pullRequest />
+        ) : props.isIssue ? (
+          <IssueGlyph.issue />
         ) : isFileQuote ? (
           <QuoteIcon />
         ) : (
@@ -394,9 +400,11 @@ function ReviewCommentContextChip(props: {
       kindLabel={
         props.isPullRequest
           ? pullRequestContextKindLabel(props.record, messages)
-          : isFileQuote
-            ? msg("File excerpt")
-            : msg("Review comment")
+          : props.isIssue
+            ? msg("Issue")
+            : isFileQuote
+              ? msg("File excerpt")
+              : msg("Review comment")
       }
       details={<ComposerReviewCommentDetails comment={props.record} />}
       detailsMode={props.detailsMode}
@@ -651,6 +659,7 @@ const composerContextPresentationRegistry = createContextPresentationRegistry<
           return <UnresolvedContextChip label={context.label} />;
         }
         const isPullRequest = isPullRequestSummaryContext(entry.record);
+        const isIssue = !isPullRequest && isIssueSummaryContext(entry.record);
         const pullRequestState = pullRequestContextDisplayState(entry.record) ?? "unknown";
         if (isPullRequest && entry.record.pullRequest !== undefined) {
           return (
@@ -664,8 +673,15 @@ const composerContextPresentationRegistry = createContextPresentationRegistry<
           <ReviewCommentContextChip
             record={entry.record}
             isPullRequest={isPullRequest}
+            isIssue={isIssue}
             detailsMode={definition.capabilities.details}
-            kind={isPullRequest ? PULL_REQUEST_CHIP_KINDS[pullRequestState] : "review-comment"}
+            kind={
+              isPullRequest
+                ? PULL_REQUEST_CHIP_KINDS[pullRequestState]
+                : isIssue
+                  ? "issue"
+                  : "review-comment"
+            }
           />
         );
       },

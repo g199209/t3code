@@ -4,6 +4,7 @@ import type { MessageResolver } from "~/i18n/messages";
 import { useNativeFileDrag } from "../../useNativeFileDrag";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { documentChipKindForFileName } from "~/pierre-icons";
+import { IssueGlyph } from "../issue/issuePresentation";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { ReadOnlySourcePreview } from "../files/AttachmentFilePreview";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -51,6 +52,7 @@ import {
   UnresolvedChip,
 } from "../contextChipParts";
 import {
+  isIssueSummaryContext,
   isPullRequestSummaryContext,
   previewAnnotationTargetText,
   pullRequestContextDisplayState,
@@ -554,13 +556,16 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
           return <UnavailableUserMessageContextChip {...context} />;
         }
         const isPullRequest = isPullRequestSummaryContext(record);
-        const isFileQuote = !isPullRequest && isFileQuoteReviewComment(record);
+        const isIssue = !isPullRequest && isIssueSummaryContext(record);
+        const isFileQuote = !isPullRequest && !isIssue && isFileQuoteReviewComment(record);
         const label = reviewCommentContextLabel(record, context.m);
         const kindLabel = isPullRequest
           ? pullRequestContextKindLabel(record, context.m)
-          : isFileQuote
-            ? context.m(msg("File excerpt"))
-            : context.m(msg("Review comment"));
+          : isIssue
+            ? context.m(msg("Issue"))
+            : isFileQuote
+              ? context.m(msg("File excerpt"))
+              : context.m(msg("Review comment"));
         const pullRequestState = pullRequestContextDisplayState(record) ?? "unknown";
         if (isPullRequest && record.pullRequest !== undefined) {
           return (
@@ -580,7 +585,9 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
           ? context.m(
               msg`${{ kind: kindLabel }}, ${{ label }}, ${{ title: record.pullRequest.title }}`,
             )
-          : context.m(msg`${{ kind: kindLabel }}, ${{ label }}`);
+          : isIssue && record.rangeLabel
+            ? context.m(msg`${{ kind: kindLabel }}, ${{ label }}, ${{ title: record.rangeLabel }}`)
+            : context.m(msg`${{ kind: kindLabel }}, ${{ label }}`);
         if (isFileQuote) {
           return (
             <FileQuoteCard
@@ -597,8 +604,22 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
           <UserMessageContextPopover
             copyMarkdown={context.copyMarkdown}
             accessibleLabel={accessibleLabel}
-            kind={isPullRequest ? PULL_REQUEST_CHIP_KINDS[pullRequestState] : "review-comment"}
-            icon={isPullRequest ? <PullRequestGlyph.pullRequest /> : <MessageCircleIcon />}
+            kind={
+              isPullRequest
+                ? PULL_REQUEST_CHIP_KINDS[pullRequestState]
+                : isIssue
+                  ? "issue"
+                  : "review-comment"
+            }
+            icon={
+              isPullRequest ? (
+                <PullRequestGlyph.pullRequest />
+              ) : isIssue ? (
+                <IssueGlyph.issue />
+              ) : (
+                <MessageCircleIcon />
+              )
+            }
             label={label}
             onPreload={preloadUserMessageReviewCommentCard}
           >

@@ -28,6 +28,7 @@ import { readableFailure } from "../pullRequest/pullRequestDetail.logic";
 import { ThreadLinkPicker } from "../ThreadLinkPicker";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
+import { MenuItem } from "../ui/menu";
 import { toastManager } from "../ui/toast";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -36,15 +37,19 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
  * shown beside, or one picked from the environment when it is shown on its own.
  */
 export function IssueThreadLinks({
+  display = "buttons",
   environmentId,
   reference,
   issue,
   threadRef,
+  onPickerOpenChange,
 }: {
+  display?: "buttons" | "count" | "menu-item" | "picker";
   environmentId: EnvironmentId;
   reference: IssueRef & { readonly host: string };
   issue: Pick<IssueDetail, "url" | "displayKey" | "title">;
   threadRef: ScopedThreadRef | null;
+  onPickerOpenChange?: (open: boolean) => void;
 }) {
   const m = useMessages();
   const gt = useGT();
@@ -115,6 +120,7 @@ export function IssueThreadLinks({
     }
     if (listsThreads) appAtomRegistry.refresh(relationsAtom);
     setPickerOpen(false);
+    onPickerOpenChange?.(false);
   };
 
   const linkedThreads = visibleLinkedThreads(
@@ -136,9 +142,14 @@ export function IssueThreadLinks({
       : gt`Linked threads`;
   // A failed read shows "?" and falls back to searching threads for the issue's link.
   const relationsKnown = (relations.data ?? lastRelations) !== null;
+  const showCount = display === "buttons" || display === "count";
+  const showButton = display === "buttons";
+  const showMenuItem = display === "menu-item";
+  const showPicker = display === "picker" || (display === "buttons" && pickerOpen);
+
   return (
     <>
-      {linkedThreads.length > 0 || (!relationsKnown && relations.error !== null) ? (
+      {showCount && (linkedThreads.length > 0 || (!relationsKnown && relations.error !== null)) ? (
         <SharedTooltipTrigger
           render={
             <Button
@@ -161,7 +172,7 @@ export function IssueThreadLinks({
           label={gt`${{ label: linkedThreadsLabel }}. Search in the command palette.`}
         />
       ) : null}
-      {canOperate ? (
+      {showButton && canOperate ? (
         <SharedTooltipTrigger
           render={
             <Button
@@ -194,9 +205,42 @@ export function IssueThreadLinks({
           )}
         </SharedTooltipTrigger>
       ) : null}
-      {pickerOpen ? (
-        <Dialog open onOpenChange={setPickerOpen}>
-          <DialogPopup className="max-w-md" finalFocus={triggerRef} showCloseButton={false}>
+      {showMenuItem && canOperate ? (
+        <MenuItem
+          disabled={pending}
+          onClick={() => {
+            if (threadExists && sameEnvThreadRef !== null) {
+              void changeLink(sameEnvThreadRef.threadId, linkedHere);
+            } else {
+              onPickerOpenChange?.(true);
+            }
+          }}
+        >
+          {linkedHere ? (
+            <Link2OffIcon aria-hidden className="size-3.5" />
+          ) : (
+            <Link2Icon aria-hidden className="size-3.5" />
+          )}
+          {linkedHere
+            ? gt`Unlink from this thread`
+            : threadExists
+              ? gt`Link to this thread`
+              : gt`Link to thread`}
+        </MenuItem>
+      ) : null}
+      {showPicker ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            setPickerOpen(open);
+            onPickerOpenChange?.(open);
+          }}
+        >
+          <DialogPopup
+            className="max-w-md"
+            finalFocus={display === "buttons" ? triggerRef : undefined}
+            showCloseButton={false}
+          >
             <DialogTitle className="sr-only">
               <T>Link issue to a thread</T>
             </DialogTitle>

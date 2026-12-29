@@ -119,12 +119,21 @@ export function reviewCommentContextLabel(
   if (isPullRequestSummaryContext(comment) && pullRequestNumber !== null) {
     return `#${pullRequestNumber}`;
   }
+  const issueDisplayKey = issueContextDisplayKey(comment);
+  if (isIssueSummaryContext(comment) && issueDisplayKey !== null) {
+    return issueDisplayKey;
+  }
   const diffRange = /^([+-]?)(\d+)(?: to \1(\d+))?$/u.exec(comment.rangeLabel);
   const rangeLabel = diffRange
     ? diffRangeLabel(diffRange[2]!, diffRange[3], diffRange[1] === "-", resolve)
     : comment.rangeLabel;
   const sectionPullRequest = /^pull-request:(\d+)$/u.exec(comment.sectionId)?.[1];
-  const prefix = sectionPullRequest === undefined ? "" : `#${sectionPullRequest} `;
+  const prefix =
+    sectionPullRequest !== undefined
+      ? `#${sectionPullRequest} `
+      : issueDisplayKey !== null
+        ? `${issueDisplayKey} `
+        : "";
   return `${prefix}${basename(comment.filePath)} ${rangeLabel}`;
 }
 
@@ -219,6 +228,22 @@ export function previewAnnotationTargetText(
     );
   }
   return parts.length === 0 ? record.targetSummary : parts.join(", ");
+}
+
+export function isIssueSummaryContext(comment: ReviewCommentPresentation): boolean {
+  return (
+    comment.sectionId.startsWith("issue:") &&
+    comment.diff.trim().length === 0 &&
+    /^Issue .+/u.test(comment.filePath)
+  );
+}
+
+function issueContextDisplayKey(comment: ReviewCommentPresentation): string | null {
+  if (!comment.sectionId.startsWith("issue:")) return null;
+  const fromFile = /^Issue (.+)$/u.exec(comment.filePath)?.[1]?.trim();
+  if (fromFile) return fromFile;
+  const fromTitle = /^Issue (.+?)(?: comment)?$/u.exec(comment.sectionTitle)?.[1]?.trim();
+  return fromTitle || null;
 }
 
 export function isPullRequestSummaryContext(comment: ReviewCommentPresentation): boolean {
