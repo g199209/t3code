@@ -159,7 +159,16 @@ it.effect("lists a server several agents share once, with each file", () =>
     Effect.scoped,
     Effect.provide(
       AgentMcpServers.layer.pipe(
-        Layer.provideMerge(ServerSettings.ServerSettingsService.layerTest()),
+        Layer.provideMerge(
+          ServerSettings.ServerSettingsService.layerTest({
+            providerInstances: {
+              [ProviderInstanceId.make("claudeAgent")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+              },
+            },
+          }),
+        ),
         Layer.provideMerge(NodeServices.layer),
       ),
     ),
@@ -213,10 +222,12 @@ it.effect("reads each enabled provider instance's own home, not the default one"
               },
               [ProviderInstanceId.make("claude_personal")]: {
                 driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
                 config: { homePath: "~/.claude_personal" },
               },
               [ProviderInstanceId.make("codex")]: {
                 driver: ProviderDriverKind.make("codex"),
+                enabled: true,
                 config: { homePath: "~/.codex-t3-native" },
               },
             },
@@ -266,6 +277,7 @@ it.effect("reads CODEX_HOME's config for a shadow home with no home path, as Cod
               },
               [ProviderInstanceId.make("codex")]: {
                 driver: ProviderDriverKind.make("codex"),
+                enabled: true,
                 config: { setupMode: "existing", shadowHomePath: "~/.codex-work" },
               },
             },
@@ -339,6 +351,7 @@ it.effect("reads managed Codex's own home, not an instance CODEX_HOME it overrid
           },
           [ProviderInstanceId.make("codex")]: {
             driver: ProviderDriverKind.make("codex"),
+            enabled: true,
             config: { setupMode: "managed" },
             environment: [{ name: "CODEX_HOME", value: `${home}/other`, sensitive: false }],
           },
@@ -403,6 +416,7 @@ it.effect("expands ~/ in an instance CLAUDE_CONFIG_DIR as Claude's launch does",
         providerInstances: {
           [ProviderInstanceId.make("claudeAgent")]: {
             driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
             environment: [
               { name: "CLAUDE_CONFIG_DIR", value: "~/custom-claude", sensitive: false },
             ],

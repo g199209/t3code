@@ -380,7 +380,11 @@ it("reads no agent history until Find my projects is pressed, which can also all
   using _now = setup();
   appAtomRegistry.set(state.config as Atom.Writable<unknown>, {
     environment: { platform: { os: "darwin" } },
-    settings: { providerInstances: {} },
+    settings: {
+      providerInstances: {
+        [readyClaude.instanceId]: { driver: readyClaude.driver, enabled: true },
+      },
+    },
   });
   await using _screen = await mountWelcome({ findProjects: false });
   expect(pageText()).toContain("Bring in your projects");
@@ -395,7 +399,7 @@ it("reads no agent history until Find my projects is pressed, which can also all
       providerInstanceMutation: {
         operation: "upsert",
         instanceId: readyClaude.instanceId,
-        instance: { driver: readyClaude.driver, usageAccess: "allowed" },
+        instance: { driver: readyClaude.driver, enabled: true, usageAccess: "allowed" },
       },
     },
   });
@@ -471,7 +475,12 @@ it("checks an agent again once its install command finishes in the setup termina
     cwd: "/Users/dev",
     environment: { platform: { os: "darwin" } },
     keybindings: [],
-    settings: { providerInstances: {}, projectSettingsOverrides: {} },
+    settings: {
+      providerInstances: {
+        [readyClaude.instanceId]: { driver: readyClaude.driver, enabled: true },
+      },
+      projectSettingsOverrides: {},
+    },
   });
   appAtomRegistry.set(state.providers as Atom.Writable<ReadonlyArray<ServerProvider>>, [
     { ...readyClaude, installed: false, status: "error", auth: { status: "unknown" } },

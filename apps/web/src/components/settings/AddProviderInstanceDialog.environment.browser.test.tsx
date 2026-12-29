@@ -146,7 +146,10 @@ describe("AddProviderInstanceDialog environment routing", () => {
   it("chooses an unused identity for another account without replacing configured instances", async () => {
     setup();
     settingsHooks.read.mockReturnValue({
-      providerInstances: { codex_2: { driver: "codex", enabled: false } },
+      providerInstances: {
+        codex: { driver: "codex", enabled: true },
+        codex_2: { driver: "codex", enabled: false },
+      },
     });
     await using _screen = await render(dialog());
     await choose("Codex");
@@ -167,6 +170,9 @@ describe("AddProviderInstanceDialog environment routing", () => {
   // regression: #2813 the wizard advanced past an invalid instance id
   it("opens Advanced on an invalid ID, then keeps a failed save open with its reason", async () => {
     setup();
+    settingsHooks.read.mockReturnValue({
+      providerInstances: { claudeAgent: { driver: "claudeAgent", enabled: true } },
+    });
     settingsHooks.mutate.mockResolvedValueOnce({ _tag: "Failure" });
     await using _screen = await render(dialog());
     await choose("Claude");

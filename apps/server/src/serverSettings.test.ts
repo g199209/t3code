@@ -193,10 +193,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }),
     ).pipe(Effect.provide(layerServerSettings())),
   );
-  it.effect("removing a custom provider instance drops the preferences that name it", () =>
+  it.effect("removing a default provider clears overrides and preferences", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;
-      const removed = ProviderInstanceId.make("pi_work");
+      const removed = ProviderInstanceId.make("pi");
       const kept = ProviderInstanceId.make("codex");
       const projectId = ProjectId.make("project-a");
       yield* service.updateProviderInstance({
@@ -215,6 +215,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         },
         projectSettingsOverrides: {
           [projectId]: {
+            providerInstances: { [removed]: { enabled: true } },
             defaultModelSelection: createModelSelection(removed, "anthropic/claude-fable-5-2"),
           },
         },
@@ -230,6 +231,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.deepEqual(settings.providerModelPreferences, {
         [kept]: { hiddenModels: ["astra"], modelOrder: [] },
       });
+      assert.isUndefined(
+        settings.projectSettingsOverrides[projectId]?.providerInstances?.[removed],
+      );
       assert.isUndefined(settings.projectSettingsOverrides[projectId]?.defaultModelSelection);
     }).pipe(Effect.provide(layerServerSettings())),
   );
@@ -545,6 +549,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
       const next = yield* serverSettings.updateSettings({
         providerInstances: {
+          [ProviderInstanceId.make("claudeAgent")]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+          },
           [ProviderInstanceId.make("codex")]: {
             driver: ProviderDriverKind.make("codex"),
             enabled: false,
@@ -583,11 +591,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         [ProviderInstanceId.make("codex")]: {
           driver: ProviderDriverKind.make("codex"),
           config: { binaryPath: "/opt/guard/bin/codex" },
-        },
-        [ProviderInstanceId.make("claudeAgent")]: {
-          driver: ProviderDriverKind.make("claudeAgent"),
-          enabled: false,
-          config: {},
         },
       });
 
@@ -2256,6 +2259,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           JSON.stringify({
             providerInstances: {
               [cursorId]: { driver: cursor, enabled: true },
+              claudeAgent: { driver: claude, enabled: true },
               // A default instance id is no proof of its driver.
               codex: { driver: cursor, enabled: true },
             },
@@ -2293,12 +2297,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           .pipe(Effect.flip);
         assert.equal(perProject.operation, "use-disallowed-provider");
 
-        // The client echoes a default instance that was running before it was configured.
-        yield* service.updateProviderInstance({
-          operation: "upsert",
-          instanceId: ProviderInstanceId.make("cursor"),
-          instance: { driver: cursor, enabled: true },
-        });
+        const deniedDefault = yield* service
+          .updateProviderInstance({
+            operation: "upsert",
+            instanceId: ProviderInstanceId.make("cursor"),
+            instance: { driver: cursor, enabled: true },
+          })
+          .pipe(Effect.flip);
+        assert.equal(deniedDefault.operation, "use-disallowed-provider");
 
         // Turning it off, or removing it, is still the user's call.
         yield* service.updateProviderInstance({

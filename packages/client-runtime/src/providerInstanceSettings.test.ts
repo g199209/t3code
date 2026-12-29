@@ -7,6 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildProviderInstanceOverridePatch,
+  deriveProviderInstanceRows,
   managedInstanceLocks,
   canWriteProviderOverride,
   resolveProviderInstanceEnablement,
@@ -54,14 +55,39 @@ describe("buildProviderInstanceOverridePatch", () => {
   });
 });
 
+it("lists configured or installed providers and keeps unconfigured targets reachable", () => {
+  const claude = ProviderInstanceId.make("claudeAgent");
+  const codex = ProviderInstanceId.make("codex");
+  const missing = [
+    { instanceId: claude, installed: false },
+    { instanceId: codex, installed: false },
+  ];
+  const empty = { providerInstances: {} };
+  expect(deriveProviderInstanceRows(empty, missing)).toEqual([]);
+  expect(deriveProviderInstanceRows(empty, missing, claude)).toMatchObject([
+    { instanceId: claude },
+  ]);
+  expect(
+    deriveProviderInstanceRows(
+      {
+        providerInstances: {
+          [claude]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: false },
+        },
+      },
+      [{ instanceId: codex, installed: true }],
+    ),
+  ).toMatchObject([{ instanceId: claude }, { instanceId: codex }]);
+});
+
 describe("project scoped enablement", () => {
   const driver = ProviderDriverKind.make("codex");
   const instanceId = ProviderInstanceId.make("codex");
-  const row = { instanceId, driver, explicitInstance: undefined, isDefault: true };
+  const explicitInstance = { driver, enabled: true };
+  const row = { instanceId, driver, explicitInstance, isDefault: true };
   const first = ProjectId.make("project-a");
   const second = ProjectId.make("project-a-worktree");
   const settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides"> = {
-    providerInstances: {},
+    providerInstances: { [instanceId]: explicitInstance },
     projectSettingsOverrides: {
       [second]: { providerInstances: { [instanceId]: { enabled: false } } },
     },

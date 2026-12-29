@@ -222,17 +222,11 @@ async function click(label: string) {
 }
 
 // The mocked modules read `state`, so every test starts by replacing all of it.
-// Antigravity is off until turned on; these computers have it on unless a test says otherwise.
-const ANTIGRAVITY_ON = {
-  [ProviderInstanceId.make("antigravity")]: {
-    driver: ProviderDriverKind.make("antigravity"),
-    enabled: true,
-  },
-};
-
 function setup(
   providers: ReadonlyArray<ServerProvider>,
-  providerInstances: object = ANTIGRAVITY_ON,
+  providerInstances: object = Object.fromEntries(
+    providers.map(({ instanceId, driver, enabled }) => [instanceId, { driver, enabled }]),
+  ),
 ) {
   const session: AuthSessionState = {
     authenticated: true,
@@ -336,7 +330,7 @@ it("starts with three closed rows, then installs every agent at once and opens t
 
   expect(pageText()).toContain("Set up your agents. Install, sign in, paste a code.");
   const names = [...document.querySelectorAll("span.font-medium")].map((node) => node.textContent);
-  expect(names.slice(0, 3)).toEqual(["Claude Code", "Codex", "Antigravity"]);
+  expect(names.slice(0, 3)).toEqual(["Antigravity", "Claude Code", "Codex"]);
   // Projects wait for an agent.
   expect(pageText()).toContain("Projects · after your first agent is ready");
   expect(pageText()).not.toContain("Bring in your projects");
@@ -344,7 +338,7 @@ it("starts with three closed rows, then installs every agent at once and opens t
 
   await click("Set up all");
   await vi.waitFor(() => expect(state.startProviderInstall).toHaveBeenCalledTimes(3));
-  expect(pageText()).toContain("Install Claude Code");
+  expect(pageText()).toContain("Install Antigravity");
   expect(pageText()).toContain("Step 1 of 2");
   await act(async () => {
     setInstall(
@@ -355,7 +349,7 @@ it("starts with three closed rows, then installs every agent at once and opens t
   // Codex waits its turn, and its row still shows its install.
   expect(pageText()).toContain("Installing · 96 of 160 MB");
   await click("Show command");
-  expect(pageText()).toContain("curl -fsSL https://claude.ai/install.sh | bash");
+  expect(pageText()).toContain("curl -fsSL https://antigravity.google/cli/install.sh | bash");
   expect(pageText()).not.toMatch(NO_CHATGPT_CONNECTION);
 });
 
@@ -715,6 +709,7 @@ it("keeps a signed-in ChatGPT account ready, and moves a signed-out one to the C
   const managed = {
     [ProviderInstanceId.make("codex")]: {
       driver: ProviderDriverKind.make("codex"),
+      enabled: true,
       config: { setupMode: "managed" },
     },
     [codexWork]: {
@@ -761,6 +756,7 @@ it("follows the Codex CLI install after Set up moves a signed-out ChatGPT accoun
   setup([agent("codex", "Codex", notInstalled), agent("claudeAgent", "Claude Code")], {
     [ProviderInstanceId.make("codex")]: {
       driver: ProviderDriverKind.make("codex"),
+      enabled: true,
       config: { setupMode: "managed" },
     },
   });

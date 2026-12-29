@@ -64,38 +64,40 @@ export const customSpeechIcon: ProviderIcon = {
   ],
 };
 
-export const providerClients = makeProviderClientRegistry([
-  {
-    driverKind: ProviderDriverKind.make("codex"),
-    label: "Codex",
-    modelFamilies: ["GPT-", "GPT "],
-    acpRegistryAgentIds: ["codex-acp"],
-    settingsSchema: CodexSettings,
-  },
-  {
-    driverKind: ProviderDriverKind.make("claudeAgent"),
-    label: "Claude",
-    modelFamilies: ["Claude "],
-    acpRegistryAgentIds: ["claude-acp"],
-    settingsSchema: ClaudeSettings,
-  },
-  cursorClient,
-  fxClient,
-  openCodeClient,
-  copilotClient,
-  {
-    driverKind: ProviderDriverKind.make("antigravity"),
-    label: "Antigravity",
-    modelFamilies: ["Gemini "],
-    acpRegistryAgentIds: ["antigravity-acp"],
-    settingsSchema: AntigravitySettings,
-    nativeCommandsShadowSkills: true,
-  },
-  kiroClient,
-  museClient,
-  piClient,
-  acpRegistryClient,
-]);
+export const providerClients = makeProviderClientRegistry(
+  [
+    {
+      driverKind: ProviderDriverKind.make("codex"),
+      label: "Codex",
+      modelFamilies: ["GPT-", "GPT "],
+      acpRegistryAgentIds: ["codex-acp"],
+      settingsSchema: CodexSettings,
+    },
+    {
+      driverKind: ProviderDriverKind.make("claudeAgent"),
+      label: "Claude",
+      modelFamilies: ["Claude "],
+      acpRegistryAgentIds: ["claude-acp"],
+      settingsSchema: ClaudeSettings,
+    },
+    cursorClient,
+    fxClient,
+    openCodeClient,
+    copilotClient,
+    {
+      driverKind: ProviderDriverKind.make("antigravity"),
+      label: "Antigravity",
+      modelFamilies: ["Gemini "],
+      acpRegistryAgentIds: ["antigravity-acp"],
+      settingsSchema: AntigravitySettings,
+      nativeCommandsShadowSkills: true,
+    },
+    kiroClient,
+    museClient,
+    piClient,
+    acpRegistryClient,
+  ].sort((a, b) => a.label.localeCompare(b.label)),
+);
 
 export function getProviderClient(driver: string | null | undefined) {
   return isProviderDriverKind(driver) ? providerClients.get(driver) : undefined;

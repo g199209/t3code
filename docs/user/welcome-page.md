@@ -9,7 +9,7 @@ The Welcome page runs on a fresh local installation to help you verify an agent,
 
 ## Agents
 
-Claude Code, Codex, and Antigravity are always listed first. Other agents on the computer follow, then **Add more agents** for everything else.
+Choose **Turn on** for each agent you want to use, even if its CLI is already installed. Ready agents appear first, followed by agents that need attention or installation. Agents with the same status are sorted by name. Open **Add more agents** to enable another one.
 
 **Set up** opens one agent and walks you through numbered steps. Only one agent is open at a time.
 
@@ -33,7 +33,7 @@ Select **Set up** to scan the QR code for iOS or Android, then sign in to T3 Con
 
 ## Projects and conversation import
 
-T3 Code scans directories used by Claude Code, Codex, and Pi (turn on Pi under **Add more agents** to include Pi sessions).
+T3 Code scans directories for the agents you have enabled among Claude Code, Codex, and Pi.
 
 - Git repositories active in the last 30 days with at least three conversations are pre-selected (excluding already-added projects). Use **Review all** to customize the selection.
 - Your home directory, the system temporary directory, and `Downloads` are never offered on their own. Add one as a project first, for example `t3 project add ~`, and it appears in **Review all** with its conversations.

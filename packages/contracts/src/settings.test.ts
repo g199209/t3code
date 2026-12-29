@@ -189,7 +189,16 @@ describe("provider enabled defaults", () => {
     const cursor = ProviderDriverKind.make("cursor");
     const codex = ProviderDriverKind.make("codex");
     expect(resolveProviderInstanceEnabled({ driver: cursor, config: {} })).toBe(false);
-    expect(resolveProviderInstanceEnabled({ driver: codex, config: {} })).toBe(true);
+    for (const driver of [codex, ProviderDriverKind.make("claudeAgent")]) {
+      expect(resolveProviderInstanceEnabled({ driver })).toBe(false);
+      expect(
+        resolveProjectProviderInstanceEnabled(
+          DEFAULT_SERVER_SETTINGS,
+          null,
+          ProviderInstanceId.make(driver),
+        ),
+      ).toBe(false);
+    }
     expect(
       resolveProviderInstanceEnabled({ driver: ProviderDriverKind.make("ollama"), config: {} }),
     ).toBe(true);

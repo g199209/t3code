@@ -155,18 +155,10 @@ const newProviderDraft = (
   config: undefined,
 });
 
-/**
- * The IDs a new instance can't take. Codex and Claude run before anyone configures them, so theirs
- * are taken even when the settings don't name them.
- */
 export const takenProviderInstanceIds = (
   ...settings: ReadonlyArray<Pick<ServerSettings, "providerInstances">>
 ): ReadonlySet<string> =>
-  new Set([
-    "codex",
-    "claudeAgent",
-    ...settings.flatMap(({ providerInstances }) => Object.keys(providerInstances ?? {})),
-  ]);
+  new Set(settings.flatMap(({ providerInstances }) => Object.keys(providerInstances ?? {})));
 
 /** The ID the user typed, or one that follows the label and isn't taken. */
 export function newProviderInstanceId(
@@ -260,22 +252,20 @@ export const newProviderEnvironments = (
     ? []
     : environments.filter((environment) => isReady(environment) && environment.canManage);
 
-/** The providers at least one of the environments allows, web's featured ones apart. */
+/** The providers at least one of the environments allows. */
 export function newProviderOptions(environments: ReadonlyArray<ProvidersEnvironment>) {
   const allowed = (option: NewProviderOption) =>
     environments.some(
       ({ config }) => config !== null && newProviderDenial(config.managedPolicy, option) === null,
     );
-  const options = (featured: boolean) =>
-    NEW_PROVIDER_DEFINITIONS.filter((definition) => (definition.featured !== false) === featured)
-      .flatMap(({ driverKind, label, badgeLabel }): NewProviderOption[] => [
-        { key: driverKind, driverKind, label, ...(badgeLabel === undefined ? {} : { badgeLabel }) },
-        ...(driverKind === CODEX_DRIVER ? [CHATGPT_OPTION] : []),
-      ])
-      .filter(allowed);
+  const providers = NEW_PROVIDER_DEFINITIONS.flatMap(
+    ({ driverKind, label, badgeLabel }): NewProviderOption[] => [
+      { key: driverKind, driverKind, label, ...(badgeLabel === undefined ? {} : { badgeLabel }) },
+      ...(driverKind === CODEX_DRIVER ? [CHATGPT_OPTION] : []),
+    ],
+  ).filter(allowed);
   return {
-    featured: options(true),
-    more: options(false),
+    providers,
     agents: ACP_OPTIONS.filter(allowed),
   };
 }

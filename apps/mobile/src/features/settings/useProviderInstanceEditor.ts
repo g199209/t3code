@@ -148,15 +148,12 @@ export function useProviderInstanceEditor(
       if (result._tag === "Failure") {
         const error = providerInstanceFailureText(result, m);
         if (error !== null) {
-          Dialog.alert(
-            row.isDefault ? gt`Could not reset provider` : gt`Could not remove provider`,
-            error,
-          );
+          Dialog.alert(gt`Could not remove provider`, error);
         }
         return false;
       }
       const agentId =
-        row.isDefault || row.explicitInstance === undefined
+        row.explicitInstance === undefined
           ? null
           : removedInstanceManagedAgent(row.explicitInstance);
       if (agentId === null) return true;

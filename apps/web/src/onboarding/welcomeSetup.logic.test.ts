@@ -70,7 +70,11 @@ function settingsWith(
 ): Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides"> {
   return {
     providerInstances: {
-      [ProviderInstanceId.make("codex")]: { driver: ProviderDriverKind.make("codex"), config },
+      [ProviderInstanceId.make("codex")]: {
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        config,
+      },
     },
     projectSettingsOverrides: {},
   };

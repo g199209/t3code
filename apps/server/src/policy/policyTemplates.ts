@@ -158,7 +158,7 @@ const policies = (): ReadonlyArray<Policy> => [
       list: "AllowedDrivers" as const,
       name: driver,
       label,
-      defaultChecked: driver === "codex" || driver === "claudeAgent",
+      defaultChecked: false,
     })),
   },
   {

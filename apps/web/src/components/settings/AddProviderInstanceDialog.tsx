@@ -67,10 +67,6 @@ import { SettingsRow } from "./settingsLayout";
 const CODEX_DRIVER_KIND = ProviderDriverKind.make("codex");
 const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 const ACP_DEFINITION = providerClients.get(ACP_DRIVER_KIND)!;
-const PROVIDER_OPTIONS = [
-  ...NEW_PROVIDER_DEFINITIONS.filter((option) => option.featured !== false),
-  ...NEW_PROVIDER_DEFINITIONS.filter((option) => option.featured === false),
-];
 
 /** The agent form's fields that must be filled in, apart from the ones that go under Advanced. */
 const pickAcpFields = (...keys: ReadonlyArray<string>) => ({
@@ -302,7 +298,7 @@ export function AddProviderInstanceDialog({
   const serverProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
   // Drivers the administrator's policy leaves out are not offered at all.
   const managedPolicy = useManagedPolicy(environmentId);
-  const options = PROVIDER_OPTIONS.filter((option) =>
+  const options = NEW_PROVIDER_DEFINITIONS.filter((option) =>
     isManagedDriverAllowed(managedPolicy, option.driverKind),
   );
   const agentsAllowed = isManagedDriverAllowed(managedPolicy, ACP_DRIVER_KIND);

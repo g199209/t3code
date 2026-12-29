@@ -8,13 +8,14 @@ import {
   resolveProjectProviderInstanceEnabled,
   type ServerSettings,
 } from "@t3tools/contracts/settings";
+import { isVendorCliInstallDriver } from "@t3tools/shared/vendorCliInstall";
 
 import { getOnboardingProviderState } from "./providerReadiness.logic";
 
 type ComputerSettings = Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">;
 
 // Ready agents first, then ones that need a sign-in or a look. Never ranked by vendor.
-const FOUND_ORDER = { ready: 0, signIn: 1, attention: 2 } as const;
+const FOUND_ORDER = { ready: 0, signIn: 1, attention: 2, install: 3 } as const;
 type FoundState = keyof typeof FOUND_ORDER;
 
 const isFoundState = (state: string): state is FoundState => state in FOUND_ORDER;
@@ -43,48 +44,16 @@ export function welcomeAgentState(
   return state === "checking" && provider.driver === ACP_REGISTRY_DRIVER ? "attention" : state;
 }
 
-/** Claude Code, Codex, and Antigravity head the Welcome page in this order, whatever their state. */
-const FIRST_CLASS_AGENT_DRIVERS = ["claudeAgent", "codex", "antigravity"] as const;
-export type FirstClassAgentDriver = (typeof FIRST_CLASS_AGENT_DRIVERS)[number];
-export const isFirstClassAgentDriver = (driver: string): driver is FirstClassAgentDriver =>
-  (FIRST_CLASS_AGENT_DRIVERS as ReadonlyArray<string>).includes(driver);
+export const welcomeGuidesSetup = (provider: ServerProvider) =>
+  provider.setup?.canInstall === true ||
+  provider.setup?.canAuthenticate === true ||
+  (provider.setup === undefined && isVendorCliInstallDriver(provider.driver));
 
-const firstClassAgents = (allowed: ReadonlyArray<ServerProvider>) =>
-  FIRST_CLASS_AGENT_DRIVERS.flatMap((driver) => {
-    const pick =
-      allowed.find((provider) => provider.instanceId === driver && provider.driver === driver) ??
-      allowed.find((provider) => provider.driver === driver);
-    return pick === undefined ? [] : [pick];
-  });
-
-const COPILOT_DRIVER = ProviderDriverKind.make("githubCopilot");
-
-/** Welcome cannot install Copilot, so it guides Copilot's sign-in only once the CLI is there. */
-export const welcomeGuidesSignIn = (provider: ServerProvider) =>
-  provider.driver === COPILOT_DRIVER &&
-  provider.installed &&
-  provider.auth.status === "unauthenticated" &&
-  provider.setup?.canAuthenticate === true;
-
-/**
- * Whether the Welcome page guides this instance's setup. It guides the first-class rows and a
- * signed-out Copilot, so a second account of a first-class agent, such as `codex-work`, is set up
- * in Settings instead.
- */
 export const welcomeGuidesInstance = (
   allowed: ReadonlyArray<ServerProvider>,
   instanceId: ProviderInstanceId,
-) =>
-  [...firstClassAgents(allowed), ...allowed.filter(welcomeGuidesSignIn)].some(
-    (provider) => provider.instanceId === instanceId,
-  );
+) => allowed.some((provider) => provider.instanceId === instanceId && welcomeGuidesSetup(provider));
 
-/**
- * Splits allowed providers into first-class agents (each driver's default instance, else its
- * first), other agents already on the computer, and agents to add. Other groups sort by state,
- * then name. Agents still being checked go with the ones to add, so a slow check drops none.
- * `readyCount` leaves out the dev-only replay agent, which goes with the ones to add.
- */
 export function groupWelcomeAgents(
   providers: ReadonlyArray<ServerProvider> | null | undefined,
   settings: ComputerSettings | null | undefined,
@@ -94,7 +63,6 @@ export function groupWelcomeAgents(
   const found: Array<{ readonly provider: ServerProvider; readonly state: FoundState }> = [];
   const available: ServerProvider[] = [];
   const allowed = (providers ?? []).filter(isAllowed);
-  const firstClass = firstClassAgents(allowed);
   let checking = providers == null;
   let readyCount = 0;
   for (const provider of allowed) {
@@ -102,9 +70,15 @@ export function groupWelcomeAgents(
     const devReplay = provider.instanceId === DEV_REPLAY_INSTANCE_ID;
     if (state === "ready" && !devReplay) readyCount += 1;
     if (state === "checking") checking = true;
-    if (firstClass.includes(provider)) continue;
-    if (isFoundState(state) && !devReplay) found.push({ provider, state });
-    else available.push(provider);
+    if (
+      isFoundState(state) &&
+      !devReplay &&
+      (state !== "install" || settings?.providerInstances[provider.instanceId] !== undefined)
+    ) {
+      found.push({ provider, state });
+    } else {
+      available.push(provider);
+    }
   }
   const byName = (a: ServerProvider, b: ServerProvider) => nameOf(a).localeCompare(nameOf(b));
   found.sort(
@@ -114,7 +88,6 @@ export function groupWelcomeAgents(
   return {
     checking,
     readyCount,
-    firstClass,
     found: found.map((entry) => entry.provider),
     available,
   };

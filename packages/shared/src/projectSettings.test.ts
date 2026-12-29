@@ -56,7 +56,13 @@ describe("resolveProjectSettings", () => {
       defaultThreadEnvMode: "local" as const,
     };
     const unfolded = resolveProjectSettings(
-      { ...DEFAULT_SERVER_SETTINGS, projectSettingsFolded: false },
+      {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [aggregateModel.instanceId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        },
+        projectSettingsFolded: false,
+      },
       projectId,
       project,
     );
@@ -122,7 +128,11 @@ describe("resolveProjectSettings", () => {
       const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
         defaultModelSelection: createModelSelection(codex, "gpt-6.1-sol"),
         providerInstances: {
-          [codex]: { driver: ProviderDriverKind.make("codex"), config: { customModels } },
+          [codex]: {
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            config: { customModels },
+          },
         },
         providerModelPreferences: { [codex]: { hiddenModels, modelOrder: [] } },
         projectSettingsOverrides: {
@@ -140,6 +150,13 @@ describe("resolveProjectSettings", () => {
     const codex = ProviderInstanceId.make("codex");
     const settings = {
       ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [codex]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        [ProviderInstanceId.make("claudeAgent")]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+        },
+      },
       textGenerationModelSelection: createModelSelection(codex, "gpt-5"),
       projectSettingsOverrides: {
         [projectId]: { providerInstances: { [codex]: { enabled: false } } },

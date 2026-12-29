@@ -550,11 +550,8 @@ export function makeManagedProviders(
     for (const [instanceId, instance] of Object.entries(next.providerInstances)) {
       const stored = current.providerInstances[instanceId as ProviderInstanceId];
       // Clients echo instances with policy fields laid over them, so compare only whether it runs.
-      // A driver's default instance runs before it is configured.
       const wasEnabled =
-        stored !== undefined
-          ? stored.driver === instance.driver && resolveProviderInstanceEnabled(stored)
-          : instanceId === defaultInstanceIdForDriver(instance.driver);
+        stored?.driver === instance.driver && resolveProviderInstanceEnabled(stored);
       if (
         !isDriverAllowed(instance.driver) &&
         resolveProviderInstanceEnabled(instance) &&

@@ -410,7 +410,7 @@ export function AddProviderSheet(props: {
             { cancelable: true },
           );
         };
-  const { featured, more, agents } = newProviderOptions(environments);
+  const { providers: options, agents } = newProviderOptions(environments);
 
   return (
     <Sheet
@@ -436,15 +436,7 @@ export function AddProviderSheet(props: {
       }
     >
       <SheetFormScrollView>
-        <ProviderChoices options={featured} disabled={saving} onChoose={choose} />
-        {more.length === 0 ? null : (
-          <ProviderChoices
-            title={gt`More providers`}
-            options={more}
-            disabled={saving}
-            onChoose={choose}
-          />
-        )}
+        <ProviderChoices options={options} disabled={saving} onChoose={choose} />
         {agents.length === 0 ? null : (
           <ProviderChoices
             title={gt`Other agents`}

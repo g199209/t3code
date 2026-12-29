@@ -239,7 +239,7 @@ export function ProviderInstanceDetail({
   readonly isUpdateDispatching: boolean;
   readonly onUpdate: (next: ProviderInstanceConfig) => Promise<boolean>;
   /** Undefined when there is nothing to remove: a built-in provider with no saved settings. */
-  readonly onRemove: { readonly kind: "remove" | "reset"; readonly run: () => void } | undefined;
+  readonly onRemove: (() => void) | undefined;
   /** Reinstalls or removes the provider's program. */
   readonly programActions: ReadonlyArray<ProviderMenuAction>;
   /** Undefined where this session can't change the provider. */
@@ -415,13 +415,9 @@ export function ProviderInstanceDetail({
                     <MenuItem
                       variant="destructive"
                       disabled={removalDenial !== undefined}
-                      onClick={onRemove.run}
+                      onClick={onRemove}
                     >
-                      {onRemove.kind === "remove" ? (
-                        <T>Remove provider</T>
-                      ) : (
-                        <T>Reset to defaults</T>
-                      )}
+                      <T>Remove provider</T>
                     </MenuItem>
                   ) : null}
                 </MenuPopup>

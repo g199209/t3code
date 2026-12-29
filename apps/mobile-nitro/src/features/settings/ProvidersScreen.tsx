@@ -88,7 +88,7 @@ export function ProvidersScreen() {
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const { scopeConfigPending } = useSettingsScopeFilter();
   const { environments, online, rows, projectSelected } = useProviderAccounts();
-  const { featured, more, agents } = newProviderOptions(
+  const { providers: options, agents } = newProviderOptions(
     newProviderEnvironments(online, projectSelected),
   );
   const readOnly = providersReadOnlyNote(online);
@@ -155,7 +155,7 @@ export function ProvidersScreen() {
                 }
               />
             )}
-            {featured.length + more.length + agents.length > 0 ? (
+            {options.length + agents.length > 0 ? (
               <ActionRow
                 key="add"
                 icon="plus"

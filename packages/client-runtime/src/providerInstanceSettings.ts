@@ -304,23 +304,20 @@ export const canManageProviderAccount = (
   provider.setup?.canAuthenticate === true ||
   (provider.driver === ACP_REGISTRY_DRIVER && provider.installed);
 
-const CURSOR_DRIVER = ProviderDriverKind.make("cursor");
 const ACP_REGISTRY_DRIVER = ProviderDriverKind.make("acpRegistry");
-const ALWAYS_LISTED_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
 
 export interface ProviderInstanceRow {
   readonly instanceId: ProviderInstanceId;
   /** Undefined for a default slot the user never configured. */
   readonly explicitInstance: ProviderInstanceConfig | undefined;
   readonly driver: ProviderDriverKind;
-  /** A default slot resets instead of being deleted. */
   readonly isDefault: boolean;
 }
 
 /** Every instance Settings → Providers lists for an environment; `targetInstanceId` always shows. */
 export function deriveProviderInstanceRows(
   settings: Pick<ServerSettings, "providerInstances">,
-  serverProviders: ReadonlyArray<Pick<ServerProvider, "instanceId">>,
+  serverProviders: ReadonlyArray<Pick<ServerProvider, "instanceId" | "installed">>,
   targetInstanceId?: ProviderInstanceId,
 ): ReadonlyArray<ProviderInstanceRow> {
   const byDriver = new Map<ProviderDriverKind, ProviderInstanceRow[]>();
@@ -339,12 +336,6 @@ export function deriveProviderInstanceRows(
   for (const definition of providerClients.definitions) {
     const driver = definition.driverKind;
     const defaultInstanceId = defaultInstanceIdForDriver(driver);
-    if (
-      driver === CURSOR_DRIVER &&
-      !serverProviders.some((provider) => provider.instanceId === defaultInstanceId)
-    ) {
-      continue;
-    }
     const explicitInstance = settings.providerInstances?.[defaultInstanceId];
     // An instance of another driver can own this id; it is listed under its own driver.
     const slotTakenByOtherDriver =
@@ -354,9 +345,10 @@ export function deriveProviderInstanceRows(
     if (
       hasDefaultSlot &&
       !slotTakenByOtherDriver &&
-      (ALWAYS_LISTED_DRIVERS.has(driver) ||
-        explicitInstance !== undefined ||
-        resolveProviderInstanceEnabled({ driver }) ||
+      (explicitInstance !== undefined ||
+        serverProviders.some(
+          (provider) => provider.instanceId === defaultInstanceId && provider.installed,
+        ) ||
         defaultInstanceId === targetInstanceId)
     ) {
       rows.push({ instanceId: defaultInstanceId, explicitInstance, driver, isDefault: true });
@@ -572,31 +564,14 @@ export function providerInstanceFailureText(
     : resolve(msg("The settings update failed."));
 }
 
-/** What confirming a delete, or a default instance's reset, asks. */
 export function providerInstanceRemovalPrompt(
-  { explicitInstance, driver, isDefault }: ProviderInstanceRow,
+  { explicitInstance, driver }: ProviderInstanceRow,
   resolve: M = mSource,
 ): { readonly question: string; readonly consequence: string } {
-  const instance = explicitInstance ?? { driver };
-  const provider = providerInstanceName(instance);
-  const removed = msg("Its saved settings, including any custom command, will be removed.");
-  if (!isDefault) {
-    return {
-      question: resolve(msg`Remove the ${{ provider }} provider?`),
-      consequence: resolve(removed),
-    };
-  }
-  const turnsOff =
-    resolveProviderInstanceEnabled(instance) && !resolveProviderInstanceEnabled({ driver });
+  const provider = providerInstanceName(explicitInstance ?? { driver });
   return {
-    question: resolve(msg`Reset the ${{ provider }} provider to its defaults?`),
-    consequence: resolve(
-      turnsOff
-        ? msg(
-            "Its saved settings, including any custom command, will be removed. It will also be turned off.",
-          )
-        : removed,
-    ),
+    question: resolve(msg`Remove the ${{ provider }} provider?`),
+    consequence: resolve(msg("Its saved settings, including any custom command, will be removed.")),
   };
 }
 

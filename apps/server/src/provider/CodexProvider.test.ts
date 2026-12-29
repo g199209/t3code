@@ -25,7 +25,7 @@ import {
   mapCodexModelCapabilities,
 } from "./CodexProvider.ts";
 
-const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
+const enabledCodexSettings = Schema.decodeSync(CodexSettings)({ enabled: true });
 
 function makeFakeCodexAppServers(sound = false) {
   const helpers: Array<{
@@ -253,7 +253,7 @@ it.effect("closing the provider stops a probed Codex during or after the probe",
   Effect.gen(function* () {
     const { helpers, spawner, startupWork } = makeFakeCodexAppServers();
     const check = (providerScope: Scope.Scope) =>
-      checkCodexProviderStatus(defaultCodexSettings, undefined, {}).pipe(
+      checkCodexProviderStatus(enabledCodexSettings, undefined, {}).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(Scope.Scope, providerScope),
       );

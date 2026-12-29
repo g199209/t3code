@@ -316,15 +316,13 @@ function ProviderDetail(props: {
     void Dialog.confirm({
       title: question,
       message: consequence,
-      confirmText: row.isDefault
-        ? gt({ context: "verb, restore the default settings" })`Reset`
-        : gt`Remove`,
+      confirmText: gt`Remove`,
       destructive: true,
       onConfirm: () => {
         void remove().then((removed) => {
           if (!removed) return;
           setDraft(clearedProviderDraft);
-          if (!row.isDefault && navigation.isFocused()) {
+          if (navigation.isFocused()) {
             leavingRef.current = true;
             leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsProviderAccounts");
           }
@@ -558,12 +556,12 @@ function ProviderDetail(props: {
             )}
           </SettingsSection>
         </View>
-        {row.isDefault && row.explicitInstance === undefined ? null : (
+        {row.explicitInstance === undefined ? null : (
           <SettingsSection footer={description.removalDenial}>
             <ListActionRow
-              icon={row.isDefault ? "arrow.uturn.backward" : "trash"}
+              icon="trash"
               tone="danger"
-              label={row.isDefault ? gt`Reset to defaults` : gt`Remove provider`}
+              label={gt`Remove provider`}
               disabled={disabled || description.removalDenial !== undefined}
               onPress={confirmRemoval}
             />

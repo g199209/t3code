@@ -567,7 +567,7 @@ export function EnvironmentProviderSettings({
       if (error === null) return;
       toastManager.add({
         type: "error",
-        title: row.isDefault ? gt`Could not reset provider` : gt`Could not remove provider`,
+        title: gt`Could not remove provider`,
         description: error,
       });
       return;
@@ -575,16 +575,12 @@ export function EnvironmentProviderSettings({
     const name = providerInstanceName(row.explicitInstance ?? { driver: row.driver });
     toastManager.add({
       type: "success",
-      title: row.isDefault
-        ? gt`${{ provider: name }} reset to its defaults`
-        : gt`Removed ${{ provider: name }}`,
+      title: gt`Removed ${{ provider: name }}`,
     });
     // The confirm and the save may outlast the page they were started from.
-    if (!row.isDefault && readOpenInstance() === instanceId) onOpenInstance(null);
+    if (readOpenInstance() === instanceId) onOpenInstance(null);
     const agentId =
-      row.isDefault || row.explicitInstance === undefined
-        ? null
-        : removedInstanceManagedAgent(row.explicitInstance);
+      row.explicitInstance === undefined ? null : removedInstanceManagedAgent(row.explicitInstance);
     if (agentId === null) return;
 
     // Concurrent removals race client snapshots; let the server decide whether the agent remains in use.
@@ -757,7 +753,11 @@ export function EnvironmentProviderSettings({
       >
         <SettingsGroup
           divided={false}
-          className="overflow-hidden @min-[48rem]/providers:grid @min-[48rem]/providers:h-[min(48rem,calc(100dvh-16.5rem))] @min-[48rem]/providers:min-h-[28rem] @min-[48rem]/providers:grid-cols-[15rem_minmax(0,1fr)]"
+          className={cn(
+            "overflow-hidden",
+            rows.length > 0 &&
+              "@min-[48rem]/providers:grid @min-[48rem]/providers:h-[min(48rem,calc(100dvh-16.5rem))] @min-[48rem]/providers:min-h-[28rem] @min-[48rem]/providers:grid-cols-[15rem_minmax(0,1fr)]",
+          )}
         >
           {rows.length > 0 ? (
             <div className="min-h-0 border-b border-border/60 @min-[48rem]/providers:border-r @min-[48rem]/providers:border-b-0">
@@ -1134,13 +1134,9 @@ function ProviderInstanceEntry({
       isUpdateDispatching={isUpdateDispatching}
       onUpdate={onUpdate}
       onRemove={
-        isDefault && explicitInstance === undefined
+        explicitInstance === undefined
           ? undefined
-          : {
-              kind: isDefault ? "reset" : "remove",
-              run: () =>
-                void actions.removeInstance({ instanceId, driver, explicitInstance, isDefault }),
-            }
+          : () => void actions.removeInstance({ instanceId, driver, explicitInstance, isDefault })
       }
       programActions={programActions}
       onRunUpdate={onRunUpdate}

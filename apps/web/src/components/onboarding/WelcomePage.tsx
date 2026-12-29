@@ -26,7 +26,10 @@ import {
   withProviderUsageAccess,
 } from "@t3tools/contracts/providerInstance";
 import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
-import { vendorCliInstallCommand } from "@t3tools/shared/vendorCliInstall";
+import {
+  isVendorCliInstallDriver,
+  vendorCliInstallCommand,
+} from "@t3tools/shared/vendorCliInstall";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolveProviderInstanceDisplayName as agentName } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
@@ -75,8 +78,7 @@ import { resolveOnboardingProviderLoginCommand } from "../../onboarding/provider
 import {
   groupWelcomeAgents,
   isBrokenVersion,
-  isFirstClassAgentDriver,
-  welcomeGuidesSignIn,
+  welcomeGuidesSetup,
   welcomeAgentState,
   welcomeOffersPhone,
 } from "../../onboarding/welcomePage.logic";
@@ -549,7 +551,7 @@ function terminalCommandFor(provider: ServerProvider, serverConfig: WelcomeServe
   if (provider.installed) {
     return resolveOnboardingProviderLoginCommand(provider, serverConfig.settings, os);
   }
-  return isFirstClassAgentDriver(provider.driver)
+  return isVendorCliInstallDriver(provider.driver)
     ? vendorCliInstallCommand(provider.driver, os)
     : null;
 }
@@ -587,10 +589,8 @@ function AgentsSection({
   // The project scan only reads agents that are on, so turning one on can find more history.
   readonly onImportSourceEnabled: () => void;
 }) {
-  const { serverConfig, checking, readyCount, firstClass, found, available } =
-    useWelcomeAgents(environmentId);
-  const guided = [...firstClass, ...found.filter(welcomeGuidesSignIn)];
-  const unguided = found.filter((provider) => !welcomeGuidesSignIn(provider));
+  const { serverConfig, checking, readyCount, found, available } = useWelcomeAgents(environmentId);
+  const guided = found.filter(welcomeGuidesSetup);
   const gt = useGT();
   const m = useMessages();
   const managedPolicy = useManagedPolicy(environmentId);
@@ -611,7 +611,7 @@ function AgentsSection({
 
   // Opened once the finished checks find nothing, since adding an agent is then the task. A first
   // status can be wrong, so this waits for the checks, and a later check never closes it.
-  if (moreOpen === null && !checking && found.length === 0 && firstClass.length === 0) {
+  if (moreOpen === null && !checking && found.length === 0) {
     setMoreOpen(true);
   }
   const showMore = moreOpen ?? false;
@@ -702,9 +702,11 @@ function AgentsSection({
     setupModeLocked,
     turnOn: (provider) => turnOn(provider, true),
     finished: (instanceId) =>
-      guided.some(
-        (provider) => provider.instanceId === instanceId && stepOf(provider) === "done",
-      ) || unguided.some((provider) => provider.instanceId === instanceId),
+      found.some(
+        (provider) =>
+          provider.instanceId === instanceId &&
+          (!welcomeGuidesSetup(provider) || stepOf(provider) === "done"),
+      ),
     onCancel: closeTerminalFor,
   });
   const canSetUp = canManageProviders && serverConfig !== null;
@@ -781,9 +783,9 @@ function AgentsSection({
     );
   };
 
-  const everyAgent = [...firstClass, ...found, ...available];
+  const everyAgent = [...found, ...available];
   // With rows above it, the fold only adds agents; alone, it is where setup starts.
-  const listsAgents = firstClass.length > 0 || found.length > 0;
+  const listsAgents = found.length > 0;
   const notes = [
     !canOperateTerminal && everyAgent.some((provider) => terminalStepOf(provider) !== null)
       ? gt`This connection cannot control terminals.`
@@ -818,40 +820,41 @@ function AgentsSection({
       />
       <div className="mt-10 border-t border-border/60">
         <WelcomeSection title={gt`Agents`}>
-          {guided.map((provider) => (
-            <SetupAgentRow
-              key={provider.instanceId}
-              environmentId={environmentId}
-              environmentLabel={label}
-              provider={provider}
-              settings={settings}
-              phase={stepOf(provider)}
-              open={openId === provider.instanceId}
-              waiting={
-                openId !== provider.instanceId &&
-                setup.queue.includes(provider.instanceId) &&
-                needsWork(provider.instanceId)
-              }
-              primary={toSetUp[0] === provider && openId === null}
-              canSetUp={canSetUp}
-              terminalAvailable={
-                canOperateTerminal && terminalCommandFor(provider, serverConfig) !== null
-              }
-              platform={serverConfig?.environment.platform.os ?? "unknown"}
-              setup={setup}
-              onOpenTerminal={() => openTerminal(provider)}
-              settingsLink={(actionLabel) => settingsAction(provider, actionLabel)}
-            />
-          ))}
-          {unguided.map((provider) => (
-            <AgentRow
-              key={provider.instanceId}
-              provider={provider}
-              state={stateOf(provider)}
-              action={actionFor(provider)}
-            />
-          ))}
-          {checking && firstClass.length === 0 && found.length === 0 ? (
+          {found.map((provider) =>
+            welcomeGuidesSetup(provider) ? (
+              <SetupAgentRow
+                key={provider.instanceId}
+                environmentId={environmentId}
+                environmentLabel={label}
+                provider={provider}
+                settings={settings}
+                phase={stepOf(provider)}
+                open={openId === provider.instanceId}
+                waiting={
+                  openId !== provider.instanceId &&
+                  setup.queue.includes(provider.instanceId) &&
+                  needsWork(provider.instanceId)
+                }
+                primary={toSetUp[0] === provider && openId === null}
+                canSetUp={canSetUp}
+                terminalAvailable={
+                  canOperateTerminal && terminalCommandFor(provider, serverConfig) !== null
+                }
+                platform={serverConfig?.environment.platform.os ?? "unknown"}
+                setup={setup}
+                onOpenTerminal={() => openTerminal(provider)}
+                settingsLink={(actionLabel) => settingsAction(provider, actionLabel)}
+              />
+            ) : (
+              <AgentRow
+                key={provider.instanceId}
+                provider={provider}
+                state={stateOf(provider)}
+                action={actionFor(provider)}
+              />
+            ),
+          )}
+          {checking && found.length === 0 ? (
             <p className="text-sm leading-10 text-muted-foreground">
               <T>
                 Checking <Var>{label}</Var>…

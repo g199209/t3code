@@ -136,7 +136,7 @@ function ProviderChoices({ id, form, view, environments, saving, change }: Edito
     void askToCloseAddProvider(id, pages, question, view?.title ?? "", m);
   });
   useEffect(() => navigation.addListener("beforeRemove", () => leave()), [navigation]);
-  const { featured, more, agents } = newProviderOptions(environments);
+  const { providers: options, agents } = newProviderOptions(environments);
   const row = (option: NewProviderOption) => (
     <MatrixListRow
       key={option.key}
@@ -160,14 +160,9 @@ function ProviderChoices({ id, form, view, environments, saving, change }: Edito
   );
   return (
     <SheetPage title={m(msg({ context: "verb, adds a provider" })`Add provider`)}>
-      <GroupedSection key="featured" separated>
-        {featured.map(row)}
+      <GroupedSection key="providers" separated>
+        {options.map(row)}
       </GroupedSection>
-      {more.length === 0 ? null : (
-        <GroupedSection key="more" separated title={m(msg("More providers"))}>
-          {more.map(row)}
-        </GroupedSection>
-      )}
       {agents.length === 0 ? null : (
         <GroupedSection key="agents" separated title={m(msg("Other agents"))}>
           {agents.map(row)}

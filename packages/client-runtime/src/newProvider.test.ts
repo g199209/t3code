@@ -227,9 +227,10 @@ describe("new provider", () => {
   });
 
   it("retries only what is missing with the same ID, and counts a write whose reply was lost", () => {
-    const mac = environment("mac");
+    const mac = environment("mac", { claudeAgent: { driver: claude.driverKind, enabled: true } });
     const mini = environment("mini");
     let form = chooseNewProvider(newProviderForm([mac]), claude, uuid);
+    expect(view(form, environment("mac")).sent?.instanceId).toBe("claudeAgent");
     form = toggleNewProviderEnvironment(form, mini.environmentId);
     // Its own name would not tell this account from the one that is already there.
     expect(view(form, mac, mini)).toMatchObject({ draft: { label: "" }, problems: ["name"] });

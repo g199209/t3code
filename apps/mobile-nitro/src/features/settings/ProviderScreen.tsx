@@ -280,14 +280,12 @@ function ProviderDetail(props: {
     const confirmed = await confirm({
       title: question,
       message: consequence,
-      confirmText: row.isDefault
-        ? m(msg({ context: "verb, restore the default settings" })`Reset`)
-        : m(msg("Remove")),
+      confirmText: m(msg("Remove")),
       destructive: true,
     });
     if (!confirmed || !(await remove())) return;
     setDraft(clearedProviderDraft);
-    if (!row.isDefault && navigation.isFocused()) {
+    if (navigation.isFocused()) {
       leavingRef.current = true;
       navigation.goBack();
     }
@@ -300,7 +298,7 @@ function ProviderDetail(props: {
   const denied = !enablement.enabled && !enablement.mixed && enableDenial !== undefined;
   const color = normalizeProviderAccentColor(instance.accentColor);
   const savedName = savedProviderText(instance, "displayName");
-  const canRemove = !row.isDefault || row.explicitInstance !== undefined;
+  const canRemove = row.explicitInstance !== undefined;
 
   const status = providerPageStatus(provider, enablement, instance.config, m);
   const restartNotice =
@@ -531,9 +529,9 @@ function ProviderDetail(props: {
     canRemove ? (
       <GroupedSection key="remove" {...footerOf(description.removalDenial)}>
         <ActionRow
-          icon={row.isDefault ? "arrow.uturn.backward" : "trash"}
+          icon="trash"
           destructive
-          title={row.isDefault ? m(msg("Reset to defaults")) : m(msg("Remove provider"))}
+          title={m(msg("Remove provider"))}
           disabled={disabled || description.removalDenial !== undefined}
           onPress={() => void confirmRemoval()}
         />
